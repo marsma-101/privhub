@@ -1,0 +1,8 @@
+{
+  "name": "privhub-ghost-cleanup",
+  "version": "1.0.0",
+  "description": "临时维护插件：按精确 ID 清理测试幽灵索引条目（dry-run 默认，仅 system_admin）",
+  "main": "index.mjs",
+  "inject": ["privhub"],
+  "client": false
+}

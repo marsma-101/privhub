@@ -1,0 +1,294 @@
+/**
+ * privhub-status-board —— G13 状态看板（后端只读查询面）
+ *
+ * 蓝图依据：修订批次1 P1-5（G13 改读 I4）+ P2-32（重启改重试）+ 运维篇三（蓝绿前排空请求）。
+ *
+ * 数据契约（**只读投影，不另存一份进度**）：
+ *   · 任务进度、原子状态、未完成清单、失败重放计划一律来自 I4（ctx.ledger）：
+ *       ledger.progress(jobId) / ledger.listIncomplete() / ledger.replayPlan(jobId)
+ *   · job_id = G7/G1 等编排任务产生的关联键，**本插件只把它当 key 查 I4，
+ *     绝不直接调用任何 G7/G1/G* 编排插件**（蓝图 P1-5 明令）。
+ *
+ * HTTP 面（全部 adminOnly，与 I4 审计面同一门槛：project_admin 及以上）：
+ *   GET /privhub/api/status/jobs            未完成/失败任务列表（来源 listIncomplete + progress）
+ *   GET /privhub/api/status/progress?job_id= 单个任务进度（来源 progress）
+ *   GET /privhub/api/status/replay?job_id=   失败任务重放计划（来源 replayPlan）
+ *   GET /privhub/api/status/health           账本健康摘要（来源 ledger.stats）
+ *   GET /privhub/api/status/drain            蓝绿切换前的「排空请求」状态（未完成数=0 才允许切换）
+ *   POST /privhub/api/status/retry           {job_id} 逐任务「重试」：登记重试请求 + emit job:retry-requested
+ *
+ * 「重试」语义（P2-32：逐任务重试，不是重启整个服务）：
+ *   · 本插件**不执行**任务本身（那是 G7/G1 编排的事）。它只做两件事：
+ *       ① I4 记一条 status:retry-requested 流水（可追溯谁在什么时间请求重试哪个 job）
+ *       ② emit 'job:retry-requested' 事件（job_id 仅作载荷关联键），由真正的编排方订阅执行
+ *   · 前端调用前先取 replayPlan，界面展示将从第几个原子续跑；replayable=false 时按钮禁用。
+ *
+ * 零相对 import：只 node:* 与 @deepseek-ai/cordis（I4 用 ctx.reflect 最小面探测，不 import 插件实现）。
+ *
+ * @module privhub-status-board
+ */
+
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { Context } from '@deepseek-ai/cordis'
+
+export const name = 'privhub-status-board'
+export const inject = ['privhubAuth', 'webServer', 'eventBus']
+
+/* ============ 底座最小契约（结构化探测，不 import 其它插件实现） ============ */
+
+interface AuthLike {
+  requireUser(req: IncomingMessage, res: ServerResponse): { username: string; role: string } | null
+}
+
+interface WebServerLike {
+  register(opts: { kind: 'exact'; path: string; handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void> }, label?: string): () => void
+}
+
+/** I4 账本的最小面（只取 G13 需要的三个查询 + stats + entry）。 */
+interface LedgerLike {
+  progress(jobId: string): Promise<{
+    jobId: string
+    status: 'running' | 'done' | 'failed' | 'cancelled'
+    action?: string
+    target?: string
+    actor?: string
+    openedAt?: number
+    closedAt?: number
+    error?: string
+    total: number
+    ok: number
+    failed: number
+    atoms: Array<{ id: string; at: number; action: string; target?: string; detail?: string; status: 'ok' | 'fail'; error?: string }>
+  } | null>
+  listIncomplete(): Promise<Array<{ jobId: string; openedAt: number; actor: string; action: string; target?: string; detail?: string }>>
+  replayPlan(jobId: string): Promise<{
+    jobId: string
+    status: 'running' | 'done' | 'failed' | 'cancelled'
+    replayable: boolean
+    reason?: string
+    resumeFrom?: number
+    steps: Array<{ seq: number; at: number; action: string; target?: string; detail?: string; status: 'ok' | 'fail'; error?: string }>
+  } | null>
+  stats(): Promise<{ healthy: boolean; jobs?: { open: number; closed: number; incomplete: number } }>
+  entry(e: { actor?: string; action: string; target?: string; detail?: string }): Promise<unknown>
+}
+
+function json(res: ServerResponse, status: number, body: unknown): void {
+  const payload = JSON.stringify(body)
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(payload),
+  })
+  res.end(payload)
+}
+
+const ROLE_RANK: Record<string, number> = { user: 0, project_admin: 1, sys_admin: 2 }
+function roleAtLeast(role: string | null | undefined, min: 'project_admin' | 'sys_admin'): boolean {
+  return (ROLE_RANK[role ?? ''] ?? -1) >= (ROLE_RANK[min] ?? 99)
+}
+
+/** 从 ctx.reflect 探测 I4（与 svc-crypto 同款口径：拿不到就是不可用，不报装配错）。 */
+function ledgerOf(ctx: Context): LedgerLike | null {
+  const r = (ctx as unknown as { reflect?: { get?: (k: string, d?: unknown) => unknown } }).reflect
+  const v = r?.get?.('ledger', false) as LedgerLike | undefined
+  if (!v || typeof v.progress !== 'function' || typeof v.listIncomplete !== 'function') return null
+  return v
+}
+
+export function apply(ctx: Context): void {
+  /* 服务一律走 ctx.reflect.get 取（与 svc-crypto 同款口径：零 import、装配期可
+   * 探测、未装载不报装配错）。I4 的 ctx.ledger 别名同理。 */
+  const reflect = (ctx as unknown as { reflect?: { get?: (k: string, d?: unknown) => unknown } }).reflect
+  const auth = reflect?.get?.('privhubAuth', false) as AuthLike
+  const webServer = reflect?.get?.('webServer', false) as WebServerLike
+  const ledger = ledgerOf(ctx)
+  const eventBus = reflect?.get?.('eventBus', false) as {
+    declareEmit?: (name: string, plugin: string, desc?: string) => void
+  } | undefined
+
+  /* G13 请求「重试」的事件：编排方（G7/G1）订阅后按 job_id 自行决定续跑。
+   * job_id 只是关联键 —— 本插件 emit 后不等待任何编排结果，进度仍回读 I4。 */
+  eventBus?.declareEmit?.('job:retry-requested', 'privhub-status-board', 'G13 状态看板逐任务重试请求（job_id 关联键）')
+
+  const adminOnly = (req: IncomingMessage, res: ServerResponse): { username: string } | null => {
+    const u = auth.requireUser(req, res)
+    if (!u) return null
+    if (!roleAtLeast(u.role, 'project_admin')) {
+      json(res, 403, { ok: false, error: '仅管理员' })
+      return null
+    }
+    return u
+  }
+
+  const route = (path: string, handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>, label: string): void => {
+    ctx.effect(() => {
+      webServer.register({ kind: 'exact', path, handler }, label)
+      return () => { /* webServer 按 effect 生命周期回收 exact 路由 */ }
+    }, label)
+  }
+
+  /** 账本不可用时的统一应答：界面显示明确原因，不拿空数组冒充「没有任务」。 */
+  const noLedger = (res: ServerResponse): void => {
+    json(res, 503, { ok: false, error: 'I4 日志账本未装载（ctx.ledger 不可用），状态看板无法读取任务进度' })
+  }
+
+  /* ---------- 未完成/失败任务列表 ----------
+   * 来源：I4.listIncomplete()（未完成任务永不归档）→ 逐个 progress() 折叠进度与状态。
+   * 注意「失败但未 close」与「失败已 close」都要能看到：
+   *   · 未 close 的失败：listIncomplete 命中（jobs 无 close 条）
+   *   · 已 close 的失败：listIncomplete 不命中，但 atoms 里有 fail —— 由前端「只看失败」
+   *     切换时通过 /status/replay?job_id= 单独查看（listIncomplete 不含它）。
+   * 首屏按未完成清单给全貌，这正是蓝绿切换前的排空依据。 */
+  route('/privhub/api/status/jobs', async (req, res) => {
+    if (!adminOnly(req, res)) return
+    if (!ledger) return noLedger(res)
+    try {
+      const incomplete = await ledger.listIncomplete()
+      const jobs: Array<{
+        jobId: string; action: string; target: string; actor: string; openedAt: number
+        status: string; total: number; ok: number; failed: number; error: string
+      }> = []
+      for (const it of incomplete) {
+        const p = await ledger.progress(it.jobId)
+        jobs.push({
+          jobId: it.jobId,
+          // job_id 仅是关联键：action/target 直接来自 I4 的开记录，不调 G7/G1
+          action: it.action,
+          target: it.target ?? '',
+          actor: it.actor,
+          openedAt: it.openedAt,
+          status: p ? p.status : 'running',
+          total: p ? p.total : 0,
+          ok: p ? p.ok : 0,
+          failed: p ? p.failed : 0,
+          error: p?.error ?? '',
+        })
+      }
+      json(res, 200, {
+        ok: true,
+        jobs,
+        incomplete: incomplete.length,
+        note: '进度来自 I4.progress(job_id)；job_id 为编排任务关联键，仅供关联读取。',
+      })
+    } catch (e) {
+      json(res, 500, { ok: false, error: e instanceof Error ? e.message : '读取任务列表失败' })
+    }
+  }, 'status-jobs')
+
+  /* ---------- 单任务进度 ---------- */
+  route('/privhub/api/status/progress', async (req, res) => {
+    if (!adminOnly(req, res)) return
+    if (!ledger) return noLedger(res)
+    const jobId = new URL(req.url ?? '/', 'http://x').searchParams.get('job_id') || ''
+    if (!jobId) return json(res, 400, { ok: false, error: '缺少 job_id' })
+    try {
+      const p = await ledger.progress(jobId)
+      if (!p) return json(res, 404, { ok: false, error: '任务不存在（job_id 无对应 I4 记录）' })
+      json(res, 200, { ok: true, progress: p })
+    } catch (e) {
+      json(res, 500, { ok: false, error: e instanceof Error ? e.message : '读取任务进度失败' })
+    }
+  }, 'status-progress')
+
+  /* ---------- 失败任务重放计划 ---------- */
+  route('/privhub/api/status/replay', async (req, res) => {
+    if (!adminOnly(req, res)) return
+    if (!ledger) return noLedger(res)
+    const jobId = new URL(req.url ?? '/', 'http://x').searchParams.get('job_id') || ''
+    if (!jobId) return json(res, 400, { ok: false, error: '缺少 job_id' })
+    try {
+      const plan = await ledger.replayPlan(jobId)
+      if (!plan) return json(res, 404, { ok: false, error: '任务不存在（job_id 无对应 I4 记录）' })
+      json(res, 200, { ok: true, plan })
+    } catch (e) {
+      json(res, 500, { ok: false, error: e instanceof Error ? e.message : '读取重放计划失败' })
+    }
+  }, 'status-replay')
+
+  /* ---------- 账本健康摘要（给状态页顶部一张卡） ---------- */
+  route('/privhub/api/status/health', async (req, res) => {
+    if (!adminOnly(req, res)) return
+    if (!ledger) return noLedger(res)
+    try {
+      const s = await ledger.stats()
+      json(res, 200, { ok: true, healthy: !!s.healthy, jobs: s.jobs ?? null })
+    } catch (e) {
+      json(res, 500, { ok: false, error: e instanceof Error ? e.message : '读取账本状态失败' })
+    }
+  }, 'status-health')
+
+  /* ---------- 蓝绿切换前的「排空请求」步骤（运维篇三 P2-33） ----------
+   * 返回是否可以安全切换：未完成数 = 0 才允许。这里只读，不替 G11 做切换决策。 */
+  route('/privhub/api/status/drain', async (req, res) => {
+    if (!adminOnly(req, res)) return
+    if (!ledger) return noLedger(res)
+    try {
+      const list = await ledger.listIncomplete()
+      json(res, 200, {
+        ok: true,
+        drained: list.length === 0,
+        pending: list.length,
+        hint: list.length === 0 ? '无未完成任务，可继续蓝绿切换' : '仍有 ' + list.length + ' 个未完成任务，请先等待完成或逐任务重试后再切换',
+      })
+    } catch (e) {
+      json(res, 500, { ok: false, error: e instanceof Error ? e.message : '读取排空状态失败' })
+    }
+  }, 'status-drain')
+
+  /* ---------- 逐任务「重试」（P2-32：重启按钮改重试） ----------
+   * 只对 failed 且 replayable 的任务放行；先查 replayPlan 防止对运行中/已完成任务误操作。
+   * 记账 + 发事件，不直接调用 G7/G1（蓝图：job_id 仅关联键）。 */
+  route('/privhub/api/status/retry', async (req, res) => {
+    const u = adminOnly(req, res)
+    if (!u) return
+    if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'method not allowed' })
+    if (!ledger) return noLedger(res)
+    let body: Record<string, unknown>
+    try { body = JSON.parse(await readBody(req)) as Record<string, unknown> } catch {
+      return json(res, 400, { ok: false, error: 'invalid json' })
+    }
+    const jobId = String(body.job_id ?? '').trim()
+    if (!jobId) return json(res, 400, { ok: false, error: '缺少 job_id' })
+    try {
+      const plan = await ledger.replayPlan(jobId)
+      if (!plan) return json(res, 404, { ok: false, error: '任务不存在（job_id 无对应 I4 记录）' })
+      if (!plan.replayable || plan.status !== 'failed') {
+        return json(res, 409, { ok: false, error: plan.reason ?? '该任务不可重试（仅失败任务可重试）' })
+      }
+      await ledger.entry({
+        actor: u.username,
+        action: 'status:retry-requested',
+        target: jobId,
+        detail: JSON.stringify({ resumeFrom: plan.resumeFrom ?? 1, steps: plan.steps.length }),
+      })
+      const emit = ctx.emit as unknown as (name: string, payload: unknown) => void
+      emit('job:retry-requested', { jobId, requestedBy: 'status-board', at: Date.now() })
+      json(res, 200, {
+        ok: true,
+        jobId,
+        queued: true,
+        resumeFrom: plan.resumeFrom ?? 1,
+        note: '重试请求已登记并广播；实际续跑由编排方（G7/G1）消费 job:retry-requested 完成，进度仍以 I4 为准。',
+      })
+    } catch (e) {
+      json(res, 500, { ok: false, error: e instanceof Error ? e.message : '重试请求失败' })
+    }
+  }, 'status-retry')
+
+}
+
+/** 读请求体（与 privhub-core 的 readBody 同语义，但零相对 import 故就地实现）。 */
+function readBody(req: IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let size = 0
+    const LIMIT = 1024 * 1024
+    req.on('data', (c: Buffer) => {
+      size += c.length
+      if (size > LIMIT) { reject(new Error('请求体过大')); req.destroy(); return }
+      chunks.push(c)
+    })
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+    req.on('error', reject)
+  })
+}

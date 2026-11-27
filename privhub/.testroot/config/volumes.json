@@ -1,0 +1,12 @@
+{
+  "_comment": "由 privhub-svc-volumes 自动生成，供 nginx 配置渲染读取。请勿手工编辑。",
+  "volumes": [
+    {
+      "id": "V0000000000000000000000000000000",
+      "root": "G:\\program\\dsh-SQL\\privhub\\.testroot\\data-files",
+      "role": "any",
+      "enabled": true,
+      "layout": "flat"
+    }
+  ]
+}

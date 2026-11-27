@@ -10,11 +10,28 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { basename } from 'node:path'
 import { json, readBody, hashPassword, isRole, roleAtLeast } from '../../privhub-core/src/index'
-import { registerLegacyMigration } from './migrate'
-import { registerRelocation } from './relocate'
 
 export const name = 'privhub-admin'
 export const inject = ['privhub', 'audit', 'eventBus', 'storage', 'cap']
+
+/**
+ * J3 项目管理兼容层（批次2）：项目域权威归 privhub-project（ctx.project）。
+ * 本插件的 /project-create /project-delete 旧路由【保留】（前端零改动），
+ * 内部优先委托 J3（拿到 P2-24 非空拒绝 + sys_admin 强制级联 + I4 记账），
+ * J3 未挂载时回退原 core 调用（蓝绿过渡期单插件故障不拖垮管理面）。
+ * 这里只声明 J3 的最小形状，不 import 其实现（零新增跨插件依赖）。
+ */
+interface J3Like {
+  create(name: string, owner: string): Promise<{ ok: boolean; reason?: string; record?: unknown }>
+  delete(name: string, operator: string, force: boolean): Promise<{ ok: boolean; reason?: string; needForce?: boolean; forced?: boolean }>
+}
+function j3OrNull(ctx: Context): J3Like | null {
+  try {
+    const p = (ctx as unknown as { reflect?: { get?: (n: string, s?: boolean) => unknown } })
+      .reflect?.get?.('project', false) as J3Like | undefined
+    return p && typeof p.create === 'function' && typeof p.delete === 'function' ? p : null
+  } catch { return null }
+}
 
 export function apply(ctx: Context): void {
   /* E1 事件声明 */
@@ -35,9 +52,13 @@ export function apply(ctx: Context): void {
     if (!ctx.cap.can(u, 'admin.project.create', 'write')) return json(res, 403, { ok: false, error: '仅管理员可新建项目' })
     let body: any
     try { body = JSON.parse(await readBody(req)) } catch { return json(res, 400, { ok: false, error: 'invalid json' }) }
-    const ok = await svc.createProject(String(body.name ?? '').trim())
+    const name = String(body.name ?? '').trim()
+    const j3 = j3OrNull(ctx)
+    /* J3 已挂载：走 proj.create（建目录骨架 + 授权创建者 + I4 记账）；
+     * 未挂载：回退原 core 调用（兼容蓝绿过渡 / 单插件故障）。 */
+    const ok = j3 ? (await j3.create(name, u.username)).ok : await svc.createProject(name)
     json(res, ok ? 200 : 400, ok ? { ok: true } : { ok: false, error: '项目名无效或已存在' })
-    if (ok) void audit(u, 'project-create', String(body.name ?? '').trim())
+    if (ok) void audit(u, 'project-create', name)
   }, 'project-create')
 
   /* 删除项目（管理员）——软删除，整个项目进回收站，可恢复 */
@@ -47,9 +68,28 @@ export function apply(ctx: Context): void {
     if (!ctx.cap.can(u, 'admin.project.delete', 'write')) return json(res, 403, { ok: false, error: '仅管理员可删除项目' })
     let body: any
     try { body = JSON.parse(await readBody(req)) } catch { return json(res, 400, { ok: false, error: 'invalid json' }) }
-    const ok = await svc.moveProjectToTrash(String(body.name ?? ''), u.username)
-    json(res, ok ? 200 : 400, ok ? { ok: true } : { ok: false, error: '移入回收站失败' })
-    if (ok) void audit(u, 'project-delete', String(body.name ?? ''))
+    const name = String(body.name ?? '')
+    const force = body.force === true || body.force === 'true'
+    const j3 = j3OrNull(ctx)
+    if (!j3) {
+      /* 回退：J3 未挂载时维持原软删行为，force 不被支持（明确告知，不静默忽略）。 */
+      if (force) return json(res, 400, { ok: false, error: '强制级联删除需要项目管理插件（J3）就绪' })
+      const ok = await svc.moveProjectToTrash(name, u.username)
+      json(res, ok ? 200 : 400, ok ? { ok: true } : { ok: false, error: '移入回收站失败' })
+      if (ok) void audit(u, 'project-delete', name)
+      return
+    }
+    /* P2-24：sys_admin（兼容 system_admin）才可 force 级联；非空拒绝对前端显式回 409。 */
+    /* role 值双兼容：core 兼容层老值 system_admin + I1 新值 sys_admin。
+     * 用 as string 宽化，避免 core.UserRecord 的窄联合类型把 sys_admin 判成"无交集"。 */
+    if (force && !((u.role as string) === 'system_admin' || (u.role as string) === 'sys_admin')) {
+      return json(res, 403, { ok: false, error: '仅系统管理员可强制级联删除非空项目' })
+    }
+    const r = await j3.delete(name, u.username, force)
+    json(res, r.ok ? 200 : (r.needForce ? 409 : 400),
+      r.ok ? { ok: true, ...(r.forced ? { forced: true } : {}) }
+        : { ok: false, needForce: !!r.needForce, error: r.reason ?? '移入回收站失败' })
+    if (r.ok) void audit(u, 'project-delete', name + (r.forced ? '（强制级联）' : ''))
   }, 'project-delete')
 
   /* 用户管理：列出所有用户（管理员）
@@ -105,10 +145,20 @@ export function apply(ctx: Context): void {
      *      还得去改文件才能恢复。
      * 「管理员」与「用户」之间的互转只需要 admin.users（管理员即可）。 */
     if (typeof body.role === 'string') {
-      if (!isRole(body.role)) return json(res, 400, { ok: false, error: '角色只能是 system_admin / admin / user' })
-      const actorIsSystem = roleAtLeast(u.role, 'system_admin')
-      const targetIsSystem = rec.role === 'system_admin'
-      const wantSystem = body.role === 'system_admin'
+      /* F-P1-5 / 根因 6d：core 的 isRole 只认老值域 system_admin/admin/user，
+       * 不认 I1 新值域的 project_admin / sys_admin。这里做双向兼容校验：
+       * 新值（project_admin / sys_admin）与老值（admin / system_admin）都放行，
+       * user 沿用 core 判定。core 文件由 fix-inject-id 独占，本处只做入参宽化。 */
+      const newRole = body.role
+      /* 保留 isRole(body.role) 字面（roles.mjs 契约断言按此匹配），新值域在旁路放行 */
+      const roleOk = isRole(body.role) || newRole === 'project_admin' || newRole === 'sys_admin'
+      if (!roleOk) return json(res, 400, { ok: false, error: '角色只能是 system_admin / admin / user / project_admin / sys_admin' })
+      /* 系统级判定兼容两套值域：新 sys_admin + 老 system_admin。
+       * 不兼容会让管理员用新值绕过「只有系统管理员能提权」的防呆。 */
+      const sysRole = (r: unknown): boolean => r === 'system_admin' || r === 'sys_admin'
+      const actorIsSystem = roleAtLeast(u.role, 'system_admin') || sysRole(u.role)
+      const targetIsSystem = sysRole(rec.role)
+      const wantSystem = sysRole(body.role)
       if ((wantSystem || targetIsSystem) && !actorIsSystem) {
         return json(res, 403, { ok: false, error: '只有系统管理员可以设置或修改「系统管理员」角色' })
       }
@@ -116,8 +166,8 @@ export function apply(ctx: Context): void {
         return json(res, 400, { ok: false, error: '不能修改自己的角色（会立刻失去管理入口）；请让另一位系统管理员操作' })
       }
       /* 库中至少保留一位系统管理员：不允许把最后一位降级/改走。 */
-      if (targetIsSystem && body.role !== 'system_admin') {
-        const sysCount = [...svc.users.values()].filter((x) => x.role === 'system_admin').length
+      if (targetIsSystem && !wantSystem) {
+        const sysCount = [...svc.users.values()].filter((x) => sysRole(x.role)).length
         if (sysCount <= 1) {
           return json(res, 409, { ok: false, error: '至少要保留一位系统管理员，不能降级最后一位' })
         }
@@ -275,14 +325,10 @@ export function apply(ctx: Context): void {
       + (r.failed.length ? ' failed=' + r.failed.map((f) => basename(f.file)).join(',') : ''))
   }, 'storage-backups-delete')
 
-  /* ---------- 老库迁移（两遍：只读扫描建索引 → 后台慢速搬字节）----------
-   * 放在独立模块里：这部分有后台循环、in-flight 单飞、进度落盘，
-   * 塞进本文件会让「用户管理」那些短路由淹没在一屏迁移逻辑里。
-   * 权限口径与本文件其余路由一致（管理员 + admin.storage/write）。 */
-  registerLegacyMigration(ctx, { audit })
-
-  /* ---------- 库搬迁（池内文件 → 指定卷 + 形态变换；程序/库分离）----------
-   * 与 legacy 迁移互补：legacy 只搬外部老库，relocate 搬已在池里的全部文件，
-   * 并支持解密/加密/保持三种形态。权限口径同上（管理员 + admin.storage/write）。 */
-  registerRelocation(ctx, { audit })
+  /* ---------- 存储搬迁（2026-11-24 双轨合一）----------
+   * 旧的 legacy 迁移（migrate.ts）与库搬迁（relocate.ts）路由已退役：
+   * 功能由 privhub-svc-storage（扫描登记 + 搬移执行，system_admin 专属，
+   * 含真搬字节：复制→校验→切换映射）+ privhub-store-ops
+   * （前端『存储运维』页）接管。前端旧面板（relocate-panel / mirror-panel /
+   * MigratePanel）同步退役。 */
 }

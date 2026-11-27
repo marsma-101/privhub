@@ -1,0 +1,12 @@
+﻿
+===== AFTER_GOTO ===== URL=http://127.0.0.1:3180/
+TITLE: 私域枢纽 · PrivHub
+BODYTEXT: '私域枢纽\n公司内部文件管理系统\n用户名\n密码\n登 录\n没有账号？申请注册\n智能体 / 自动化接入：请求头带 X-Agent-Key，端点前缀 /privhub/api/agent/v1/。 密钥由登录后「🔌 智能体接入」面板签发。'
+INPUTS: [{"type": "text", "name": "", "id": "", "placeholder": "请输入用户名", "value": "", "outer": "<input placeholder=\"请输入用户名\">"}, {"type": "password", "name": "", "id": "", "placeholder": "请输入密码", "value": "", "outer": "<input type=\"password\" placeholder=\"请输入密码\">"}]
+BUTTONS: [{"tag": "BUTTON", "text": "登 录", "id": "", "cls": "btn btn-primary", "outer": "<button class=\"btn btn-primary\">登 录</button>"}]
+LINKS: [{"text": "申请注册", "href": null, "id": "", "cls": ""}]
+TOPLEVEL: [{"tag": "DIV", "id": "app", "cls": "", "childCount": 1, "outer": "<div id=\"app\" data-v-app=\"\"><div class=\"auth-wrap\"><div class=\"auth-card\"><h1><span class=\"logo-dot\"></span>私域枢纽</h1><div class=\"auth-sub\">公司内部文件管理系统</div><div class=\"field\"><label>用户名</label><input p"}, {"tag": "SCRIPT", "id": "", "cls": "", "childCount": 0, "outer": "<script>\n    const { createApp, reactive, computed, watch } = Vue\n\n    /* ============================================================\n     * 全局状态与插件桥（所有插件 client 通过 window.PrivHub 通信）\n     * ========"}]
+
+--- LOGS ---
+CONSOLE[log] [shell] 已加载插件 client: privhub-auth [auth]
+CONSOLE[log] [shell] 已加载插件 client: privhub-shell [project-tabs, user-area, app-iconbar, welcome, layer-bar, project-nav, me-view, app-rail, project-head, fav-view, settings, admin-settings, agent-view]

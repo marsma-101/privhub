@@ -13,7 +13,10 @@
  *   · encrypt 模式 + 0 字节文件（issue #4 · 1.1 回归点）：isEncrypted 且长度=36
  *   · 非 system_admin 403
  *   · 密钥预检 probeKeyMismatch 单元断言（明文样本→null；假密文头损坏 tag→mismatch）
- *   · 旧路由不受影响：POST /privhub/api/storage/relocate 仍可用（202）
+ *
+ * 2026-11-24 双轨合一：旧 /storage/relocate 路由已退役（其搬移循环平移至本插件），
+ * 『旧 relocate 路由仍可用』断言随旧路由一并摘除；三形态校验回归改由
+ * 第 3/4 段（decrypt/encrypt + 0 字节）承担。
  *
  * @module tests/storeops-verify
  */
@@ -133,7 +136,7 @@ async function main() {
   /* ---------- 0. 密钥预检单元断言（probeKeyMismatch 平移函数） ---------- */
   console.log('\n── 密钥预检（probeKeyMismatch 单元断言）──')
   {
-    const soMod = await import('../plugins/privhub-storeops/src/index.ts')
+    const soMod = await import('../plugins/privhub-svc-storage/src/storeops/index.ts')
     /* 明文样本 → null（预检不拦截）。 */
     const plainFile = join(DATA_FILES, '搬移项目', 'readme.md')
     const r1 = await soMod.probeKeyMismatch(
@@ -211,8 +214,9 @@ async function main() {
   const note1 = afterMap.get('张搬运|私人文件.txt')
   const zero1 = afterMap.get('搬移项目|zero.bin')
 
-  okc(readme1 && readme1.source === 'pool' && /^[0-9a-f]{32}$/.test(readme1.physicalId || ''),
-    'readme.md 转 pool 形状（physicalId 32hex）')
+  /* v2.1 物理名规范：legacy 条目搬移分配新名 = M日期+3位hex（肉眼可读）。 */
+  okc(readme1 && readme1.source === 'pool' && /^M[0-9]{8}[0-9a-f]{3}$/.test(readme1.physicalId || ''),
+    'readme.md 转 pool 形状（physicalId M日期+编号，v2.1 规范）')
   okc(readme1 && isAbsolute(readme1.physicalPath || '') && (readme1.physicalPath || '').includes('.pool') && existsSync(readme1.physicalPath),
     'readme.md physicalPath 快照=池路径且真实存在（' + String(readme1?.physicalPath ?? '') + '）')
   okc(note1 && note1.source === 'pool' && isAbsolute(note1.physicalPath || '') && (note1.physicalPath || '').includes('.pool'),
@@ -297,20 +301,14 @@ async function main() {
   okc(st.status === 200 && st.json?.ok === true && typeof st.json?.entries === 'number',
     `GET /storeops/status 透传 storeinfo 统计（entries=${st.json?.entries}）`)
 
-  /* ---------- 7. 旧路由不受影响 ---------- */
-  console.log('\n── 旧路由 ──')
+  /* ---------- 7. 旧路由已退役（2026-11-24 双轨合一）----------
+   * 旧 /storage/relocate 路由删除后应回 404（而不是静默继续服务）。 */
+  console.log('\n── 旧路由退役确认 ──')
   const old = await POST('/privhub/api/storage/relocate', {
     token: admin,
     body: { targetVolumeId: null, mode: 'decrypt', deleteSource: false, setDefault: false },
   })
-  okc(old.status === 202 && old.json?.started === true, `旧 relocate 路由仍可用（实测 ${old.status}）`)
-  let oldDone = null
-  for (let i = 0; i < 120; i++) {
-    const r = await GET('/privhub/api/storage/relocate-status', { token: admin })
-    if (r.json && r.json.ok && !r.json.running) { oldDone = r.json; break }
-    await sleep(250)
-  }
-  okc(oldDone && oldDone.failed === 0, `旧 relocate 搬迁零失败（实测 failed=${oldDone?.failed}）`)
+  okc(old.status === 404, `旧 /storage/relocate 已退役（实测 ${old.status}，期望 404）`)
 }
 
 main().catch((e) => { console.error(e); fail++ }).finally(async () => {

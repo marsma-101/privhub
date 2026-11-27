@@ -567,9 +567,13 @@ const UploadController = {
   `,
 }
 
+/**
+ * 批次4 G1 编排重写：upload 前端已并入 privhub-files-explorer-v3/client/g1upload.js
+ * （统一走 /privhub/api/g1/* 的 I1/I2/J2/I4 编排）。本插件不再注册 upload slot，
+ * 否则会与本插件的 G1UploadController 重复监听 upload:request 造成双重上传。
+ * 上方的 UploadController 保留作历史参考，不再挂载。
+ */
 export default {
   id: 'privhub-files-upload',
-  slots: {
-    upload: UploadController,
-  },
+  slots: {},
 }

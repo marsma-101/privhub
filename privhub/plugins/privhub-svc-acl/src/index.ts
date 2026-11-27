@@ -7,6 +7,16 @@
  * F14（privhub-admin-acl，批次②）用 ctx.intercept('privhub',{canAccess})
  * 把它叠到 core 权限引擎之上。
  *
+ * 判定链（蓝图修订批次1 P0-2，I2 成员维度增强 · 2026-11-27）：
+ *   ① 按 role 的显式规则（admin / user 等历史规则）逐条裁决 —— 老规则兼容；
+ *   ② 按 `@members/<username>` 保留路径的成员标记规则（G16 项目成员管理写入）：
+ *      命中说明该用户是该项目的成员，其 perm 由规则的 action 表达
+ *      （view = 可见只读，edit = 可编辑，edit 蕴含 view）；
+ *   ③ 对「已知成员档位」但无对应规则的动作显式拒绝（view 成员尝试 edit → deny），
+ *      成员标记本身不再泄漏成文件路径；
+ *   ④ 无角色规则、无成员标记 → 返回 undefined，交由上层 core 权限引擎兜底，
+ *      避免改变既有「未命中即放行」的语义（个人空间/admin 的全过仍由上层负责）。
+ *
  * @module privhub-svc-acl
  */
 
@@ -109,12 +119,20 @@ export class AclService extends Service {
     await this.ctx.storage.writeText(this.file, JSON.stringify({ rules: this.rules }, null, 2))
   }
 
-  /** 新增/替换一条规则（同 project+path+role+action 视为覆盖）。 */
+  /**
+   * 新增/替换一条规则（同 project+path+role+action 视为覆盖）。
+   * 支持 `@members/<username>` 保留路径（G16 项目成员管理写入的成员档位标记），
+   * 这类路径不做斜杠裁剪，原样存盘以便 can() 识别。
+   */
   async setRule(input: AclInput): Promise<AclRule> {
+    const rawPath = (input.path ?? '').trim()
+    const path = rawPath.startsWith(AclService.MEMBER_PREFIX)
+      ? rawPath
+      : rawPath.replace(/^\/+|\/+$/g, '')
     const rule: AclRule = {
       id: `${Date.now()}_${randomBytes(4).toString('hex')}`,
       project: input.project.trim(),
-      path: (input.path ?? '').trim().replace(/^\/+|\/+$/g, ''),
+      path,
       target: input.target ?? 'dir',
       role: input.role ?? '',
       action: input.action ?? '',
@@ -160,39 +178,95 @@ export class AclService extends Service {
     return false
   }
 
+  /* ---- I2 成员维度（G16 项目成员管理） ---- */
+
+  /** 成员标记保留路径前缀。@members/<username> 永不当作真实文件路径参与裁决。 */
+  private static readonly MEMBER_PREFIX = '@members/'
+
+  /** 角色 rank：sys_admin(≥2) 全过；project_admin/admin(≥1) 项目内管理权。 */
+  private static readonly ROLE_RANK: Record<string, number> = {
+    user: 0,
+    project_admin: 1,
+    admin: 1,
+    sys_admin: 2,
+    system_admin: 2,
+  }
+
+  private static rankOf(role: string | undefined): number {
+    return AclService.ROLE_RANK[role ?? ''] ?? -1
+  }
+
+  /** 取某用户在某项目的成员标记规则（G16 写入：role=user、action=view|edit、allow=true）。 */
+  private memberRuleOf(project: string, username: string): AclRule | undefined {
+    const prefix = AclService.MEMBER_PREFIX
+    return this.rules.find(
+      (r) => r.project === project && r.path.startsWith(prefix) && r.path.slice(prefix.length) === username,
+    )
+  }
+
   /**
    * 判定 user 对 project/path 的 action 是否被 ACL 放行。
+   *
+   * 判定顺序（P0-2）：老 role 规则 → sys_admin 全过 → project_admin 管理权
+   * → @members 成员档位 → 上层兜底（undefined）。
+   *
    * 规则匹配优先级：路径最具体 → 目录继承 → 项目根规则 → 全项目规则；
    * 同优先级下更精确的（role/action 命中）优先。
    * @returns 命中规则时返回裁决（allow + 规则 id）；未命中返回 undefined。
    */
   can(user: { username: string; role: string }, action: string, project: string, relPath = ''): AclDecision | undefined {
+    // ① 老 role 规则：逐条裁决，行为完全不变（admin/system_admin 兼容靠 roleMatches）。
     const candidates = this.rules.filter((r) => {
       if (r.project !== '' && r.project !== project) return false
+      // 成员标记路径不参与文件规则匹配，避免其 allow=true 误放行任意路径。
+      if (r.path.startsWith(AclService.MEMBER_PREFIX)) return false
       if (r.role !== '' && !this.roleMatches(r.role, user.role)) return false
       if (r.action !== '' && r.action !== action) return false
       return true
     })
-    if (candidates.length === 0) return undefined
-    // 按匹配深度排序：全项目规则深度 -1 < 项目根 '' < 子路径（路径越长越具体）
-    const depth = (r: AclRule): number => {
-      if (r.project === '') return -2
-      if (r.path === '') return -1
-      const target = relPath.replace(/\\/g, '/')
-      const rulePath = r.path.replace(/\\/g, '/')
-      if (target === rulePath) return 10_000 + rulePath.length
-      if (target.startsWith(rulePath + '/')) return rulePath.length
-      return -3
+    if (candidates.length > 0) {
+      // 按匹配深度排序：全项目规则 -2 < 项目根 -1 < 子路径（路径越长越具体）
+      const depth = (r: AclRule): number => {
+        if (r.project === '') return -2
+        if (r.path === '') return -1
+        const target = relPath.replace(/\\/g, '/')
+        const rulePath = r.path.replace(/\\/g, '/')
+        if (target === rulePath) return 10_000 + rulePath.length
+        if (target.startsWith(rulePath + '/')) return rulePath.length
+        return -3
+      }
+      const sorted = [...candidates].sort((a, b) => depth(b) - depth(a))
+      const d = depth(sorted[0])
+      if (d !== -3) {
+        // 同深度多规则：拒绝优先（安全默认）
+        const same = sorted.filter((r) => depth(r) === d)
+        const deny = same.find((r) => !r.allow)
+        const pick = deny ?? same[0]
+        return { allow: pick.allow, ruleId: pick.id }
+      }
     }
-    const sorted = [...candidates].sort((a, b) => depth(b) - depth(a))
-    const top = sorted[0]
-    const d = depth(top)
-    if (d === -3) return undefined
-    // 同深度多规则：拒绝优先（安全默认）
-    const same = sorted.filter((r) => depth(r) === d)
-    const deny = same.find((r) => !r.allow)
-    const pick = deny ?? same[0]
-    return { allow: pick.allow, ruleId: pick.id }
+
+    // ② sys_admin（role≥2）：全过（含非成员项目）。显式 allow 而不是 undefined，
+    //    确保个人空间/管理场景也不会因为角色规则缺席而被上层误判。
+    const rank = AclService.rankOf(user.role)
+    if (rank >= 2) return { allow: true, ruleId: 'role:sys_admin' }
+
+    // ③ project_admin（role≥1）：项目内管理权（成员管理/删除/恢复等）。
+    //    个人空间的隔离属于 core 职责（canAccess），ACL 层只表达「项目内管理放行」。
+    if (rank >= 1) return { allow: true, ruleId: 'role:project_admin' }
+
+    // ④ @members 成员档位：G16 写入的标记规则决定可见/可编辑。
+    const member = this.memberRuleOf(project, user.username)
+    if (member) {
+      const perm = member.action === 'edit' ? 'edit' : 'view'
+      const allowed = perm === 'edit' ? (action === 'view' || action === 'edit') : action === 'view'
+      if (allowed) return { allow: true, ruleId: member.id }
+      // view 成员对 edit/delete 等动作：显式拒绝，防止「只读成员可编辑」。
+      if (member.allow) return { allow: false, ruleId: member.id }
+    }
+
+    // ⑤ 无角色规则、无成员标记：交回上层 core 权限引擎兜底（未命中即放行语义不变）。
+    return undefined
   }
 }
 

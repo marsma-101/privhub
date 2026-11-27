@@ -23,7 +23,7 @@
  */
 
 import { existsSync } from 'node:fs'
-import { msgOf } from '../../privhub-core/src/json-store'
+import { msgOf } from './json-store'
 import type { FileEntry } from './core'
 
 /** 卷服务的最小形状（避免 import 具体类）。 */

@@ -529,6 +529,8 @@ async function main() {
     const plainList1 = await api('GET', '/privhub/api/storage/plaintext', { token })
     ok(plainList1.status === 200 && plainList1.json && plainList1.json.ok === true,
       `管理员可查看明文清单（HTTP ${plainList1.status}）`)
+    /* 诊断：清单里到底是什么（归零失败时能一眼看出多出来的那个文件）。 */
+    console.log('     [诊断] 明文清单：' + JSON.stringify((plainList1.json && plainList1.json.files || []).map((f) => f.name)))
     ok(plainList1.json.encryptionEnabled === true, '清单里带上了「加密是否启用」—— 未启用时迁移无意义，先说清楚')
     ok(plainList1.json.total >= 1 && plainList1.json.files.some((f) => f.name === 'legacy-plain.json'),
       `清单里点名了 legacy-plain.json（共 ${plainList1.json.total} 个）`)
@@ -576,7 +578,7 @@ async function main() {
     const mig2 = await api('POST', '/privhub/api/storage/migrate', { token, body: {} })
     ok(mig2.json && mig2.json.migrated === 0, `再迁一次不会重复动（migrated=${mig2.json && mig2.json.migrated}）`)
     const plainList2 = await api('GET', '/privhub/api/storage/plaintext', { token })
-    ok(plainList2.json && plainList2.json.total === 0, `迁移后清单归零（total=${plainList2.json && plainList2.json.total}）—— 界面上「还有几个明文」会消失`)
+    ok(plainList2.json && plainList2.json.total === 0, `迁移后清单归零（total=${plainList2.json && plainList2.json.total}）—— 界面上「还有几个明文」会消失` + (plainList2.json && plainList2.json.total ? '；残留：' + JSON.stringify((plainList2.json.files || []).map((f) => f.name)) : ''))
 
     /* ⑥ 迁移是审计动作（"谁在什么时候迁了哪个文件" 事后可查） */
     const auditOf = await api('GET', '/privhub/api/audit?action=storage-migrate&limit=50', { token })

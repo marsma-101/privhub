@@ -27,7 +27,7 @@
  * @module privhub-svc-fileindex/mime
  */
 
-import { IMAGE_EXTS, MEDIA_EXTS } from '../../privhub-core/src/file-exts'
+import { IMAGE_EXTS, MEDIA_EXTS } from './file-exts'
 import { loadExtMime } from './nginx-types'
 
 /**

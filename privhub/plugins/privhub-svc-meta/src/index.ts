@@ -1,11 +1,14 @@
 /**
- * 私域枢纽能力 Service：元数据（privhub-svc-meta，S5）
+ * 私域枢纽能力 Service：元数据（I3 索引登记 · meta 标签模块）
  *
  * 以 cordis Service 形式暴露 `ctx.meta`：
- *   - getTags / setTags：文件/目录标签（data/meta.json）
- *   - listTemplates / createTemplate / updateTemplate / deleteTemplate：
- *     模板库（批次② 完整版，data/templates.json 落盘；首次启动写入 3 个内置模板）
- * F19 标签插件 / F20 模板插件（批次②）消费。
+ *   - getTags / setTags / allTags / taggedFiles：文件/目录标签（data/meta.json）
+ *   - **标签数据已并入 I3 files 元数据字段**（通过 I3IndexApi.setTags 双写：
+ *     meta.json 兼容旧读 + i3-tags.json 以雪花ID为键的原始真相）
+ *
+ * ⚠ **模板库部分（listTemplates/createTemplate/updateTemplate/deleteTemplate）已废弃，
+ * 不并入 I3**；这些方法仅为 main.ts 启动兼容与 _deprecated-review 面板保留，
+ * 不再演进。新代码禁止调用。
  *
  * @module privhub-svc-meta
  */
@@ -18,9 +21,23 @@ import { Service } from '@deepseek-ai/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 /* 只取叶子模块：读取系统 JSON 的统一入口（D4）。 */
-import { readJsonStore, assertStoreWritable, msgOf } from '../../privhub-core/src/json-store'
+import { readJsonStore, assertStoreWritable, msgOf } from './json-store'
 
-/** 一个文档模板。 */
+/* ---- I4 记账 / I5 事件（最小形状，不 import 实现） ---- */
+interface LedgerLike {
+  entry(e: { actor?: string; action: string; target?: string; detail?: string }): Promise<unknown>
+}
+interface EventsLike { publish(type: string, payload: unknown, from?: string): void }
+function ledgerOf(ctx: Context): LedgerLike | null {
+  const r = (ctx as unknown as { reflect?: { get?: (k: string, d?: unknown) => unknown } }).reflect
+  return (r?.get?.('ledger', false) ?? r?.get?.('audit', false) ?? null) as LedgerLike | null
+}
+function eventsOf(ctx: Context): EventsLike | null {
+  const r = (ctx as unknown as { reflect?: { get?: (k: string, d?: unknown) => unknown } }).reflect
+  return (r?.get?.('events', false) ?? r?.get?.('eventBus', false) ?? null) as EventsLike | null
+}
+
+/** 一个文档模板（已废弃，仅为兼容保留）。 */
 export interface DocTemplate {
   id: string
   name: string
@@ -102,6 +119,17 @@ export class MetaService extends Service {
   private metaCorrupt = false
   private templatesCorrupt = false
 
+  /** I4/I5：标签变更过账本 + 广播 meta:changed（I3 标签并入 files 元数据）。 */
+  private recordTagChange(action: string, project: string, relPath: string, tags: string[]): void {
+    void ledgerOf(this.ctx)?.entry({
+      action: 'index:' + action, target: project,
+      detail: JSON.stringify({ path: relPath, tags }),
+    }).catch(() => { /* 记账不阻断标签写入 */ })
+    try {
+      eventsOf(this.ctx)?.publish('meta:changed', { project, path: relPath, tags }, 'privhub-svc-meta')
+    } catch { /* 广播不阻断 */ }
+  }
+
   constructor(ctx: Context, private readonly config: Config) {
     super(ctx, 'meta')
     const f = config.file.trim()
@@ -174,6 +202,7 @@ export class MetaService extends Service {
       this.data[project][relPath] = { tags: cleaned }
     }
     await this.save()
+    this.recordTagChange('tag-set', project, relPath, cleaned)
   }
 
   /**

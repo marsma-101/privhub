@@ -38,6 +38,73 @@
 
 import { randomUUID } from 'node:crypto'
 
+/* ============================================================================
+ * I3 四表数据模型（蓝图分册-3A §三 / 数据与索引篇 §二）
+ *
+ * 本文件既有 FileEntry 是「虚拟路径 ↔ 物理 ID」的派生索引，全部消费方靠它工作。
+ * I3 改造在其上叠加蓝图四表的**逻辑形状**：files（主表，兼容既有条目 + 新增字段）、
+ * volumes / name_seq / change_log。落盘仍走 ctx.storage 的加密 JSON（D9 教训：
+ * 不能用明文 SQLite），四表以独立 store 持久化，By-id 内存索引不变。
+ * ==========================================================================*/
+
+/** change_log.action 值域（P2-19 统一 repoint；数据与索引篇表4 对齐）。 */
+export type ChangeAction = 'register' | 'repoint' | 'move' | 'rename'
+  | 'soft-delete' | 'restore' | 'hard-delete'
+
+/** 文件生命周期状态（3A §三 / 数据与索引篇 §三）。 */
+export type FileStatus = 'normal' | 'deleted-pending' | 'dangling' | 'orphan'
+
+/**
+ * change_log 一行：每次索引变更追加，与 I4 日志互为印证
+ * （I4 记「操作」，change_log 记「数据变化」）。
+ */
+export interface ChangeLogRow {
+  id: string
+  snowflake_id: string
+  action: ChangeAction
+  /** 前值→后值的 JSON 字符串。 */
+  detail: string
+  occurred_at: number
+}
+
+/** name_seq 一行：date(PK) + last_seq（10 进制存；旧格式为 3 位 hex 序号，新格式下仅作审计水位，不再驱动分配）。 */
+export interface NameSeqRow {
+  date: string
+  last_seq: number
+}
+
+/** volumes 一行（卷表：挂载时建行，水位定时刷新）。 */
+export interface VolumeRow {
+  volume_id: string
+  root_path: string
+  layout: 'flat' | 'tiered'
+  total: number
+  used: number
+  status: 'mounted' | 'unmounted'
+}
+
+/** files 主表行：在既有 FileEntry 之上补齐蓝图字段（都是可选，老数据零迁移）。 */
+export interface FileRecordExtras {
+  /** 全局唯一逻辑身份（雪花 ID）；登记成功时发放。 */
+  snowflake_id?: string
+  /** 完整物理路径（来自 J1 落盘结果）。 */
+  physical_path?: string
+  /** 类型三件套里的 file_type（doc/sheet/slide/md/image/...）。 */
+  file_type?: string
+  /** MIME。 */
+  mime_type?: string
+  /** 内容指纹 md5（幂等查重键）。 */
+  md5?: string
+  /** 权限边界（蓝图字段，等同既有 project）。 */
+  project_id?: string
+  /** 生命周期状态（默认 normal）。 */
+  status?: FileStatus
+  /** 软删时间（P0-6）；恢复时清空。 */
+  deleted_at?: number
+  /** 标签数据（meta 的标签部分并入 files 元数据）。 */
+  tags?: string[]
+}
+
 /** 索引里的一条：一个文件（或虚拟目录）的元数据。 */
 export interface FileEntry {
   /** 稳定 ID（`F` + 时间戳36进制 + 随机十六进制）。永不复用；URL 与侧车状态都用它。 */
@@ -123,6 +190,25 @@ export interface FileEntry {
    * 老库只读扫描阶段若未算（省时间），这里为 undefined。
    */
   sha256?: string
+  /* ---- I3 四表字段（files 主表扩展；全部可选，老数据零迁移） ---- */
+  /** 全局唯一逻辑身份：雪花 ID（41+10+12 bit）。登记成功时发放。 */
+  snowflake_id?: string
+  /** M 编号名（含扩展名与 .enc 后缀，蓝图 physical_name）。老条目缺省，回退 physicalId。 */
+  physical_name?: string
+  /** 完整物理路径（蓝图字段；v2 旧列叫 physicalPath，两者并存）。 */
+  physical_path?: string
+  /** 类型三件套：file_type（doc/sheet/slide/md/image/...）。 */
+  file_type?: string
+  /** MIME。 */
+  mime_type?: string
+  /** 内容指纹 md5（幂等查重键）。 */
+  md5?: string
+  /** 生命周期状态（默认 normal；回收站=deleted-pending）。 */
+  status?: FileStatus
+  /** 软删时间（P0-6）：软删写入，恢复清空。 */
+  deleted_at?: number
+  /** 标签（meta 插件的标签数据并入 files 元数据字段）。 */
+  tags?: string[]
   /* 这里曾有 `refs?: number`（物理字节被多少条索引行引用）。
    *
    * 已**删除**：它是派生量，却被存成了实体字段，靠 `sharePhysical` 手动 +1
@@ -225,20 +311,214 @@ export function newFileId(): string {
 }
 
 /**
- * 新物理 ID（= `.pool/` 里的文件名主体）。
+ * 新物理文件名主体（3A §二 · NAMING-01）：`M<日期8位><编号6位base36>`。
  *
- * 与 fileId 分开是因为将来可能「一份物理字节被多条索引行共用」（查重合并），
- * 那时物理 ID 的生命周期由引用计数决定，不能跟某一条索引行绑死。
+ * 主人批准方案 A：编号段扩到 6 位 base36（36⁶ = 21 亿/天），且**与雪花 ID 同源**
+ * ——不再另起进程内计数器，编号直接由 `defaultSnowflake.next()` 的雪花位解出。
+ * 日期段保留（人工排查/迁移用）；存量 `M<日期8><hex3>` 文件一律不改名，
+ * 新旧靠编号段长度区分（3 位 vs 6 位）。
  *
- * 用 `randomUUID` 去横线：128 位随机，碰撞概率可忽略，且长度固定，
- * 便于 `^[0-9a-f]{32}$` 一类正则校验（nginx 侧要用）。
+ * ## 为什么不是「雪花 ID 直接取低 6 位 base36」
+ * 分析文档字面写法 `id mod 36⁶` 有回绕陷阱：36⁶=2¹²·3¹²，雪花 ID 的
+ * `ts<<22` 与它只共享 2¹²，故低 6 位每 531441ms（≈8.85 分钟）就重复一次，
+ * 同一天隔 8.85 分钟分配的文件会撞名。改为从雪花 ID 解出时间戳与序列，
+ * 以「当日 0 点为原点」换算：`candidate = (ts - 当日原点) * 25 + (seq % 25)`。
+ * 一天最多 86400000×25=21.6 亿 < 36⁶（21.77 亿），不回绕、按毫秒严格递增、
+ * 同毫秒内按 seq%25 分布（25 个/毫秒，已是 6 位容量下的数学上限）——
+ * 仍只用雪花 ID 自身的位，不引入第二套计数器。
+ * 毫秒内并发超过 25 时由 newPhysicalName/allocName 的「重复则再发一枚雪花」兜底。
+ *
+ * 与 fileId 分开是因为「一份物理字节可能被多条索引行共用」（查重合并），
+ * 物理名的生命周期由引用计数决定，不跟某一条索引行绑死。
  */
-export function newPhysicalId(): string {
-  return randomUUID().replace(/-/g, '')
+export function dayStamp(d = new Date()): string {
+  return String(d.getFullYear()) + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0')
 }
 
-/** 物理 ID 的合法形状（nginx 侧与路由侧共用同一口径，避免两处正则漂移）。 */
-export const PHYSICAL_ID_RE = /^[0-9a-f]{32}$/
+/** 编号段容量：6 位 base36（21 亿）；candidate 必须落在这个区间。 */
+export const PHYS_SEQ_MOD = 36 ** 6
+/** 每毫秒可用槽数：25 是 6 位 base36 的临界值（86400000×25=21.6亿 < 36^6=21.77亿）；
+ *  改成 26 就会在当日末端回绕。需要更高并发请改 7 位 base36（36^7=780亿），不要直接改大。 */
+const PER_MS_SLOTS = 25
+
+/**
+ * 从雪花 ID 解出用于当日编号段的候选值（与雪花 ID 同源，不另起计数器）。
+ * `date` 是本地时区 YYYYMMDD，决定「当日 0 点」的原点；历史日期（迁移）返回
+ * 接近 0 的候选值，唯一性仍由雪花 ID 保证。
+ */
+export function candidateFromSnowflake(snowflakeId: string | bigint, date: string): number {
+  const id = BigInt(snowflakeId)
+  const seq = Number(id & BigInt(MAX_SEQ))
+  const ts = Number(id >> BigInt(MACHINE_BITS + SEQ_BITS))
+  const dayStart = new Date(`${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6, 8)}T00:00:00`).getTime()
+  const origin = Math.max(0, dayStart - SNOWFLAKE_EPOCH)
+  const ms = Math.max(0, ts - origin)
+  /* 一天 86400000 毫秒 ×25 = 21.6 亿 < 36⁶（21.77 亿），不会回绕；
+   * 余量仅约 1% —— 见 PER_MS_SLOTS 注释，未来要更高并发请改 7 位。 */
+  return (ms * PER_MS_SLOTS + (seq % PER_MS_SLOTS)) % PHYS_SEQ_MOD
+}
+
+/**
+ * 进程内防撞账：雪花 ID 同一毫秒内 seq 从 0 重来，而每天每毫秒只有 25 个槽位，
+ * 紧凑循环里连续两枚雪花可能落在同一槽（seq%25 相同）。这里记住**最近发出的候选值**
+ * 做「撞了就再发一枚」的守卫——不是另一套计数器（编号仍然来自雪花 ID），
+ * 只是把已经用掉的槽标记出来；跨进程唯一性仍由雪花 ID 的机器号保证。
+ * 只保留最近若干毫秒的槽（按 candidate 桶），内存有界。
+ */
+const issuedSlots = new Map<string, Set<number>>()
+/** 由 newPhysicalName / I3IndexApi.allocName 共用：占用该候选槽；已占返回 false。
+ *  `date` 参与键，避免跨日同候选值被误判重复（迁移按历史日期领名时会出现）。 */
+export function claimSlot(candidate: number, date: string): boolean {
+  const msBucket = Math.floor(candidate / PER_MS_SLOTS)
+  const bucket = date + ':' + msBucket
+  /* 只保留最近 4096 个毫秒桶（≈4 秒），足够覆盖进程内紧凑分配；再早就落盘查重兜底。 */
+  if (issuedSlots.size > 4096) {
+    const cutoff = msBucket - 4096
+    for (const [k, v] of issuedSlots) {
+      const kMs = Number(k.slice(k.indexOf(':') + 1))
+      if (kMs < cutoff) issuedSlots.delete(k)
+    }
+  }
+  let slots = issuedSlots.get(bucket)
+  if (!slots) { slots = new Set(); issuedSlots.set(bucket, slots) }
+  const slot = candidate % PER_MS_SLOTS
+  if (slots.has(slot)) return false
+  slots.add(slot)
+  return true
+}
+
+/** 新格式物理 ID 主体（不带扩展名）：`M<YYYYMMDD><base36 6位>`。 */
+export function newPhysicalName(now = new Date()): string {
+  const date = dayStamp(now)
+  for (let i = 0; i < 0x1000; i++) {
+    const candidate = candidateFromSnowflake(defaultSnowflake.next(), date)
+    /* 首次发出（或该槽尚未被本进程发出）→ 占用并返回；否则再发一枚雪花。 */
+    if (claimSlot(candidate, date)) return formatPhysicalName(date, candidate, '', false)
+  }
+  /* 理论不可达（4096 次重试 ≫ 25 槽/毫秒）。 */
+  throw new Error('物理名分配失败：连续 4096 次撞到本进程已发槽位')
+}
+
+/** 编号段编码：base36 6 位，左补 '0'；负数/超限回绕到合法区间（防御性）。 */
+function seq36(candidate: number): string {
+  const n = Number.isFinite(candidate) ? ((Math.trunc(candidate) % PHYS_SEQ_MOD) + PHYS_SEQ_MOD) % PHYS_SEQ_MOD : 0
+  return n.toString(36).padStart(6, '0')
+}
+
+/**
+ * M 编号名拼装（3A §二 · NAMING-01）：`M<YYYYMMDD><base36 6位>.<ext>`，密文追加 `.enc`。
+ * 例：candidate=920900738 → base36 `f8a3k2` → M20261127f8a3k2.txt。
+ * `candidate` 由 `candidateFromSnowflake()` 从雪花 ID 解出（allocName 保证唯一）。
+ */
+export function formatPhysicalName(date: string, candidate: number, ext: string, encrypted: boolean): string {
+  const suffix = ext ? '.' + ext.replace(/^\.+/, '') : ''
+  return 'M' + date + seq36(candidate) + suffix + (encrypted ? '.enc' : '')
+}
+
+/** 物理名解析结果（新旧格式统一）。 */
+export interface ParsedPhysicalName {
+  date: string
+  /** 编号段的数值（旧 hex3 或新 base36 6）。 */
+  candidate: number
+  ext: string
+  encrypted: boolean
+  /** 编号段原始字符串。 */
+  seq: string
+  format: 'legacy-hex3' | 'base36-6'
+}
+
+/**
+ * 解析 M 编号名，兼容两种格式：
+ * · 新 `M<日期8><base36 6位>[.ext][.enc]`
+ * · 存量 `M<日期8><hex3>[.ext][.enc]`（不改名，靠编号段长度区分）
+ * 不匹配返回 null（调用方可按老 32hex 口径再试）。
+ */
+export function parsePhysicalName(name: string): ParsedPhysicalName | null {
+  /* .enc 永远是最末后缀，先剥离再判扩展名——否则无扩展名的密文名 `M...k2.enc`
+   * 会把 enc 误当成扩展名（对齐 formatPhysicalName(ext='', encrypted=true)）。 */
+  const raw = String(name ?? '')
+  const encrypted = raw.endsWith('.enc')
+  const body = encrypted ? raw.slice(0, -4) : raw
+  const m = /^M(\d{8})([0-9a-z]{3}|[0-9a-z]{6})(?:\.([^.]+))?$/.exec(body)
+  if (!m) return null
+  const seq = m[2]
+  const legacyHex = /^[0-9a-f]{3}$/.test(seq) && seq.length === 3
+  return {
+    date: m[1],
+    candidate: parseInt(seq, legacyHex ? 16 : 36),
+    ext: m[3] ? m[3].toLowerCase() : '',
+    encrypted,
+    seq,
+    format: legacyHex ? 'legacy-hex3' : 'base36-6',
+  }
+}
+
+/* ---------------- 雪花 ID（41+10+12 bit） ---------------- */
+
+/**
+ * 雪花 ID（蓝图 3A §一）：`<时间戳41bit><机器号10bit><序列12bit>`。
+ *
+ * · 时间戳：毫秒，自定义纪元 2026-01-01（用掉约 69 年）；
+ * · 机器号：单机固定 1，多机由 machineId 配置区分（防撞）；
+ * · 序列：同一毫秒内自增，4096/毫秒，超限自旋等下一毫秒。
+ *
+ * 性质：全局唯一、按时间趋势递增 ⇒ 按 ID 排序 ≈ 按上传时间排序（文件列表默认序）。
+ * 发放时机：登记成功时（先落盘后登记，落盘失败不浪费号段）。
+ */
+const SNOWFLAKE_EPOCH = Date.UTC(2026, 0, 1)
+const SEQ_BITS = 12
+const MACHINE_BITS = 10
+const MAX_SEQ = (1 << SEQ_BITS) - 1
+
+export class Snowflake {
+  private lastMs = 0
+  private seq = 0
+  constructor(private readonly machineId = 1) {
+    /* 10 bit 机器号值域裁剪（0..1023），非法值回落 1。 */
+    const m = Number(machineId)
+    this.machineId = Number.isInteger(m) && m >= 0 && m < (1 << MACHINE_BITS) ? m : 1
+  }
+
+  /** 生成一个 64 位整数范围内的雪花 ID（用字符串承载，避免 JS 精度丢失）。 */
+  next(now = Date.now()): string {
+    let ts = now - SNOWFLAKE_EPOCH
+    if (ts < 0) ts = 0
+    if (ts === this.lastMs) {
+      this.seq++
+      if (this.seq > MAX_SEQ) {
+        /* 同一毫秒耗尽 4096 个：自旋等到下一毫秒（单调，不回退）。 */
+        while (now - SNOWFLAKE_EPOCH <= this.lastMs) now = Date.now()
+        ts = now - SNOWFLAKE_EPOCH
+        this.lastMs = ts
+        this.seq = 0
+      }
+    } else {
+      this.lastMs = ts
+      this.seq = 0
+    }
+    /* ts<<22 | machine<<12 | seq。ts 用 BigInt 保证 41bit 不丢精度。 */
+    const id = (BigInt(ts) << BigInt(MACHINE_BITS + SEQ_BITS))
+      | (BigInt(this.machineId) << BigInt(SEQ_BITS))
+      | BigInt(this.seq)
+    return id.toString()
+  }
+}
+
+/** 默认雪花生成器（单机机器号 1）。 */
+export const defaultSnowflake = new Snowflake(1)
+
+/**
+ * 物理 ID 的合法形状（nginx 侧与路由侧共用同一口径，避免两处正则漂移）。
+ *
+ * **三种形态并存**（NAMING-01 存量零影响）：
+ *   · 新名 `M<8位日期><base36 6位>` —— M20261127f8a3k2（6 位，编号与雪花 ID 同源）
+ *   · 旧名 `M<8位日期><3位hex>`   —— M20261124a3f（迁移不改名，靠长度区分）
+ *   · 老名 32 位小写 hex          —— 存量数据在迁移脚本跑完前仍是这个形状
+ * 正则同时接受三者：resolvePhysical / refCountOf / releasePhysical / sharePhysical /
+ * rebuildFromDisk 对旧数据照常工作，新格式磁盘名也能被正确解析（N-09）。
+ * 与 privhub-core/src/index.ts:482 的同名正则逐字同步——两处独立维护，改一处必须改另一处。
+ */
+export const PHYSICAL_ID_RE = /^(M[0-9]{8}[0-9a-z]{6}|M[0-9]{8}[0-9a-f]{3}|[0-9a-f]{32})$/
 
 /* ---------------- 载入时的形状裁决 ---------------- */
 
@@ -297,6 +577,16 @@ export function normalizeStore(raw: unknown): FileIndexStore {
       createdAt: num(o.createdAt, 0),
       at: num(o.at, 0),
       ...(typeof o.sha256 === 'string' && o.sha256 !== '' ? { sha256: o.sha256 } : {}),
+      /* I3 四表字段：宽容读取，旧索引无这些列时缺省 undefined（零迁移）。 */
+      ...(typeof o.snowflake_id === 'string' && o.snowflake_id !== '' ? { snowflake_id: o.snowflake_id } : {}),
+      ...(typeof o.physical_name === 'string' && o.physical_name !== '' ? { physical_name: o.physical_name } : {}),
+      ...(typeof o.physical_path === 'string' && o.physical_path !== '' ? { physical_path: o.physical_path } : {}),
+      ...(typeof o.file_type === 'string' && o.file_type !== '' ? { file_type: o.file_type } : {}),
+      ...(typeof o.mime_type === 'string' && o.mime_type !== '' ? { mime_type: o.mime_type } : {}),
+      ...(typeof o.md5 === 'string' && o.md5 !== '' ? { md5: o.md5 } : {}),
+      ...(typeof o.status === 'string' ? { status: o.status as FileStatus } : {}),
+      ...(typeof o.deleted_at === 'number' && Number.isFinite(o.deleted_at) ? { deleted_at: o.deleted_at } : {}),
+      ...(Array.isArray(o.tags) ? { tags: o.tags.filter((t): t is string => typeof t === 'string') } : {}),
       /* v2 新增可选列：宽容读取 —— 旧索引文件没有这三列时缺省 undefined，
        * 不写迁移代码强刷（下游插件零感知）。形状不对的值一律丢弃该列而不是丢条目。 */
       ...(typeof o.physicalPath === 'string' && o.physicalPath !== '' ? { physicalPath: o.physicalPath } : {}),

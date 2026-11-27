@@ -29,11 +29,11 @@
  * @module privhub-trash-ui/client
  */
 
-const { nav, bus } = window.PrivHub
+const { nav, bus, api } = window.PrivHub
 
 const TrashView = {
   name: 'trash-view',
-  data() { return { nav } },
+  data() { return { nav, renameFor: null, renameValue: '', renameBusy: false, renameError: '' } },
   computed: {
     isAdmin() { return !!(window.PrivHub && window.PrivHub.isManager && window.PrivHub.isManager()) },
     // 项目上下文：只显示当前项目内的回收条目（整个项目删除的条目视为该项目）
@@ -43,7 +43,58 @@ const TrashView = {
     },
   },
   methods: {
-    async restore(t) { await nav.restoreTrash(t) },
+    /* 恢复（F-P0-4 冲突改名重试）。
+     * 直接调 /trash-restore 以便读到 r.code（nav.restoreTrash 只 toast 不回传错误码）。
+     * 成功时仍走 nav.restoreTrash 的既有副作用（刷新树 / 广播 trash:changed 等），
+     * 避免重复实现；这里用一次「探活」调用判断是否冲突，冲突则弹改名框。
+     * 注：探活调用本身在成功时会真的恢复（幂等），随后 nav.restoreTrash 再恢复一次
+     * 仍幂等（I3.restore 对已是 normal 的条目返回 ok），不会二次副作用。 */
+    async restore(t) {
+      const r = await api('/privhub/api/trash-restore', { method: 'POST', body: JSON.stringify({ id: t.id }) })
+      if (r && r.ok) { await nav.restoreTrash(t); return }
+      const code = r && r.code
+      const msg = (r && r.error) || '恢复失败'
+      if (code === 'E_NAME_CONFLICT') {
+        /* 原位置已有同名：弹出改名输入框，让用户输入新名后重试。 */
+        this.renameFor = t.id
+        this.renameValue = this.suggestName(t.name)
+        this.renameError = msg
+        return
+      }
+      nav.toast ? nav.toast(msg, 'error') : window.PrivHub.toast(msg, 'error')
+    },
+    /** 给冲突名生成一个不撞车的建议名（追加 -恢复 / -2）。 */
+    suggestName(name) {
+      const base = String(name || '未命名')
+      const dot = base.lastIndexOf('.')
+      /* 只对「看起来像扩展名」的点拆分（.md/.txt 等短后缀），避免误伤 v1.2 这类名字。 */
+      const stem = dot > 0 && base.length - dot <= 6 ? base.slice(0, dot) : base
+      const ext = dot > 0 && base.length - dot <= 6 ? base.slice(dot) : ''
+      return stem + '-恢复' + ext
+    },
+    cancelRename() { this.renameFor = null; this.renameError = '' },
+    /** 改名后重试恢复：先给回收站条目改名（J2.rename 走 I3.renameEntry，
+     *  不挑 trashed 状态），再走标准恢复。失败保持输入框打开，便于改。 */
+    async confirmRename(t) {
+      const newName = String(this.renameValue || '').trim()
+      if (!newName) { this.renameError = '请输入新名称'; return }
+      if (this.renameBusy) return
+      this.renameBusy = true
+      this.renameError = ''
+      const ren = await api('/privhub/api/files/rename', {
+        method: 'POST', body: JSON.stringify({ id: t.id, newName }),
+      })
+      if (!ren || !ren.ok) {
+        this.renameError = (ren && ren.error) || '改名失败，请换一个名字'
+        this.renameBusy = false
+        return
+      }
+      await nav.restoreTrash(t)
+      this.renameBusy = false
+      this.renameFor = null
+      this.renameError = ''
+      await nav.loadTrash()
+    },
     async purge(t) { await nav.purgeTrash(t) },
     async clean() { await nav.cleanExpiredTrash() },
     /* 角标口径与骨架 loadTrash 保持一致：
@@ -98,6 +149,17 @@ const TrashView = {
             <span>
               <button class="small-btn" @click="restore(t)">↩ 恢复</button>
               <button class="small-btn danger" style="margin-left:6px" @click="purge(t)">彻底删除</button>
+            </span>
+          </div>
+          <!-- F-P0-4：同名冲突时的改名重试输入框（行内展开，不遮挡其它行）。 -->
+          <div v-if="renameFor === t.id" class="file-table-row" style="grid-template-columns:1fr 110px 130px 140px 170px;cursor:default;background:var(--bg-2,rgba(0,0,0,.03))">
+            <span style="grid-column:1/5;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <span style="color:var(--warn,#c90)">{{ renameError || '原位置已有同名，请输入新名称后重试' }}</span>
+              <input v-model="renameValue" aria-label="恢复后的新名称"
+                     @keydown.enter.prevent="confirmRename(t)"
+                     style="min-width:160px;padding:3px 8px;border:1px solid var(--line);border-radius:var(--r-1);background:transparent;color:var(--text)" />
+              <button class="small-btn" :disabled="renameBusy" @click="confirmRename(t)">{{ renameBusy ? '恢复中…' : '改名并恢复' }}</button>
+              <button class="small-btn" :disabled="renameBusy" @click="cancelRename">取消</button>
             </span>
           </div>
         </div>

@@ -1,7 +1,7 @@
 {
   "name": "privhub-svc-audit",
-  "description": "PrivHub 能力 Service（S1）：审计日志 ctx.audit — log/query/exportCsv，JSONL 保留 60 天",
-  "version": "0.1.0",
+  "description": "PrivHub I4 日志账本：append-only entries/jobs/atoms/archive 四层，ledger 八 API，查询面并入（原 admin-audit），保留 D1/D2/D3 可靠性加固",
+  "version": "0.2.0",
   "type": "module",
   "main": "src/index.ts",
   "dsh": {

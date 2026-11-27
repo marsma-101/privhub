@@ -1,0 +1,116 @@
+﻿CLICKABLES: [
+ {
+  "tag": "BUTTON",
+  "text": "🌙 深色",
+  "cls": "icon-btn",
+  "id": "",
+  "x": 1259,
+  "y": 12,
+  "w": 70,
+  "h": 32,
+  "title": "当前浅色主题 · 点击切换（立即生效，无需保存）"
+ },
+ {
+  "tag": "BUTTON",
+  "text": "退出",
+  "cls": "icon-btn",
+  "id": "",
+  "x": 1341,
+  "y": 12,
+  "w": 50,
+  "h": 32,
+  "title": ""
+ },
+ {
+  "tag": "BUTTON",
+  "text": "🕘 最近",
+  "cls": "icon-btn",
+  "id": "",
+  "x": 1403,
+  "y": 12,
+  "w": 70,
+  "h": 32,
+  "title": ""
+ },
+ {
+  "tag": "BUTTON",
+  "text": "🗂|我的",
+  "cls": "ph-nav",
+  "id": "",
+  "x": 10,
+  "y": 96,
+  "w": 191,
+  "h": 34,
+  "title": "我的"
+ },
+ {
+  "tag": "BUTTON",
+  "text": "⚙|设置",
+  "cls": "ph-nav",
+  "id": "",
+  "x": 10,
+  "y": 870,
+  "w": 191,
+  "h": 34,
+  "title": "主题 / 默认视图 / 上传限制 / 登录密码（改自己的那一份）。"
+ },
+ {
+  "tag": "BUTTON",
+  "text": "📂|privhub",
+  "cls": "ph-tnode proj",
+  "id": "",
+  "x": 233,
+  "y": 63,
+  "w": 83,
+  "h": 26,
+  "title": "回到「privhub」的落地页"
+ },
+ {
+  "tag": "BUTTON",
+  "text": "总览",
+  "cls": "g19-node",
+  "id": "",
+  "x": 326,
+  "y": 66,
+  "w": 30,
+  "h": 18,
+  "title": "回退到 总览"
+ },
+ {
+  "tag": "BUTTON",
+  "text": "🗄️|文件|123",
+  "cls": "ph-scene on",
+  "id": "",
+  "x": 1377,
+  "y": 56,
+  "w": 108,
+  "h": 39,
+  "title": "文件 · 项目文件：浏览 / 上传 / 搜索 / 收藏 / 回收站。（含 回收站）"
+ },
+ {
+  "tag": "BUTTON",
+  "text": "⋯|更多|123",
+  "cls": "ph-scene more",
+  "id": "",
+  "x": 1485,
+  "y": 56,
+  "w": 101,
+  "h": 39,
+  "title": "更多功能：文件相关（回收站）+ 知识与 AI 共 1 项"
+ },
+ {
+  "tag": "BUTTON",
+  "text": "⚡",
+  "cls": "v3-side-reopen",
+  "id": "",
+  "x": 1578,
+  "y": 527,
+  "w": 22,
+  "h": 42,
+  "title": "打开边栏（操作 / 详情）"
+ }
+]
+MORE cnt 1
+AFTER MORE BODY: '▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\n.pool\n1\nAI小说研究\n_refcheck_reg\ndsh-tag-memory\ndsh插件开发\nmemory-tap-mcp\nprivhub\n公共\n引擎班组\n零度数字人\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n🗂\n我的\n控制区 · 管\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n›\n📂\nprivhub\n总览\n›\nprivhub\n🗄️\n文件\n123\n⋯\n更多\n123\n📁\n_enc_probe_1794792380197\n文件夹 · 11-16 01:26\n📁\n使用说明\n文件夹 · 11-13 08:49\n📄\n00-总览.md\n4.3 KB · 11-24 08:37\n📄\n01-文件与目录.md\n2.3 KB · 11-24 08:37\n📄\n02-知识组织.md\n2.5 KB · 11-24 08:37\n📄\n03-协作与看板.md\n2.8 KB · 11-24 08:37\n📄\n04-AI与智能体接入.md\n3.3 KB · 11-24 08:37\n📄\n05-管理与运维.md\n3.3 KB · 11-24 08:37\n📄\n06-个人与设置.md\n1.9 KB · 11-24 08:37\n📄\n开发计划.md\n7.7 KB · 10-15 06:51\n📄\n开发进度.md\n5.4 KB · 10-15 09:13\n📄\n看板说明.md\n3.4 KB · 10-15 09:12\n📄\n项目说明.md\n3.6 KB · 10-15 06:50\n⚡'
+AFTER MORE CLICKABLES: [{"text": "🌙 深色", "cls": "icon-btn"}, {"text": "退出", "cls": "icon-btn"}, {"text": "🕘 最近", "cls": "icon-btn"}, {"text": "🗂|我的", "cls": "ph-nav"}, {"text": "⚙|设置", "cls": "ph-nav"}, {"text": "📂|privhub", "cls": "ph-tnode proj"}, {"text": "总览", "cls": "g19-node"}, {"text": "🗄️|文件|123", "cls": "ph-scene on"}, {"text": "⋯|更多|123", "cls": "ph-scene more on"}, {"text": "⚡", "cls": "v3-side-reopen"}]
+ISSUES: ['HTTP 404 GET http://127.0.0.1:3180/privhub/api/cap/me', '[error] Failed to load resource: the server responded with a status of 404 (Not Found)', 'HTTP 404 GET http://127.0.0.1:3180/privhub/api/dashboard/overview', '[error] Failed to load resource: the server responded with a status of 404 (Not Found)']

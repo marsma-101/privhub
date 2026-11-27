@@ -326,7 +326,6 @@ const API_FIXTURES = {
   '/privhub/api/audit/stats': { ok: true, entries: 3712, badBlocks: 0, healthy: true },
   '/privhub/api/trash-list': { ok: true, trash: [] },
   '/privhub/api/volumes/list': { ok: true, volumes: [{ id: 'v1', label: '主库', root: 'G:\\data-files', files: 5, bytes: 100, isSystemRoot: true }, { id: 'v2', label: '2号库', root: 'G:\\new-lib', files: 2, bytes: 50, isSystemRoot: false }], defaultVolumeId: 'v1' },
-  '/privhub/api/storage/relocate-status': { ok: true, running: false, target: 0, done: 0, moved: 0, skipped: 0, failed: 0, poolPending: 7, poolTotal: 7, targetVolumeId: null, mode: null, finishedAt: null, lastError: null, defaultVolumeId: 'v1', dataFiles: 'G:\\data-files', mirrored: 7, dangling: 0, mirrorRoot: 'G:\\new-lib\\.library-view' },
   '/privhub/api/publish/list': {
     ok: true,
     publishes: [
@@ -410,10 +409,11 @@ ok(routes.SECTIONS.length === 4, `侧栏分为 4 组（实际 ${routes.SECTIONS.
  * 再上一轮 ops/update；
  * 本轮再增 ops/storeops「存储运维（超管）」（slot=admin-storeops，
  * 由 privhub-store-ops 承载，v2 存储重构阶段 3）。 */
-ok(routes.ROUTES.length === 20, `管理路由 20 条（实际 ${routes.ROUTES.length}）`)
+/* 本轮 G13 新增 ops/status「状态看板」（builtin 面板，由本插件自渲染）→ 21 条。 */
+ok(routes.ROUTES.length === 21, `管理路由 21 条（实际 ${routes.ROUTES.length}）`)
 /* 关键路由必须在册 —— 比数字更能说明「功能真的接上了」。
  * 少一条 = 侧栏里没有入口，功能等于没装。 */
-for (const key of ['ops/storage', 'ops/doctor', 'ops/migrate', 'ops/backup', 'ops/settings', 'ops/storeops']) {
+for (const key of ['ops/storage', 'ops/doctor', 'ops/migrate', 'ops/backup', 'ops/settings', 'ops/storeops', 'ops/status']) {
   ok(routes.ROUTES.some((r) => r.key === key), `路由表含 ${key}`)
 }
 ok(routes.ROUTES.find((r) => r.key === 'ops/storage')?.builtin === 'storage',
@@ -924,15 +924,15 @@ await vueGlobal.nextTick()
 /* 存储页 load（volumes→settings 两段 await）+ 子面板各自 load，多 flush 几轮。 */
 for (let i = 0; i < 8; i++) { await Promise.resolve(); await vueGlobal.nextTick() }
 
-/* 新结构契约：顶部摘要 + 三段标签 + 镜像面板（解决「文件名被改」）。 */
+/* 新结构契约：顶部摘要 + 三段标签（2026-11-24 双轨合一：镜像面板随旧
+ * relocate/mirror 路由退役，总览标签下不再有「按原文件名查看」卡）。 */
 ok(!!findByClass(mountHost, 'st-hero'), '存储页顶部有现状摘要（先给结论）')
 const stTabs = [...(findByClass(mountHost, 'st-tabs')?.children || [])].filter((c) => String(c.className || '').split(/\s+/).includes('st-tab'))
 ok(stTabs.length === 3, '存储页分三段标签（实际 ' + stTabs.length + '）')
 ok(stTabs.some((t) => textOf(t).includes('总览')) && stTabs.some((t) => textOf(t).includes('搬迁')),
   '标签含总览与搬迁')
-ok(findByClass(mountHost, 'mp-path') !== null, '总览标签下有「按原文件名查看」镜像路径')
 
-/* 切到「搬迁与整理」标签，验证库搬迁面板 */
+/* 切到「搬迁与整理」标签，验证「统一入口」引导卡（旧库搬迁面板已退役） */
 const tabRelocate = stTabs.find((t) => textOf(t).includes('搬迁'))
 ok(!!tabRelocate, '找到「搬迁与整理」标签')
 tabRelocate.dispatch('click')
@@ -941,28 +941,18 @@ for (let i = 0; i < 6; i++) { await Promise.resolve(); await vueGlobal.nextTick(
 
 const rlCard = (() => {
   const cards = []
-  const walk = (e) => { for (const c of (e.children || [])) { if (String(c.className || '').split(/\s+/).includes('ad-section-card') && textOf(c).includes('库搬迁')) cards.push(c); walk(c) } }
+  const walk = (e) => { for (const c of (e.children || [])) { if (String(c.className || '').split(/\s+/).includes('ad-section-card') && textOf(c).includes('存储搬迁已统一入口')) cards.push(c); walk(c) } }
   walk(mountHost)
   return cards[0] || null
 })()
-ok(!!rlCard, '「搬迁与整理」下渲染出「库搬迁」卡片')
-ok(rlCard && textOf(rlCard).includes('解密成明文') && textOf(rlCard).includes('加密成密文') && textOf(rlCard).includes('保持不变'),
-  '库搬迁提供三种形态选项')
-ok(rlCard && textOf(rlCard).includes('程序与库分离'), '库搬迁讲清用途（程序与库分离）')
-/* 目标卷下拉只列非系统卷（系统库根在程序目录里，搬过去等于没分离） */
-const rlSelect = rlCard ? rlCard.children.flatMap((c) => c.children || []).find((c) => String(c.tagName) === 'SELECT') : null
-const rlOpts = rlSelect ? (rlSelect.children || []).filter((c) => String(c.tagName) === 'OPTION') : []
-ok(rlOpts.some((o) => textOf(o).includes('2号库')) && !rlOpts.some((o) => textOf(o).includes('主库')),
-  '目标卷下拉只列可分离的非系统卷（含2号库，排除系统主库）')
-/* 诚实反馈契约：legacy 迁移不再无条件假报「已启动」（源码层面钉住 started 分支） */
+ok(!!rlCard, '「搬迁与整理」下渲染出「存储搬迁已统一入口」引导卡')
+ok(rlCard && textOf(rlCard).includes('存储运维（超管）'), '引导卡指向『存储运维（超管）』页')
+ok(!findByClass(mountHost, 'mp-path'), '旧镜像面板已退役（总览标签下不再有「按原文件名查看」卡）')
+/* 诚实反馈契约：legacy 迁移不再无条件假报「已启动」（源码层面钉住 started 分支）
+ * 2026-11-24 双轨合一：MigratePanel 退役，这条契约由 storeops（/storeops/move
+ * 202 受理 + move-status 轮询）承接；panels.js 里的 started 分支断言随之摘除。 */
 const panelsSrc = readFileSync(join(CLIENT, 'panels.js'), 'utf8')
-ok(/r\.data\.started === false/.test(panelsSrc), '老库迁移按 started 分支反馈（修掉假「已启动」toast）')
-const relocateSrc = readFileSync(join(CLIENT, 'relocate-panel.js'), 'utf8')
-ok(/r\.data\.started === false/.test(relocateSrc), '库搬迁同样按 started 诚实反馈')
-/* 镜像面板契约：「原文件名」这条主线不能被以后的重构悄悄删掉。 */
-const mirrorSrc = readFileSync(join(CLIENT, 'mirror-panel.js'), 'utf8')
-ok(/原文件名/.test(mirrorSrc) && /mirror-rebuild/.test(mirrorSrc),
-  '镜像面板保留「按原文件名查看 + 重建」能力')
+ok(!panelsSrc.includes('legacy-scan'), '旧老库迁移面板已退役（panels.js 不再引用 legacy-scan）')
 
 /* ══════════ 8. 交付契约：骨架接线 ══════════ */
 console.log('\n── 骨架接线契约 ──')

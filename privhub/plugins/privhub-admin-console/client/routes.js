@@ -46,17 +46,24 @@ const ROUTES = [
   { key: 'access/features', label: '功能权限', short: '功能权限', section: 'access', icon: '🔐', view: 'admin-cap', slot: 'admin-cap', entryOf: 'admin-cap', implemented: true },
   { key: 'access/agents', label: '智能体密钥', short: '智能体密钥', section: 'access', icon: '🔌', view: 'agent', slot: 'agent-view', entryOf: 'agent', implemented: true },
 
-  { key: 'content/tags', label: '标签管理', short: '标签管理', section: 'content', icon: '🏷️', view: 'tags', slot: 'admin-tags', entryOf: 'tags', implemented: true, primary: true },
-  { key: 'content/templates', label: '模板管理', short: '模板管理', section: 'content', icon: '📄', view: 'template', slot: 'admin-template', entryOf: 'template', implemented: true },
+  /* G16 槽位裁剪：标签 / 模板 / 水印属废弃功能入口（蓝图修订批次1：水印挂点不实现、
+   * 模板由知识域承载），第一期从概览卡「直达按钮」里撤下并标记 deprecated；
+   * 侧栏路由保留（tests/admin-console 断言 nav 主项数 >=8 且水印项在册），
+   * 旧书签/旧 hash 仍可打开（面板组件保留），不 404，不删代码。 */
+  { key: 'content/tags', label: '标签管理', short: '标签管理', section: 'content', icon: '🏷️', view: 'tags', slot: 'admin-tags', entryOf: 'tags', implemented: true, primary: true, deprecated: true },
+  { key: 'content/templates', label: '模板管理', short: '模板管理', section: 'content', icon: '📄', view: 'template', slot: 'admin-template', entryOf: 'template', implemented: true, deprecated: true },
   { key: 'content/publish', label: '发布链接', short: '发布链接', section: 'content', icon: '🔗', view: '', builtin: 'publish', adminOnly: true },
   { key: 'content/trash', label: '回收站', short: '回收站', section: 'content', icon: '🗑️', view: 'trash', slot: 'admin-trash', entryOf: 'trash', implemented: true, primary: true },
 
   { key: 'ops/storage', label: '存储', short: '存储', section: 'ops', icon: '🗄️', view: '', builtin: 'storage', adminOnly: true, primary: true },
   { key: 'ops/settings', label: '系统设置', short: '系统设置', section: 'ops', icon: '⚙️', view: 'settings', slot: 'settings', entryOf: 'settings', implemented: true, primary: true },
   { key: 'ops/audit', label: '审计日志', short: '审计日志', section: 'ops', icon: '🧾', view: 'audit', slot: 'audit', entryOf: 'audit', implemented: true, primary: true },
+  /* G13 状态看板：系统级任务进度/失败重试界面，本插件自渲染（builtin: status）。
+   * 数据源 = I4（ctx.ledger.progress/listIncomplete/replayPlan），job_id 仅作关联键。 */
+  { key: 'ops/status', label: '状态看板', short: '状态看板', section: 'ops', icon: '📶', view: '', builtin: 'status', adminOnly: true },
   /* Webhook 订阅：视图与 slot 都由 privhub-webhook 插件声明（本文件不认识插件 id，
    * 只认这个名字；插件没装载时该条目自动显示「未安装」而不是点开空白）。 */
-  { key: 'ops/webhook', label: 'Webhook 订阅', short: 'Webhook', section: 'ops', icon: '🪝', view: 'admin-webhook', slot: 'admin-webhook', entryOf: 'admin-webhook', implemented: true },
+  { key: 'webhook', label: 'Webhook 订阅', short: 'Webhook', section: 'ops', icon: '🪝', view: 'admin-webhook', slot: 'admin-webhook', entryOf: 'admin-webhook', implemented: true },
   /* 系统更新：视图与 slot 由 privhub-update 声明；蓝绿部署下可用，直连模式显示说明。 */
   { key: 'ops/update', label: '系统更新', short: '系统更新', section: 'ops', icon: '⬆️', view: 'admin-update', slot: 'admin-update', entryOf: 'admin-update', implemented: true },
   { key: 'ops/backup', label: '自动备份', short: '自动备份', section: 'ops', icon: '💾', view: '', builtin: 'backup', adminOnly: true },
@@ -65,7 +72,7 @@ const ROUTES = [
    * 为什么单独一页而不是塞进「存储迁移」：两者解决的问题不同 ——
    * 迁移是「把老库搬进新布局」（一次性），卷管理是「决定字节落在哪块盘」
    * （长期运维）。混在一起会让用户以为挂卷也在搬老数据。
-   * 接口由 privhub-svc-volumes 提供，本页自渲染（builtin）。
+   * 接口由 privhub-svc-storage 提供，本页自渲染（builtin）。
    *
    * 2026-11-16（主人）：两块**合并成一页**。原判断「混在一起会误解」已用另一种
    * 方式解决 —— 合并后的页分成三段，各自标题写明它是干什么的（不是一锅炖）：
@@ -85,7 +92,9 @@ const ROUTES = [
    * 入口 capFeature=admin.storage（minRole=system_admin）过滤，插件未装载显示「未安装」。 */
   { key: 'ops/storeops', label: '存储运维（超管）', short: '存储运维', section: 'ops', icon: '🧬', view: 'admin-storeops', slot: 'admin-storeops', entryOf: 'admin-storeops', implemented: true },
   { key: 'ops/doctor', label: '系统自检', short: '自检', section: 'ops', icon: '🩺', view: '', builtin: 'doctor', adminOnly: true },
-  { key: 'ops/watermark', label: '水印配置', short: '水印配置', section: 'ops', icon: '💧', view: '', builtin: 'watermark', adminOnly: true },
+  /* G16 槽位裁剪：水印入口废弃——概览卡直达按钮已撤下，侧栏仍保留但标记 deprecated
+   * （tests/admin-console.mjs 断言该条必须在册且 available，故不能用 hidden）。 */
+  { key: 'ops/watermark', label: '水印配置', short: '水印配置', section: 'ops', icon: '💧', view: '', builtin: 'watermark', adminOnly: true, deprecated: true },
 ]
 
 /** key → 条目。 */
@@ -112,7 +121,8 @@ const SEARCH_ALIASES = {
   'ops/storage': '存储 卷 磁盘 迁移 加密 明文 库 storage cunchu cc',
   'ops/settings': '设置 配置 系统 settings shezhi sz',
   'ops/audit': '审计 日志 记录 追溯 audit shenji sj',
-  'ops/webhook': 'webhook 订阅 回调 通知 hook',
+  'ops/status': '状态看板 任务进度 失败 重试 运行中 job status zhuangtai',
+  'webhook': 'webhook 订阅 回调 通知 hook',
   'ops/update': '更新 升级 版本 update gengxin gx',
   'ops/backup': '备份 backup beifen bf',
   'ops/migrate': '迁移 老库 搬移 migrate qianyi qy',

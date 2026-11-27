@@ -1,67 +1,118 @@
 /**
- * privhub-task-board — 每项目任务看板（PLAN-01 第 1 期）
+ * privhub-task-board — G4 任务看板（批次4 改造版）
  *
- * 每个项目一个任务看板：列（状态机）+ 卡片，支持人类用户建/改/删/拖拽。
- * 第 1 期【不含任何 AI/智能体写入口】（R9–R11 暂缓，见需求规格 §1/§8）。
+ * 依据：派工单-批次4 G4 · 蓝图修订批次1 P0-4（tasks 表）/ P2-27（附件路径）/ P2-28（I5 发布）
  *
- * 路由（svc.route 为 exact 匹配，不支持路径参数，资源标识走 query/body）：
- *   GET    /privhub/api/taskboard              ?project=            读看板
- *   POST   /privhub/api/taskboard/cards        {project,title,...}  建卡
- *   PATCH  /privhub/api/taskboard/cards        {project,id,...}     改卡
- *   DELETE /privhub/api/taskboard/cards        ?project=&id=        删卡
- *   POST   /privhub/api/taskboard/cards/move   {project,id,toColumnId,order}  拖拽
- *   POST   /privhub/api/taskboard/cards/review {project,id,action}            审核流（提交/通过/退回）
- *   POST   /privhub/api/taskboard/columns      {project,title,order?}         建列
- *   PATCH  /privhub/api/taskboard/columns      {project,id,title?,order?,wipLimit?} 改列
- *   DELETE /privhub/api/taskboard/columns      ?project=&id=        删列（卡片迁移到首列）
+ * 权威数据源是 G4 自持的 **tasks 表**（`data/tasks.json`，一行一任务，雪花主键）。
+ * 看板只是这张表的视图：四列 = status(todo|doing|review|done)，卡片 = 任务行。
+ * 附件落在 `<项目>/.board-attachments/<task_id>/`（P2-27）。
  *
- * 数据：每项目一个文件 `data/taskboards/<project>.json`，单个 Board。
- *   - 经 `ctx.storage` 透明加密（PHENC1），与 comments/dataview 一致；
- *   - 所有「读 → 改 → 写」整体包进 `svc.withFileLock(FILE, …)`（D6：不做无锁读改写）。
+ * 集成契约（前置依赖已就绪）：
+ *   - I2 `ctx.acl.can(user, action, project, path)` → 文件级判权（命中拒绝规则即 403）。
+ *   - I4 `ctx.ledger.entry({actor, action, target, detail, source:'plugin'})` → 写操作记账。
+ *   - I5 `ctx.eventBus.publish(type, payload, from)` → 'task:changed' / 'task:assigned' /
+ *     'task:due-changed'（G5 订阅增量），发布失败不阻断业务。
  *
- * 鉴权串联：requireUser(401) → 项目名合法(400) → canAccess(403) → 加锁读写。
- * （先判项目名再判权限：非法项目名 canAccess 恒 false，不能让它被误报成「无权限」。）
+ * 路由（svc.route 为 exact 匹配，资源标识走 query/body）：
+ *   GET    /privhub/api/taskboard                ?project=            读看板（视图）
+ *   GET    /privhub/api/taskboard/due-snapshot   ?project=            截止日快照（G5 初始化）
+ *   POST   /privhub/api/taskboard/cards          {project,title,...}  建卡（雪花 task_id）
+ *   PATCH  /privhub/api/taskboard/cards          {project,id,dueDate,...} 改卡（拖动改期兼容）
+ *   DELETE /privhub/api/taskboard/cards          ?project=&id=        删卡
+ *   POST   /privhub/api/taskboard/cards/move     {project,id,toColumnId,order}  拖拽
+ *   POST   /privhub/api/taskboard/cards/review   {project,id,action}  审核流
+ *   POST/PATCH/DELETE /privhub/api/taskboard/columns  列显示名/WIP（视图配置）
  *
- * 契约 / 存储 / 汇总都在 `./core`（纯逻辑）—— 项目看板的「任务进度」组件也用同一个
- * 加载器读同一份文件，所以两边的进度不可能各说各话。
+ * 装配套路：零跨插件相对 import —— core / I2 / I4 / I5 全以结构化最小契约注入。
+ * 鉴权顺序：requireUser(401) → 项目名合法(400) → I2 ACL(403) → canAccess(403) → 锁内读写。
  *
  * @module privhub-task-board
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { json, readBody } from '../../privhub-core/src/index'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { PrivhubRoute } from './route-shim'
 import {
   DONE_COL, REJECT_LABEL, REVIEW_COL,
-  boardFile, loadBoard, saveBoard,
-  type Board, type Card, type Column, type Priority, type RelatedFile,
+  TASKS_FILE,
+  attachmentPathOf, boardFromRows, columnIdOf, ensureReviewColumn, isTaskStatus, loadTasks, loadView,
+  migrateLegacyRows, newTaskId, normalizeStatusOrder, normalizeTaskRow,
+  rowToCard, saveTasks, saveView, statusOfColumn,
+  type Priority, type RelatedFile, type TaskRow, type TaskStatus, type ViewConfig,
 } from './core'
 
 export const name = 'privhub-task-board'
-export const inject = ['storage', 'privhub', 'audit', 'eventBus', 'cap']
+export const inject = ['storage', 'privhub', 'acl', 'ledger', 'eventBus', 'cap']
 
-/**
- * 优先级取值表。刻意用对象而非字面量数组：`tests/file-exts.mjs` 的反漂移扫描
- * 会把「≥4 个小写字母词条的数组」判为疑似文件扩展名清单；优先级不是扩展名，
- * 不该进那张备案表，故此处不写成数组形态。
- */
-const PRIORITIES: Record<Priority, true> = { low: true, normal: true, high: true, urgent: true }
+/* ==================== 最小服务契约（零相对 import） ==================== */
 
-const TITLE_MAX = 200
-const DESC_MAX = 20000
-const ASSIGNEE_MAX = 64
-const LABEL_MAX = 40
-const LABELS_MAX = 20
-const RELATED_MAX = 50
+interface UserLike { username: string; role: string; projects?: readonly string[] }
+interface StorageLike {
+  readText(file: string): Promise<string>
+  writeText(file: string, data: string): Promise<void>
+}
+interface AclDecision { allow: boolean; ruleId?: string }
+interface AclLike {
+  can(user: { username: string; role: string }, action: string, project: string, relPath?: string): AclDecision | undefined
+}
+interface LedgerLike {
+  entry(e: { actor?: string; action: string; target?: string; detail?: string; source?: 'middleware' | 'plugin' }): Promise<unknown>
+}
+interface EventBusLike {
+  publish(type: string, payload: unknown, from?: string): void
+  declareEmit(name: string, plugin: string, desc?: string): void
+}
+interface CapLike {
+  can(user: UserLike, feature: string, action: string): boolean
+}
+interface PrivHubLike {
+  route: PrivhubRoute
+  requireUser(req: IncomingMessage, res: ServerResponse): UserLike | null
+  isValidProjectName(name: string): boolean
+  canAccess(user: UserLike, project: string): boolean
+  withFileLock<T>(key: string, fn: () => Promise<T>): Promise<T>
+}
 
-/* ---------- 入参清洗 ---------- */
+/* ==================== HTTP 工具（自持，零相对 import） ==================== */
+
+function json(res: ServerResponse, status: number, body: unknown): void {
+  const payload = JSON.stringify(body)
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(payload),
+    'x-content-type-options': 'nosniff',
+    'x-frame-options': 'DENY',
+    'referrer-policy': 'no-referrer',
+  })
+  res.end(payload)
+}
+
+function readBody(req: IncomingMessage): Promise<string> {
+  return new Promise((ok, reject) => {
+    const chunks: Buffer[] = []
+    let size = 0
+    const limit = 16 * 1024 * 1024
+    req.on('data', (c: Buffer) => {
+      size += c.length
+      if (size > limit) { req.destroy(); reject(new Error('请求体过大')); return }
+      chunks.push(c)
+    })
+    req.on('end', () => ok(Buffer.concat(chunks).toString('utf8')))
+    req.on('error', reject)
+  })
+}
+
+function queryParam(req: IncomingMessage, key: string): string {
+  try { return new URL(String(req.url ?? '/'), 'http://x').searchParams.get(key) ?? '' }
+  catch { return '' }
+}
 
 function str(v: unknown, max: number): string {
   return String(v ?? '').slice(0, max)
 }
 
 function cleanPriority(v: unknown): Priority | undefined {
-  const s = String(v ?? '') as Priority
-  return Object.prototype.hasOwnProperty.call(PRIORITIES, s) ? s : undefined
+  return v === 'low' || v === 'normal' || v === 'high' || v === 'urgent' ? v : undefined
 }
 
 function cleanLabels(v: unknown): string[] {
@@ -69,9 +120,9 @@ function cleanLabels(v: unknown): string[] {
   const out: string[] = []
   for (const x of v) {
     if (typeof x !== 'string') continue
-    const s = x.trim().slice(0, LABEL_MAX)
+    const s = x.trim().slice(0, 40)
     if (s && !out.includes(s)) out.push(s)
-    if (out.length >= LABELS_MAX) break
+    if (out.length >= 20) break
   }
   return out
 }
@@ -84,79 +135,153 @@ function cleanRelated(v: unknown): RelatedFile[] {
     const project = str((x as { project?: unknown }).project, 200).trim()
     const path = str((x as { path?: unknown }).path, 1000).trim()
     if (project && path && !path.includes('..')) out.push({ project, path })
-    if (out.length >= RELATED_MAX) break
+    if (out.length >= 50) break
   }
   return out
 }
 
-/** 某列内按 order 重排为 0..n-1（拖拽/删除后调用，保持有序且整数化）。 */
-function normalizeColumn(board: Board, columnId: string): void {
-  const list = board.cards.filter((c) => c.columnId === columnId).sort((a, b) => a.order - b.order)
-  list.forEach((c, i) => { c.order = i })
+function cleanAttachmentRefs(v: unknown, taskId: string): string[] {
+  if (!Array.isArray(v)) return []
+  const prefix = attachmentPathOf(taskId)
+  const out: string[] = []
+  for (const x of v) {
+    if (typeof x !== 'string') continue
+    const s = x.trim().slice(0, 1000)
+    if (!s || s.includes('..') || s.startsWith('/')) continue
+    // 接受完整 `.board-attachments/<id>/name`、目录前缀、或纯文件名（自动补前缀）。
+    const norm = s.startsWith(prefix) ? s : s.startsWith('.board-attachments/') ? s : prefix + s.replace(/^\/+/, '')
+    if (!out.includes(norm)) out.push(norm)
+    if (out.length >= 200) break
+  }
+  return out
 }
 
-function queryParam(req: unknown, key: string): string {
-  const url = new URL(String((req as { url?: string }).url ?? '/'), 'http://x')
-  return url.searchParams.get(key) ?? ''
-}
+const TITLE_MAX = 200
+const DESC_MAX = 20000
+const ASSIGNEE_MAX = 64
 
-function newId(prefix: string): string {
-  const now = Date.now()
-  return prefix + now.toString(36) + Math.random().toString(36).slice(2, 6)
-}
+/* ==================== 装配 ==================== */
 
 export function apply(ctx: Context): void {
-  ctx.eventBus.declareEmit('audit:logged', 'privhub-task-board', '看板写操作成功审计广播（S1 闭环）')
-  /* task:changed：看板写操作的领域事件（Webhook / 通知等消费方用）。
-   * 与 audit:logged 分开是因为两者受众不同：审计要「谁在什么时候干了什么」，
-   * 领域事件要「任务的状态变成了什么」—— 后者不该逼消费方去解析审计的 detail 文本。
-   * 载荷只带标识与动作（见 privhub-core/events.ts 的说明），不带整板快照。 */
-  ctx.eventBus.declareEmit('task:changed', 'privhub-task-board', '任务看板变更（卡片/列增删改、拖拽）')
-  const svc = ctx.privhub
+  const svc = (ctx as unknown as { privhub: unknown }).privhub as PrivHubLike
+  const storage = (ctx as unknown as { storage: StorageLike }).storage
+  const acl = (ctx as unknown as { acl?: AclLike }).acl ?? null
+  const ledger = (ctx as unknown as { ledger?: LedgerLike }).ledger ?? null
+  const bus = (ctx as unknown as { eventBus?: EventBusLike }).eventBus
+  const cap = (ctx as unknown as { cap?: CapLike }).cap ?? null
 
-  const audit = async (u: { username: string }, action: string, target: string, detail?: string): Promise<void> => {
-    const rec = await ctx.audit.log({ user: u.username, action, target, detail }).catch(() => null)
-    if (rec) ctx.emit('audit:logged', rec)
+  /* ---- 事件声明（I5 登记簿） ---- */
+  bus?.declareEmit?.('audit:logged', 'privhub-task-board', '看板写操作成功审计广播（S1 闭环）')
+  bus?.declareEmit?.('task:changed', 'privhub-task-board', '任务看板变更（任务增删改、拖拽、审核）')
+  bus?.declareEmit?.('task:assigned', 'privhub-task-board', '任务指派通知（assignee 变更）')
+  bus?.declareEmit?.('task:due-changed', 'privhub-task-board', '任务截止日变更（G5 日历订阅）')
+
+  /* ---- I4 记账（append-only；失败不阻断业务） ---- */
+  const record = async (actor: string, action: string, target: string, detail: string): Promise<void> => {
+    if (!ledger) return
+    try { await ledger.entry({ actor, action, target, detail, source: 'plugin' }) }
+    catch { /* 记账不阻断业务 */ }
   }
 
-  /* ---------- R1 读看板 ---------- */
+  /* ---- I5 发布（同步返回、异常吞掉；发布失败不阻塞发布方） ---- */
+  const emit = (type: string, payload: unknown): void => {
+    if (!bus) return
+    try { bus.publish(type, payload, 'privhub-task-board') } catch { /* 事件不阻断业务 */ }
+  }
+
+  /* ---- 领域事件：due-changed 单卡载荷（G5 契约，snake_case） ---- */
+  const duePayload = (row: TaskRow, action: 'changed' | 'deleted'): Record<string, unknown> => ({
+    task_id: row.task_id,
+    project_id: row.project_id,
+    due_date: row.due_date,
+    title: row.title,
+    status: row.status,
+    action,
+  })
+
+  /* ---- I2 判权：文件级规则命中 allow:false → 403；未命中由 canAccess 兜底 ---- */
+  const aclDenied = (u: UserLike, action: string, project: string): boolean => {
+    if (!acl || typeof acl.can !== 'function') return false
+    try { const d = acl.can(u, action, project, ''); return !!d && d.allow === false }
+    catch { return false }
+  }
+
+  const featureOn = (u: UserLike, feature: string, action: string): boolean =>
+    !cap || typeof cap.can !== 'function' || cap.can(u, feature, action)
+
+  /* ---- 首次从老单 JSON 看板迁移到 tasks 表（幂等：表已有该项目的行即跳过） ---- */
+  const ensureMigrated = async (project: string): Promise<void> => {
+    const rows = await loadTasks(storage)
+    if (rows.some((r) => r.project_id === project)) return
+    const legacy = await migrateLegacyRows(storage, project)
+    if (legacy.length === 0) return
+    await saveTasks(storage, [...rows, ...legacy])
+    await record('system', 'taskboard:migrated', project, `从旧看板迁移 ${legacy.length} 张卡片到 tasks 表`)
+  }
+
+  /* ---- R1 读看板（视图） ---- */
   svc.route('/privhub/api/taskboard', async (req, res) => {
     const u = svc.requireUser(req, res)
     if (!u) return
-    if (!ctx.cap.can(u, 'task.write', 'read')) return json(res, 403, { ok: false, error: '任务看板功能已关闭' })
+    if (!featureOn(u, 'task.write', 'read')) return json(res, 403, { ok: false, error: '任务看板功能已关闭' })
     const project = queryParam(req, 'project')
     if (!svc.isValidProjectName(project)) return json(res, 400, { ok: false, error: '项目名无效' })
+    if (aclDenied(u, 'view', project)) return json(res, 403, { ok: false, error: 'ACL 拒绝访问' })
     if (!svc.canAccess(u, project)) return json(res, 403, { ok: false, error: '无权限' })
-    const file = boardFile(project)
-    const board = await loadBoard(ctx.storage, file, project)
+    const [rows, view] = await Promise.all([loadTasks(storage), loadView(storage, project)])
+    // 读看板时补齐内置列（老看板自动获得「待审核」）：四态视图恒有该列，兼容断言不失效。
+    const board = boardFromRows(project, rows, view)
+    ensureReviewColumn(board)
     json(res, 200, { ok: true, board })
   }, 'taskboard')
 
-  /* ---------- R2/R3/R4 卡片 ---------- */
+  /* ---- G5 依赖：截止日快照（建缓存用；只含未完成且有截止日的任务） ---- */
+  svc.route('/privhub/api/taskboard/due-snapshot', async (req, res) => {
+    const u = svc.requireUser(req, res)
+    if (!u) return
+    if (!featureOn(u, 'task.write', 'read')) return json(res, 403, { ok: false, error: '任务看板功能已关闭' })
+    const project = queryParam(req, 'project')
+    if (!svc.isValidProjectName(project)) return json(res, 400, { ok: false, error: '项目名无效' })
+    if (aclDenied(u, 'view', project)) return json(res, 403, { ok: false, error: 'ACL 拒绝访问' })
+    if (!svc.canAccess(u, project)) return json(res, 403, { ok: false, error: '无权限' })
+    const rows = (await loadTasks(storage)).filter((r) => r.project_id === project && r.status !== 'done' && r.due_date !== null)
+    json(res, 200, { ok: true, tasks: rows.map((r) => ({
+      task_id: r.task_id, project_id: r.project_id, due_date: r.due_date, title: r.title, status: r.status,
+    })) })
+  }, 'taskboard-due-snapshot')
+
+  /* ---- R2/R3/R4 卡片（tasks 行） ---- */
   svc.route('/privhub/api/taskboard/cards', async (req, res) => {
     const u = svc.requireUser(req, res)
     if (!u) return
-    if (!ctx.cap.can(u, 'task.write', 'write')) return json(res, 403, { ok: false, error: '任务写入功能已关闭' })
+    if (!featureOn(u, 'task.write', 'write')) return json(res, 403, { ok: false, error: '任务写入功能已关闭' })
 
     if (req.method === 'DELETE') {
       const project = queryParam(req, 'project')
       const id = queryParam(req, 'id')
       if (!svc.isValidProjectName(project)) return json(res, 400, { ok: false, error: '项目名无效' })
+      if (aclDenied(u, 'delete', project)) return json(res, 403, { ok: false, error: 'ACL 拒绝访问' })
       if (!svc.canAccess(u, project)) return json(res, 403, { ok: false, error: '无权限' })
-      const file = boardFile(project)
-      const hit = await svc.withFileLock(file, async () => {
-        const board = await loadBoard(ctx.storage, file, project)
-        const card = board.cards.find((c) => c.id === id)
-        if (!card) return false
-        board.cards = board.cards.filter((c) => c.id !== id)
-        normalizeColumn(board, card.columnId)
-        await saveBoard(ctx.storage, file, board)
-        return true
-      })
-      if (!hit) return json(res, 404, { ok: false, error: '卡片不存在' })
+      let deleted: TaskRow | null = null
+      try {
+        await svc.withFileLock(TASKS_FILE, async () => {
+          const rows = await loadTasks(storage)
+          const hit = rows.find((r) => r.task_id === id && r.project_id === project)
+          if (!hit) return
+          deleted = hit
+          const next = rows.filter((r) => r !== hit)
+          normalizeStatusOrder(next, hit.status)
+          await saveTasks(storage, next)
+        })
+      } catch (e) {
+        return json(res, 500, { ok: false, error: '删除失败：' + (e instanceof Error ? e.message : String(e)) })
+      }
+      if (!deleted) return json(res, 404, { ok: false, error: '任务不存在' })
+      const row = deleted as TaskRow
       json(res, 200, { ok: true })
-      ctx.emit('task:changed', { project, action: 'card-delete', cardId: id })
-      void audit(u, 'taskboard-card-delete', project, 'id=' + id)
+      emit('task:changed', { project, action: 'card-delete', cardId: id, task_id: id })
+      if (row.due_date !== null) emit('task:due-changed', duePayload({ ...row, due_date: null, updated_at: Date.now() }, 'deleted'))
+      await record(u.username, 'taskboard-card-delete', project, 'task_id=' + id)
       return
     }
 
@@ -164,278 +289,282 @@ export function apply(ctx: Context): void {
     try { body = JSON.parse(await readBody(req)) as Record<string, unknown> } catch { return json(res, 400, { ok: false, error: 'invalid json' }) }
     const project = str(body.project, 200)
     if (!svc.isValidProjectName(project)) return json(res, 400, { ok: false, error: '项目名无效' })
+    if (aclDenied(u, 'edit', project)) return json(res, 403, { ok: false, error: 'ACL 拒绝访问' })
     if (!svc.canAccess(u, project)) return json(res, 403, { ok: false, error: '无权限' })
-    const file = boardFile(project)
 
     if (req.method === 'POST') {
       const title = str(body.title, TITLE_MAX).trim()
       if (!title) return json(res, 400, { ok: false, error: '标题不能为空' })
+      const columnId = body.columnId ? String(body.columnId) : columnIdOf('todo')
+      const status = statusOfColumn(columnId) ?? 'todo'
       let failed = ''
-      const card = await svc.withFileLock(file, async () => {
-        const board = await loadBoard(ctx.storage, file, project)
-        const col = body.columnId
-          ? board.columns.find((c) => c.id === String(body.columnId))
-          : [...board.columns].sort((a, b) => a.order - b.order)[0]
-        if (!col) { failed = '目标列不存在'; return null }
-        // WIP 上限：达到上限拒绝建卡（第 1 期按列计数，不区分人）。
-        const inCol = board.cards.filter((c) => c.columnId === col.id).length
-        if (col.wipLimit !== null && inCol >= col.wipLimit) { failed = `「${col.title}」已达 WIP 上限 ${col.wipLimit}`; return null }
-        const now = Date.now()
-        const c: Card = {
-          id: newId('k'),
-          title,
-          desc: str(body.desc, DESC_MAX),
-          assignee: str(body.assignee, ASSIGNEE_MAX).trim(),
-          priority: cleanPriority(body.priority) ?? 'normal',
-          dueDate: typeof body.dueDate === 'number' && Number.isFinite(body.dueDate) ? body.dueDate : null,
-          columnId: col.id,
-          order: inCol,
-          labels: cleanLabels(body.labels),
-          relatedFiles: cleanRelated(body.relatedFiles),
-          createdBy: u.username,
-          createdAt: now,
-          updatedAt: now,
-          source: 'human',
-        }
-        board.cards.push(c)
-        await saveBoard(ctx.storage, file, board)
-        return c
-      })
-      if (!card) return json(res, 400, { ok: false, error: failed || '建卡失败' })
-      json(res, 200, { ok: true, card })
-      ctx.emit('task:changed', { project, action: 'card-create', cardId: card.id, title: card.title, columnId: card.columnId })
-      void audit(u, 'taskboard-card-create', project, 'title=' + title)
+      let created: TaskRow | null = null
+      try {
+        await svc.withFileLock(TASKS_FILE, async () => {
+          await ensureMigrated(project)
+          const rows = await loadTasks(storage)
+          const view = await loadView(storage, project)
+          const col = view.columns.find((c) => c.id === columnId)
+          if (!col) { failed = '目标列不存在'; return }
+          const inCol = rows.filter((r) => r.project_id === project && r.status === status).length
+          if (col.wipLimit !== null && inCol >= col.wipLimit) { failed = `「${col.title}」已达 WIP 上限 ${col.wipLimit}`; return }
+          const now = Date.now()
+          const taskId = newTaskId()
+          const row = normalizeTaskRow({
+            task_id: taskId, project_id: project, title,
+            desc: str(body.desc, DESC_MAX), status,
+            assignee: str(body.assignee, ASSIGNEE_MAX).trim(),
+            due_date: typeof body.dueDate === 'number' && Number.isFinite(body.dueDate) ? body.dueDate : null,
+            attachment_refs: cleanAttachmentRefs(body.attachmentRefs, taskId),
+            created_at: now, updated_at: now, order: inCol,
+            priority: cleanPriority(body.priority) ?? 'normal',
+            labels: cleanLabels(body.labels),
+            created_by: u.username,
+            related_files: cleanRelated(body.relatedFiles),
+          }, project)
+          rows.push(row)
+          await saveTasks(storage, rows)
+          created = row
+        })
+      } catch (e) {
+        return json(res, 500, { ok: false, error: '建卡失败：' + (e instanceof Error ? e.message : String(e)) })
+      }
+      if (!created) return json(res, 400, { ok: false, error: failed || '建卡失败' })
+      const row = created as TaskRow
+      json(res, 200, { ok: true, card: rowToCard(row) })
+      emit('task:changed', { project, action: 'card-create', cardId: row.task_id, task_id: row.task_id, title: row.title, columnId: columnIdOf(row.status) })
+      if (row.assignee) emit('task:assigned', { project_id: project, task_id: row.task_id, assignee: row.assignee, title: row.title })
+      if (row.due_date !== null) emit('task:due-changed', duePayload(row, 'changed'))
+      await record(u.username, 'taskboard-card-create', project, 'task_id=' + row.task_id + ' title=' + title)
       return
     }
 
     if (req.method === 'PATCH') {
-      const id = str(body.id, 64)
+      const id = str(body.id || body.task_id, 64)
+      if (!id) return json(res, 400, { ok: false, error: '缺少任务 id' })
       const priority = body.priority === undefined ? undefined : cleanPriority(body.priority)
       if (body.priority !== undefined && priority === undefined) return json(res, 400, { ok: false, error: 'priority 无效' })
-      const hit = await svc.withFileLock(file, async () => {
-        const board = await loadBoard(ctx.storage, file, project)
-        const card = board.cards.find((c) => c.id === id)
-        if (!card) return false
-        if (typeof body.title === 'string') {
-          const t = str(body.title, TITLE_MAX).trim()
-          if (!t) return false
-          card.title = t
-        }
-        if (typeof body.desc === 'string') card.desc = str(body.desc, DESC_MAX)
-        if (typeof body.assignee === 'string') card.assignee = str(body.assignee, ASSIGNEE_MAX).trim()
-        if (priority) card.priority = priority
-        if (body.dueDate === null) card.dueDate = null
-        else if (typeof body.dueDate === 'number' && Number.isFinite(body.dueDate)) card.dueDate = body.dueDate
-        if (body.labels !== undefined) card.labels = cleanLabels(body.labels)
-        if (body.relatedFiles !== undefined) card.relatedFiles = cleanRelated(body.relatedFiles)
-        if (typeof body.order === 'number' && Number.isFinite(body.order)) card.order = body.order
-        card.updatedAt = Date.now()
-        normalizeColumn(board, card.columnId)
-        await saveBoard(ctx.storage, file, board)
-        return true
-      })
-      if (!hit) return json(res, 404, { ok: false, error: '卡片不存在或标题为空' })
-      json(res, 200, { ok: true })
-      ctx.emit('task:changed', { project, action: 'card-update', cardId: id })
-      void audit(u, 'taskboard-card-update', project, 'id=' + id)
+      if (body.status !== undefined && !isTaskStatus(body.status) && !statusOfColumn(String(body.status))) {
+        return json(res, 400, { ok: false, error: 'status 无效' })
+      }
+      let before: TaskRow | null = null
+      let after: TaskRow | null = null
+      try {
+        await svc.withFileLock(TASKS_FILE, async () => {
+          const rows = await loadTasks(storage)
+          const row = rows.find((r) => r.task_id === id && r.project_id === project)
+          if (!row) return
+          before = { ...row, related_files: row.related_files.map((f) => ({ ...f })), attachment_refs: [...row.attachment_refs] }
+          const oldStatus = row.status
+          if (typeof body.title === 'string') {
+            const t = str(body.title, TITLE_MAX).trim()
+            if (!t) { after = null; return }
+            row.title = t
+          }
+          if (typeof body.desc === 'string') row.desc = str(body.desc, DESC_MAX)
+          if (typeof body.assignee === 'string') row.assignee = str(body.assignee, ASSIGNEE_MAX).trim()
+          if (priority) row.priority = priority
+          if (body.dueDate !== undefined || body.due_date !== undefined) {
+            const v = body.dueDate !== undefined ? body.dueDate : body.due_date
+            row.due_date = v === null ? null : (typeof v === 'number' && Number.isFinite(v) ? v : row.due_date)
+          }
+          if (body.labels !== undefined) row.labels = cleanLabels(body.labels)
+          if (body.relatedFiles !== undefined) row.related_files = cleanRelated(body.relatedFiles)
+          if (body.attachmentRefs !== undefined) row.attachment_refs = cleanAttachmentRefs(body.attachmentRefs, row.task_id)
+          if (typeof body.order === 'number' && Number.isFinite(body.order)) row.order = Math.trunc(body.order)
+          if (body.status !== undefined || body.columnId !== undefined) {
+            const nextStatus = body.status !== undefined
+              ? (isTaskStatus(body.status) ? body.status : statusOfColumn(String(body.status)))
+              : statusOfColumn(String(body.columnId))
+            if (nextStatus) row.status = nextStatus
+          }
+          row.updated_at = Date.now()
+          normalizeStatusOrder(rows, row.status)
+          if (row.status !== oldStatus) normalizeStatusOrder(rows, oldStatus)
+          await saveTasks(storage, rows)
+          after = row
+        })
+      } catch (e) {
+        return json(res, 500, { ok: false, error: '保存失败：' + (e instanceof Error ? e.message : String(e)) })
+      }
+      if (!after) return json(res, 404, { ok: false, error: '任务不存在或标题为空' })
+      const newRow = after as TaskRow
+      const oldRow = (before as TaskRow | null)
+      json(res, 200, { ok: true, card: rowToCard(newRow) })
+      emit('task:changed', { project, action: 'card-update', cardId: id, task_id: id, status: newRow.status })
+      if (oldRow && oldRow.assignee !== newRow.assignee && newRow.assignee) {
+        emit('task:assigned', { project_id: project, task_id: id, assignee: newRow.assignee, title: newRow.title })
+      }
+      if (oldRow && oldRow.project_id === project && oldRow.due_date !== newRow.due_date) {
+        emit('task:due-changed', duePayload(newRow, 'changed'))
+      }
+      await record(u.username, 'taskboard-card-update', project, 'task_id=' + id)
       return
     }
 
     json(res, 405, { ok: false, error: 'method not allowed' })
   }, 'taskboard-cards')
 
-  /* ---------- R5 拖拽改列 + 排序 ---------- */
+  /* ---- R5 拖拽改列 + 排序 ---- */
   svc.route('/privhub/api/taskboard/cards/move', async (req, res) => {
     const u = svc.requireUser(req, res)
     if (!u) return
-    if (!ctx.cap.can(u, 'task.write', 'write')) return json(res, 403, { ok: false, error: '任务写入功能已关闭' })
+    if (!featureOn(u, 'task.write', 'write')) return json(res, 403, { ok: false, error: '任务写入功能已关闭' })
     let body: Record<string, unknown>
     try { body = JSON.parse(await readBody(req)) as Record<string, unknown> } catch { return json(res, 400, { ok: false, error: 'invalid json' }) }
     const project = str(body.project, 200)
     if (!svc.isValidProjectName(project)) return json(res, 400, { ok: false, error: '项目名无效' })
+    if (aclDenied(u, 'edit', project)) return json(res, 403, { ok: false, error: 'ACL 拒绝访问' })
     if (!svc.canAccess(u, project)) return json(res, 403, { ok: false, error: '无权限' })
-    const id = str(body.id, 64)
+    const id = str(body.id || body.task_id, 64)
     const toColumnId = str(body.toColumnId, 64)
-    const file = boardFile(project)
+    const toStatus = statusOfColumn(toColumnId)
+    if (!toStatus) return json(res, 400, { ok: false, error: '目标列无效' })
     let failed = ''
     let movedFrom = ''
-    const okMove = await svc.withFileLock(file, async () => {
-      const board = await loadBoard(ctx.storage, file, project)
-      const card = board.cards.find((c) => c.id === id)
-      if (!card) { failed = '卡片不存在'; return false }
-      const to = board.columns.find((c) => c.id === toColumnId)
-      if (!to) { failed = '目标列不存在'; return false }
-      const from = card.columnId
-      const others = board.cards.filter((c) => c.columnId === to.id && c.id !== id).sort((a, b) => a.order - b.order)
-      const want = typeof body.order === 'number' && Number.isFinite(body.order) ? Math.trunc(body.order) : others.length
-      const idx = Math.max(0, Math.min(others.length, want))
-      card.columnId = to.id
-      movedFrom = from
-      others.splice(idx, 0, card)
-      others.forEach((c, i) => { c.order = i })
-      card.updatedAt = Date.now()
-      if (from !== to.id) normalizeColumn(board, from)
-      await saveBoard(ctx.storage, file, board)
-      return true
-    })
-    if (!okMove) return json(res, 404, { ok: false, error: failed || '移动失败' })
+    let changedRow: TaskRow | null = null
+    try {
+      await svc.withFileLock(TASKS_FILE, async () => {
+        const rows = await loadTasks(storage)
+        const row = rows.find((r) => r.task_id === id && r.project_id === project)
+        if (!row) { failed = '任务不存在'; return }
+        const from = row.status
+        const others = rows.filter((r) => r.project_id === project && r.status === toStatus && r.task_id !== id).sort((a, b) => a.order - b.order)
+        const want = typeof body.order === 'number' && Number.isFinite(body.order) ? Math.trunc(body.order) : others.length
+        const idx = Math.max(0, Math.min(others.length, want))
+        row.status = toStatus
+        movedFrom = columnIdOf(from)
+        others.splice(idx, 0, row)
+        others.forEach((r, i) => { r.order = i })
+        row.updated_at = Date.now()
+        if (from !== toStatus) normalizeStatusOrder(rows, from)
+        await saveTasks(storage, rows)
+        changedRow = row
+      })
+    } catch (e) {
+      return json(res, 500, { ok: false, error: '移动失败：' + (e instanceof Error ? e.message : String(e)) })
+    }
+    if (!changedRow) return json(res, 404, { ok: false, error: failed || '移动失败' })
+    const row = changedRow as TaskRow
     json(res, 200, { ok: true })
-    ctx.emit('task:changed', {
-      project, action: 'card-move', cardId: id, columnId: toColumnId,
-      // 只在真的换列时给出「从哪来」：列内排序也是 card-move，但没有「跨列」这回事，
-      // 一律填上会让消费方收到一堆 from === to 的噪音事件。
+    emit('task:changed', {
+      project, action: 'card-move', cardId: id, task_id: id, columnId: toColumnId, status: row.status,
       ...(movedFrom && movedFrom !== toColumnId ? { fromColumnId: movedFrom } : {}),
     })
-    void audit(u, 'taskboard-card-move', project, `id=${id} → ${toColumnId}`)
+    if (row.due_date !== null) emit('task:due-changed', duePayload(row, 'changed'))
+    await record(u.username, 'taskboard-card-move', project, `task_id=${id} → ${toColumnId}`)
   }, 'taskboard-cards-move')
 
-  /* ---------- R9 审核流：提交审核 / 通过 / 退回重做 ----------
-   * 三个动作归一条路由：它们都是「把卡片按审核语义挪到某一列」，差别只在目标列与标签处理。
-   * 单独一条而非复用 move，是为了让审计与领域事件能如实记「审核」这件事
-   * （move 只知道「从 A 列到 B 列」，说不出这是「通过」还是「退回」）。
-   *
-   *   submit → 待审核（清掉「退回重做」标签：重新送审即不再是退回态）
-   *   approve → 已完成（同上清标签）
-   *   reject  → 待办 + 打「退回重做」标签（在待办列一眼可见是被打回的活）
-   */
+  /* ---- R9 审核流：提交审核 / 通过 / 退回重做 ---- */
   svc.route('/privhub/api/taskboard/cards/review', async (req, res) => {
     const u = svc.requireUser(req, res)
     if (!u) return
-    if (!ctx.cap.can(u, 'task.write', 'write')) return json(res, 403, { ok: false, error: '任务写入功能已关闭' })
+    if (!featureOn(u, 'task.write', 'write')) return json(res, 403, { ok: false, error: '任务写入功能已关闭' })
     let body: Record<string, unknown>
     try { body = JSON.parse(await readBody(req)) as Record<string, unknown> } catch { return json(res, 400, { ok: false, error: 'invalid json' }) }
     const project = str(body.project, 200)
     if (!svc.isValidProjectName(project)) return json(res, 400, { ok: false, error: '项目名无效' })
+    if (aclDenied(u, 'edit', project)) return json(res, 403, { ok: false, error: 'ACL 拒绝访问' })
     if (!svc.canAccess(u, project)) return json(res, 403, { ok: false, error: '无权限' })
-    const id = str(body.id, 64)
+    const id = str(body.id || body.task_id, 64)
     const action = str(body.action, 16)
-    const targetId = action === 'approve' ? DONE_COL : action === 'reject' ? 'col_todo' : action === 'submit' ? REVIEW_COL : ''
-    if (!targetId) return json(res, 400, { ok: false, error: 'action 需为 submit / approve / reject' })
+    const targetStatus: TaskStatus = action === 'approve' ? 'done' : action === 'reject' ? 'todo' : action === 'submit' ? 'review' : null as unknown as TaskStatus
+    if (!isTaskStatus(targetStatus)) return json(res, 400, { ok: false, error: 'action 需为 submit / approve / reject' })
 
-    const file = boardFile(project)
     let failed = ''
-    let fromCol = ''
-    const done = await svc.withFileLock(file, async () => {
-      const board = await loadBoard(ctx.storage, file, project)
-      const card = board.cards.find((c) => c.id === id)
-      if (!card) { failed = '卡片不存在'; return false }
-      const to = board.columns.find((c) => c.id === targetId)
-      if (!to) { failed = '目标列不存在'; return false }
-      fromCol = card.columnId
-      const others = board.cards.filter((c) => c.columnId === to.id && c.id !== id).sort((a, b) => a.order - b.order)
-      card.columnId = to.id
-      card.order = others.length          // 审核动作一律排到目标列末尾（新送审的活排后面，不插队）
-      card.updatedAt = Date.now()
-      if (action === 'reject') {
-        if (!card.labels.includes(REJECT_LABEL)) card.labels = [...card.labels, REJECT_LABEL].slice(0, LABELS_MAX)
-      } else {
-        card.labels = card.labels.filter((l) => l !== REJECT_LABEL)
-      }
-      normalizeColumn(board, card.columnId)
-      if (fromCol !== to.id) normalizeColumn(board, fromCol)
-      await saveBoard(ctx.storage, file, board)
-      return true
+    let fromStatus: TaskStatus | null = null
+    let reviewed: TaskRow | null = null
+    try {
+      await svc.withFileLock(TASKS_FILE, async () => {
+        const rows = await loadTasks(storage)
+        const row = rows.find((r) => r.task_id === id && r.project_id === project)
+        if (!row) { failed = '任务不存在'; return }
+        fromStatus = row.status
+        const others = rows.filter((r) => r.project_id === project && r.status === targetStatus && r.task_id !== id).sort((a, b) => a.order - b.order)
+        row.status = targetStatus
+        row.order = others.length
+        row.updated_at = Date.now()
+        if (action === 'reject') {
+          if (!row.labels.includes(REJECT_LABEL)) row.labels = [...row.labels, REJECT_LABEL].slice(0, 20)
+        } else {
+          row.labels = row.labels.filter((l) => l !== REJECT_LABEL)
+        }
+        normalizeStatusOrder(rows, targetStatus)
+        if (fromStatus !== targetStatus) normalizeStatusOrder(rows, fromStatus as TaskStatus)
+        await saveTasks(storage, rows)
+        reviewed = row
+      })
+    } catch (e) {
+      return json(res, 500, { ok: false, error: '操作失败：' + (e instanceof Error ? e.message : String(e)) })
+    }
+    if (!reviewed) return json(res, 404, { ok: false, error: failed || '操作失败' })
+    const row = reviewed as TaskRow
+    json(res, 200, { ok: true, columnId: columnIdOf(row.status), status: row.status })
+    emit('task:changed', {
+      project, action: 'card-review', cardId: id, task_id: id, review: action,
+      columnId: columnIdOf(row.status), status: row.status,
+      ...(fromStatus && fromStatus !== row.status ? { fromColumnId: columnIdOf(fromStatus) } : {}),
     })
-    if (!done) return json(res, 404, { ok: false, error: failed || '操作失败' })
-    json(res, 200, { ok: true, columnId: targetId })
-    ctx.emit('task:changed', {
-      project, action: 'card-review', cardId: id, review: action, columnId: targetId,
-      ...(fromCol && fromCol !== targetId ? { fromColumnId: fromCol } : {}),
-    })
-    void audit(u, 'taskboard-card-review', project, `id=${id} ${action} → ${targetId}`)
+    if (row.due_date !== null) emit('task:due-changed', duePayload(row, 'changed'))
+    await record(u.username, 'taskboard-card-review', project, `task_id=${id} ${action} → ${row.status}`)
   }, 'taskboard-cards-review')
 
-  /* ---------- R6/R7/R8 列 ---------- */
+  /* ---- R6/R7/R8 列（视图配置：显示名 / WIP；任务状态不可增删） ---- */
   svc.route('/privhub/api/taskboard/columns', async (req, res) => {
     const u = svc.requireUser(req, res)
     if (!u) return
-    if (!ctx.cap.can(u, 'task.write', 'write')) return json(res, 403, { ok: false, error: '任务写入功能已关闭' })
+    if (!featureOn(u, 'task.write', 'write')) return json(res, 403, { ok: false, error: '任务写入功能已关闭' })
 
     if (req.method === 'DELETE') {
       const project = queryParam(req, 'project')
       const id = queryParam(req, 'id')
       if (!svc.isValidProjectName(project)) return json(res, 400, { ok: false, error: '项目名无效' })
+      if (aclDenied(u, 'edit', project)) return json(res, 403, { ok: false, error: 'ACL 拒绝访问' })
       if (!svc.canAccess(u, project)) return json(res, 403, { ok: false, error: '无权限' })
-      const file = boardFile(project)
-      let failed = ''
-      const done = await svc.withFileLock(file, async () => {
-        const board = await loadBoard(ctx.storage, file, project)
-        if (board.columns.length <= 1) { failed = '至少保留一列'; return false }
-        const col = board.columns.find((c) => c.id === id)
-        if (!col) { failed = '列不存在'; return false }
-        // 内置「待审核」列由服务端保证存在（审核流挂在其上），删除只在内存里生效、下次读即回来，
-        // 与其让用户删了又见、徒增困惑，不如直接拒绝并说明原因。
-        if (id === REVIEW_COL) { failed = '「待审核」是内置列，不可删除'; return false }
-        board.columns = board.columns.filter((c) => c.id !== id)
-        // 卡片迁移到剩余的第一列（不静默丢卡）
-        const target = [...board.columns].sort((a, b) => a.order - b.order)[0]
-        for (const c of board.cards) if (c.columnId === id) c.columnId = target.id
-        board.columns.forEach((c, i) => { c.order = i })
-        normalizeColumn(board, target.id)
-        await saveBoard(ctx.storage, file, board)
-        return true
-      })
-      if (!done) return json(res, 400, { ok: false, error: failed || '删列失败' })
-      json(res, 200, { ok: true })
-      ctx.emit('task:changed', { project, action: 'column-delete', columnId: id })
-      void audit(u, 'taskboard-column-delete', project, 'id=' + id)
-      return
+      if (statusOfColumn(id)) return json(res, 400, { ok: false, error: '「待审核」是内置列，不可删除（四态状态列均不可删）' })
+      return json(res, 400, { ok: false, error: '自定义列已废弃（批次4：看板列=任务状态，固定四列）' })
     }
 
     let body: Record<string, unknown>
     try { body = JSON.parse(await readBody(req)) as Record<string, unknown> } catch { return json(res, 400, { ok: false, error: 'invalid json' }) }
     const project = str(body.project, 200)
     if (!svc.isValidProjectName(project)) return json(res, 400, { ok: false, error: '项目名无效' })
+    if (aclDenied(u, 'edit', project)) return json(res, 403, { ok: false, error: 'ACL 拒绝访问' })
     if (!svc.canAccess(u, project)) return json(res, 403, { ok: false, error: '无权限' })
-    const file = boardFile(project)
-
-    if (req.method === 'POST') {
-      const title = str(body.title, 40).trim()
-      if (!title) return json(res, 400, { ok: false, error: '列名不能为空' })
-      let column: Column | null = null
-      await svc.withFileLock(file, async () => {
-        const board = await loadBoard(ctx.storage, file, project)
-        const order = typeof body.order === 'number' && Number.isFinite(body.order) ? Math.trunc(body.order) : board.columns.length
-        const col: Column = { id: newId('col'), title, order, wipLimit: null }
-        board.columns.push(col)
-        // 占位重排，保证 order 连续
-        board.columns.sort((a, b) => a.order - b.order).forEach((c, i) => { c.order = i })
-        await saveBoard(ctx.storage, file, board)
-        column = col
-      })
-      json(res, 200, { ok: true, column })
-      ctx.emit('task:changed', { project, action: 'column-create', ...(column ? { columnId: (column as Column).id } : {}), title })
-      void audit(u, 'taskboard-column-create', project, 'title=' + title)
-      return
-    }
+    if (req.method === 'POST') return json(res, 400, { ok: false, error: '自定义列已废弃（批次4：看板列=任务状态，固定四列）' })
 
     if (req.method === 'PATCH') {
       const id = str(body.id, 64)
+      const status = statusOfColumn(id)
+      if (!status) return json(res, 400, { ok: false, error: '自定义列已废弃' })
       let badWip = false
-      const hit = await svc.withFileLock(file, async () => {
-        const board = await loadBoard(ctx.storage, file, project)
-        const col = board.columns.find((c) => c.id === id)
-        if (!col) return false
-        if (typeof body.title === 'string') {
-          const t = str(body.title, 40).trim()
-          if (!t) return false
-          col.title = t
-        }
-        if (body.wipLimit === null) col.wipLimit = null
-        else if (typeof body.wipLimit === 'number' && Number.isFinite(body.wipLimit)) {
-          const w = Math.trunc(body.wipLimit)
-          if (w < 1 || w > 999) { badWip = true; return false }
-          col.wipLimit = w
-        }
-        if (typeof body.order === 'number' && Number.isFinite(body.order)) col.order = Math.trunc(body.order)
-        board.columns.sort((a, b) => a.order - b.order).forEach((c, i) => { c.order = i })
-        await saveBoard(ctx.storage, file, board)
-        return true
-      })
-      if (!hit) return json(res, 400, { ok: false, error: badWip ? 'WIP 上限需为 1–999 的整数' : '列不存在或列名为空' })
+      let ok = false
+      try {
+        await svc.withFileLock(TASKS_FILE, async () => {
+          const view: ViewConfig = await loadView(storage, project)
+          const col = view.columns.find((c) => c.id === id)
+          if (!col) return
+          if (typeof body.title === 'string') {
+            const t = str(body.title, 40).trim()
+            if (!t) return
+            col.title = t
+          }
+          if (body.wipLimit === null) col.wipLimit = null
+          else if (typeof body.wipLimit === 'number' && Number.isFinite(body.wipLimit)) {
+            const w = Math.trunc(body.wipLimit)
+            if (w < 1 || w > 999) { badWip = true; return }
+            col.wipLimit = w
+          }
+          await saveView(storage, project, view)
+          ok = true
+        })
+      } catch (e) {
+        return json(res, 500, { ok: false, error: '设置失败：' + (e instanceof Error ? e.message : String(e)) })
+      }
+      if (!ok) return json(res, 400, { ok: false, error: badWip ? 'WIP 上限需为 1–999 的整数' : '列不存在或列名为空' })
       json(res, 200, { ok: true })
-      ctx.emit('task:changed', { project, action: 'column-update', columnId: id })
-      void audit(u, 'taskboard-column-update', project, 'id=' + id)
+      emit('task:changed', { project, action: 'column-update', columnId: id })
+      await record(u.username, 'taskboard-column-update', project, 'id=' + id)
       return
     }
 

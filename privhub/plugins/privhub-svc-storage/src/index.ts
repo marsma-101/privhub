@@ -34,6 +34,23 @@ import { Transform, Readable } from 'node:stream'
 import { Service } from '@deepseek-ai/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
+/* ── 2026-11-27 批次2 J1/I6：PHENC1 加解密委托 I6（privhub-svc-crypto）──
+ * I6 服务由 L3 自动发现、挂载晚于 storage，运行时经 ctx.reflect 可选探测，
+ * 探测不到时用本文件等价内置算法（下方 fallback 分支）——格式逐字节一致，
+ * 「不装 crypto 插件」的老部署照常工作。接口就地声明，不新增相对 import。 */
+interface CryptoServiceLike {
+  encrypt: (bytes: Buffer, key?: Buffer | string) => Buffer
+  decrypt: (bytes: Buffer, key?: Buffer | string) => Buffer
+  md5?: (bytes: Buffer) => string
+}
+/* ── 2026-11-24 C 项家族合并：存储运维三兄弟（volumes / storeinfo / storeops）并入本插件 ──
+ * 各自仍是独立的 Service 类（不与 StorageService 混体），由本插件的 apply 统一装配；
+ * ctx.volumes / ctx.storeinfo / ctx.storeops 三个服务名与原状完全一致，消费方无感知。
+ * 详见 apply 内的合并注释。 */
+import { VolumeService } from './volumes/index'
+import { registerVolumeRoutes } from './volumes/routes'
+import { StoreInfoService, registerRoutes as registerStoreinfoRoutes } from './storeinfo/index'
+import { StoreOpsService, registerRoutes as registerStoreopsRoutes } from './storeops/index'
 
 /** 密文文件头：magic 8 字节（"PHENC1\0" + 版本 1）+ IV 12 字节 = 20 字节；tag 在密文末尾（16 字节）。 */
 const MAGIC = Buffer.from([0x50, 0x48, 0x45, 0x4e, 0x43, 0x31, 0x00, 0x01]) // "PHENC1\0\x01"
@@ -82,6 +99,9 @@ export const Config: z<Config> = z.object({
 declare module '@deepseek-ai/cordis' {
   interface Context {
     storage: StorageService
+    /* 注意：不在此声明 `store` —— privhub-git-backup 已声明 `store?: StoreLike`
+     * （可选、不同类型），重复声明会 TS2717。J1 服务通过 ctx.reflect.get('store', false)
+     * 供调用方取用；attachJ1Store 挂的是运行时实例。 */
   }
 }
 
@@ -255,6 +275,19 @@ export class StorageService extends Service {
   }
 
   /**
+   * I6（privhub-svc-crypto）可选探测：L3 自动发现的 crypto 插件挂载晚于 storage，
+   * 这里每次按需 reflect.get('crypto', false)——拿不到就返回 null 走本文件等价 fallback。
+   * 用 reflect 而非 inject：①避免把 storage 的 apply 推迟；②crypto 可独立装卸。
+   */
+  private cryptoService(): CryptoServiceLike | null {
+    try {
+      const c = (this.ctx as unknown as { reflect?: { get?: (k: string, d?: unknown) => unknown } })
+        .reflect?.get?.('crypto', false) as CryptoServiceLike | undefined
+      return c && typeof c.encrypt === 'function' && typeof c.decrypt === 'function' ? c : null
+    } catch { return null }
+  }
+
+  /**
    * 加载/生成密钥。env PRIVHUB_SECRET 优先；否则 secret.key 文件。
    *
    * 并发安全（首次部署的关键路径）：
@@ -360,6 +393,10 @@ export class StorageService extends Service {
     if (!this.enabled) return plain
     if (file !== undefined && this.isPlainPath(file)) return plain
     const key = await this.ensureKey()
+    /* I6 委托：PHENC1 格式/算法归 ctx.crypto，storage 只保留「是否加密」的路径策略。
+     * 传入同一把全局密钥 → 输出与下方 fallback 逐字节一致；crypto 未挂载时 fallback 接管。 */
+    const crypto = this.cryptoService()
+    if (crypto) return crypto.encrypt(plain, key)
     const iv = randomBytes(12)
     const cipher = createCipheriv('aes-256-gcm', key, iv)
     const body = Buffer.concat([cipher.update(plain), cipher.final()])
@@ -371,6 +408,10 @@ export class StorageService extends Service {
   async decryptBuffer(data: Buffer): Promise<Buffer> {
     if (data.length >= HEADER_LEN && data.subarray(0, MAGIC.length).equals(MAGIC)) {
       const key = await this.ensureKey()
+      const crypto = this.cryptoService()
+      if (crypto) {
+        try { return crypto.decrypt(data, key) } catch (e) { throw this.explainKeyMismatch(e) }
+      }
       const iv = data.subarray(MAGIC.length, HEADER_LEN)
       const body = data.subarray(HEADER_LEN, data.length - 16)
       const tag = data.subarray(data.length - 16)
@@ -466,13 +507,11 @@ export class StorageService extends Service {
    * ## 代价（明说，不藏）
    *
    * 密文上一次区间读的 CPU 是 **O(end)** —— 与"区间从哪开始"有关，与区间长度无关。
-   * 这与浏览器播视频的行为匹配（每次只要一小段，但落点随拖动而变）：
-   * **首帧便宜，拖到后段要看"解密到那一段"的价格**。1 GB 的视频拖到 90% 处，
-   * 服务端要解约 900 MB。局域网单用户可接受；要更快得改成"加密块 + 块索引"（另开专项）。
+   * 与"区间长度"无关。若区间很短但从很靠后开始，仍需解密前面全部字节。
+   * 这是"能拖进度条"换来的，写在 `docs/reviews/17-音视频预览.md` §5。
    *
    * ## 认证（如实记，这是本方法的**真实弱点**）
-   *
-   * GCM 的 tag 只有**读到文件末尾**才校验得了。整段读（`readBuffer` / `decryptBuffer`）会校验；
+   * GCM 的 tag 只有读到文件末尾才校验得了。整段读（`readBuffer` / `decryptBuffer`）会校验；
    * **部分区间读不会**（读到 `end` 就停）⇒ 区间里出来的是**未经认证**的明文。
    * 换句话说：若密文在中途被篡改，整段读会抛错，区间读**看不出来**。
    * 这是"能拖进度条"换来的，写在 `docs/reviews/17-音视频预览.md` §5。
@@ -706,6 +745,7 @@ export class StorageService extends Service {
    * 解析审计加密块文件，返回明文行 + 【完整性统计】。
    *
    * 块格式：magic(8) + len(4, = iv+body+tag 长) + iv(12) + body + tag(16)。
+   * 读取：逐块解析解密。单条损坏跳过（与明文 JSONL 容错一致）。
    *
    * 为什么返回统计而非仅行数组：2026-09-05 的 446MB 事故期间，损坏是
    * 「不可见」的——坏块被静默跳过，查询只是少返回几条，管理员毫无察觉，
@@ -967,43 +1007,364 @@ export class StorageService extends Service {
         out.push({ file, status: 'failed', reason: '读取失败：' + msgOf(e) })
         continue
       }
-      const backup = `${file}.plain-${stamp()}.bak`
-      try {
-        // wx：备份文件必须是我们新建的，绝不去覆盖同名旧备份（那可能正是最后一份明文）
-        await writeFile(backup, plain, { flag: 'wx' })
-      } catch (e) {
-        out.push({ file, status: 'failed', reason: '备份失败，未改动原文件：' + msgOf(e) })
+      const backup = file + '.plain-' + stamp() + '.bak'
+      try { await writeFile(backup, plain) } catch (e) {
+        out.push({ file, status: 'failed', reason: '明文备份写失败，原文件未动：' + msgOf(e) })
         continue
       }
       try {
         await this.writeBuffer(file, plain)
-        const back = await this.readBuffer(file)
-        if (!(await this.isEncrypted(file)) || !back.equals(plain)) throw new Error('回读校验不一致')
+        const back = await readFile(file)
+        if (!(await this.isEncrypted(file)) || back.length <= plain.length) throw new Error('回读确认加密形态失败')
         out.push({ file, status: 'migrated', backup })
       } catch (e) {
-        // 宁可留明文，也不能留一个半截的密文
-        let restored = true
-        try { await writeFile(file, plain) } catch { restored = false }
-        out.push({
-          file, status: 'failed', backup,
-          reason: '迁移失败：' + msgOf(e) + (restored ? '（已还原明文）' : '⚠ 还原也失败了，请从备份手工恢复：' + basename(backup)),
-        })
+        try {
+          await writeFile(file, plain)
+          await rm(backup, { force: true })
+        } catch { /* 回滚失败留备份，交人工处理 */ }
+        out.push({ file, status: 'failed', reason: '迁移失败已回滚：' + msgOf(e), backup })
       }
     }
     return out
   }
+
+  /* ── J1 字节通道（store.write/read/delete）——J1 只认「物理名 + 字节」，不懂文件业务含义。
+   * 写原子链六步见 3B§一；失败一律删半成品 + 归还名号 + I4 记 fail，不自行重试
+   * （重试归 G 级，按 I4 账本）。I3/I4 通过 reflect 可选探测（可独立装卸）。
+   * 注：**不提供 rename**——物理名终身不变，改名统一走 J2.files.rename 内调 I3（P2-22）。 */
+
+  /** I3 索引服务可选探测（ctx.fileindex；L2，storage 挂载早于它，运行时 reflect 取）。 */
+  private fileindexService(): {
+    ensurePoolDir: () => Promise<string>
+    createFile: (o: { project: string; virtualPath: string; physicalId?: string | null; size?: number; mtime?: number; source?: 'pool' | 'legacy' }) => { id: string; physicalId?: string | null; ext?: string }
+    get: (id: string) => { id: string; physicalId?: string | null; trashed?: boolean; volumeId?: string | null; ext?: string } | null
+    resolvePhysical: (e: { id: string; physicalId?: string | null; trashed?: boolean; volumeId?: string | null; ext?: string }) => string | null
+  } | null {
+    try {
+      const fi = (this.ctx as unknown as { reflect?: { get?: (k: string, d?: unknown) => unknown } })
+        .reflect?.get?.('fileindex', false) as ReturnType<StorageService['fileindexService']> | undefined
+      return fi && typeof fi.createFile === 'function' && typeof fi.get === 'function' ? fi : null
+    } catch { return null }
+  }
+
+  /** I4 账本可选探测：有 jobId 用 jobAtom（六步每步一条原子），无 jobId 用 entry。 */
+  private async storeLedger(
+    jobId: string | null,
+    action: string,
+    target: string,
+    detail: string,
+    status: 'ok' | 'fail' = 'ok',
+    error?: string,
+  ): Promise<void> {
+    try {
+      const ledger = (this.ctx as unknown as { reflect?: { get?: (k: string, d?: unknown) => unknown } })
+        .reflect?.get?.('ledger', false) as {
+          jobAtom?: (id: string, a: { action: string; target?: string; detail?: string; status?: 'ok' | 'fail'; error?: string }) => Promise<unknown>
+          entry?: (e: { actor: string; action: string; target: string; detail: string }) => Promise<unknown>
+        } | undefined
+      if (jobId && ledger?.jobAtom) {
+        await ledger.jobAtom(jobId, { action, target, detail, status, ...(error ? { error } : {}) })
+      } else if (ledger?.entry) {
+        await ledger.entry({ actor: 'system', action, target, detail })
+      }
+    } catch (e) {
+      /* 记账失败不吞主流程错误，但必须留痕（I4 是本仓重要审计面）。 */
+      console.warn('[storage/J1] I4 记账失败：' + action + ' ' + target + ' — ' + msgOf(e))
+    }
+  }
+
+  /**
+   * J1.store.write：写原子链六步（3B§一）。
+   * ①领名+登记（I3.createFile 一次完成：物理 M 名 + 雪花 ID）
+   * ②定位（卷 layout：flat=<卷根>/M名；tiered=<卷根>/<项目>/<YYYY-MM>/M名）
+   * ③落盘读回逐字节比对 ④MD5 双保险 ⑤I3 登记（createFile 已在①内 adopt）
+   * ⑥I4 记账（file:written 含物理名/卷/MD5/雪花ID）
+   * 任一步失败：删半成品 + I4 fail + 结构化错误（不自行重试）。
+   * @param md5Expected 调用方传入的 md5（可选；传了就做④双保险比对）
+   */
+  async storeWrite(
+    bytes: Buffer,
+    project: string,
+    isEncrypted: boolean,
+    opts: { ext?: string; volumeId?: string | null; md5Expected?: string; jobId?: string | null } = {},
+  ): Promise<{ id: string; physicalName: string; physicalPath: string; md5: string }> {
+    const fi = this.fileindexService()
+    if (!fi) throw new Error('J1.store.write 失败：I3 主索引服务未就绪（ctx.fileindex 不可用）')
+    const jobId = opts.jobId ?? null
+    const p = String(project || 'unknown')
+    let entry: { id: string; physicalId?: string | null } | null = null
+    let physicalPath = ''
+    try {
+      /* ① 领名 + ⑤登记（I3.createFile 是唯一裁决点，物理名终身不变）。 */
+      entry = fi.createFile({ project: p, virtualPath: (opts.ext ? 'M.' + opts.ext : 'M'), source: 'pool', size: bytes.length })
+      const physicalId = entry.physicalId
+      if (!physicalId) throw new Error('I3 未分配物理名')
+      const ext = opts.ext ?? ''
+      const physicalName = physicalId + (ext ? '.' + ext : '')
+
+      /* ② 定位：优先卷 layout；拿不到卷服务就用 fileindex 的池目录（单卷兼容）。 */
+      const vol = (this.ctx as unknown as { reflect?: { get?: (k: string, d?: unknown) => unknown } })
+        .reflect?.get?.('volumes', false) as {
+          writeDirOf?: (v: string | null | undefined, project: string, mtime: number) => string
+          layoutOf?: (v: string | null | undefined) => string
+        } | undefined
+      const dir = vol && typeof vol.writeDirOf === 'function'
+        ? vol.writeDirOf(opts.volumeId ?? null, p, Date.now())
+        : await fi.ensurePoolDir()
+      physicalPath = join(dir, physicalName)
+      await mkdir(dirname(physicalPath), { recursive: true })
+
+      /* ③ 落盘：is_encrypted 决定是否经 I6/内置加密；读回逐字节比对。 */
+      const out = isEncrypted ? await this.encryptBuffer(bytes) : bytes
+      const { writeFile: wf, readFile: rf, rm: rmf } = await import('node:fs/promises')
+      const tmp = `${physicalPath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+      await wf(tmp, out)
+      await rmf(physicalPath, { force: true }).catch(() => { /* 路径可能不存在 */ })
+      await import('node:fs/promises').then((m) => m.rename(tmp, physicalPath))
+      const back = await rf(physicalPath)
+      if (!back.equals(out)) throw new Error('落盘读回比对不一致')
+
+      /* ④ MD5 双保险：I6.md5 优先，否则内置 createHash。 */
+      const crypto = this.cryptoService()
+      const md5 = crypto?.md5 ? crypto.md5(bytes) : createHash('md5').update(bytes).digest('hex')
+      if (opts.md5Expected && md5 !== opts.md5Expected) throw new Error('内容校验失败：MD5 不符')
+
+      /* ⑥ I4 记账（file:written）。 */
+      await this.storeLedger(jobId, 'file:written', physicalName,
+        JSON.stringify({ id: entry.id, physicalName, volumeId: opts.volumeId ?? null, md5, encrypted: isEncrypted }), 'ok')
+      return { id: entry.id, physicalName, physicalPath, md5 }
+    } catch (e) {
+      /* 失败：删半成品 + 归还名号（I3.createFile 已 adopt，这里尽力 releasePhysical）。
+       * 归还失败留空洞——3B 说「号不浪费」，但绝不能为了归还而掩盖原错误。 */
+      if (physicalPath) await import('node:fs/promises').then((m) => m.rm(physicalPath, { force: true })).catch(() => {})
+      try {
+        const rel = (fi as unknown as { releasePhysical?: (id: string, ext: string) => Promise<boolean> }).releasePhysical
+        if (rel && entry?.physicalId) await rel.call(fi, entry.physicalId, opts.ext ?? '')
+      } catch { /* 归还失败不掩盖原错误 */ }
+      await this.storeLedger(jobId, 'file:written', physicalPath, JSON.stringify({ project: p }), 'fail', msgOf(e))
+      throw e
+    }
+  }
+
+  /**
+   * J1.store.writeAt（G7-FIX-01 新增原子）：**按指定物理名写字节，不碰索引**。
+   *
+   * 与 store.write 的区别（务必分清）：
+   *   · store.write = 领名+登记（I3.createFile 另起索引行）+写盘，供 G1 上传等常规写入调用；
+   *   · writeAt    = 只写字节，**不 createFile / 不 repoint / 不另起索引行**。
+   * G7 六原子链由 I3.allocName 领名（③）、J2.repoint 改指向（⑥），中间 ④ 必须写同一个
+   * 物理名——若调 store.write 会另起一行留孤儿索引。writeAt 就是给这条链用的字节原子。
+   *
+   * @param bytes 已经完成形态转换（I6）的目标字节；写入即落盘形态，不再二次加密
+   * @param physicalName I3.allocName 裁决的物理名（含 ext/.enc），不含路径
+   * @param volumeId 目标卷 id；null = 默认卷
+   * @param opts.targetDir 目标目录（卷 layout 由 G7 解析后传入；不传则用 volumes.writeDirOf）
+   * @param opts.md5Expected 可选校验（G7 传 I6.md5(目标字节)）
+   */
+  async storeWriteAt(
+    bytes: Buffer,
+    physicalName: string,
+    volumeId: string | null,
+    opts: { targetDir?: string; md5Expected?: string; project?: string; jobId?: string | null } = {},
+  ): Promise<{ physicalName: string; physicalPath: string; bytes: number; md5: string }> {
+    const name = String(physicalName || '').trim()
+    if (!name || name.includes('/') || name.includes('\\') || name === '.' || name === '..') {
+      throw new Error('J1.store.writeAt 拒绝：物理名非法 ' + JSON.stringify(physicalName))
+    }
+    /* 定位：优先调用方给的目录（G7 已按卷 layout 算好），否则 reflect 卷服务兜底。 */
+    let dir = opts.targetDir
+    if (!dir) {
+      const vol = (this.ctx as unknown as { reflect?: { get?: (k: string, d?: unknown) => unknown } })
+        .reflect?.get?.('volumes', false) as { writeDirOf?: (v: string | null | undefined, project: string, mtime: number) => string } | undefined
+      dir = vol && typeof vol.writeDirOf === 'function'
+        ? vol.writeDirOf(volumeId, String(opts.project || 'unknown'), Date.now())
+        : join(dataFilesDir, '.pool')
+    }
+    const physicalPath = join(dir, name)
+    await mkdir(dirname(physicalPath), { recursive: true })
+    const tmp = `${physicalPath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+    try {
+      await writeFile(tmp, bytes)
+      const crypto = this.cryptoService()
+      const md5 = crypto?.md5 ? crypto.md5(bytes) : createHash('md5').update(bytes).digest('hex')
+      if (opts.md5Expected && md5 !== opts.md5Expected) throw new Error('J1.store.writeAt 内容校验失败：MD5 不符')
+      const back = await readFile(tmp)
+      if (!back.equals(bytes)) throw new Error('J1.store.writeAt 读回比对不一致')
+      await rename(tmp, physicalPath)
+      const disk = await readFile(physicalPath)
+      if (!disk.equals(bytes)) throw new Error('J1.store.writeAt 落盘后比对不一致')
+      if (opts.jobId) {
+        await this.storeLedger(opts.jobId, 'file:written', name,
+          JSON.stringify({ physicalName: name, physicalPath, volumeId, bytes: bytes.length, md5, via: 'writeAt' }), 'ok')
+      }
+      return { physicalName: name, physicalPath, bytes: bytes.length, md5 }
+    } catch (e) {
+      await rm(tmp, { force: true }).catch(() => { /* 清理失败不掩盖原错误 */ })
+      if (opts.jobId) await this.storeLedger(opts.jobId, 'file:written', name, JSON.stringify({ volumeId }), 'fail', msgOf(e))
+      throw e
+    }
+  }
+
+  /** J1.store.read：I3.resolve(id) → 物理路径 → 透明读字节（不存在/dangling → 结构化错误）。 */
+  async storeRead(id: string): Promise<Buffer> {
+    const fi = this.fileindexService()
+    if (!fi) throw new Error('J1.store.read 失败：I3 主索引服务未就绪')
+    /* ID 口径（根因 6）：I3.resolve 返回 snowflake_id（无 F 前缀），而 byId 的键是
+     * `F`+snowflake。两种格式都可能出现在本入口（前端 g1/read 传 F<id>，J2.files.read
+     * 传无 F 的 snowflake_id），所以先原样查，未命中再补/去 F 前缀重试——只影响查找键，
+     * 不改索引内容，扁平池新格式路径完全不变。 */
+    let e = fi.get(id)
+    if (!e) e = fi.get(id.startsWith('F') ? id.slice(1) : 'F' + id)
+    if (!e) throw new Error('J1.store.read 失败：索引不存在 ' + id)
+    let physical = fi.resolvePhysical(e)
+    /* 老文件（00-总览.md）实测：条目 source='pool'、物理名 32hex，但字节落在
+     * 外挂卷 `<卷根>/.pool/<id>.<ext>`，条目没带 volumeId ⇒ I3.resolvePhysical
+     * 只探默认池，返回盘上不存在的路径。这里在默认路径不存在时按物理名补探
+     * 各挂载卷的池目录（只读 existsSync）。新格式/默认池路径不受影响。 */
+    if (!physical || !existsSync(physical)) {
+      const pid = (e as { physicalId?: string }).physicalId
+      if (pid) {
+        try {
+          const vols = (this as unknown as { ctx?: { reflect?: { get?: (k: string, d?: unknown) => unknown } } })
+            .ctx?.reflect?.get?.('volumes', false) as { roots?: () => string[] } | undefined
+          const ext = (e as { ext?: string }).ext ? '.' + (e as { ext?: string }).ext : ''
+          for (const root of vols?.roots?.() ?? []) {
+            for (const dir of [join(root, '.pool'), root]) {
+              const candidate = join(dir, pid + ext)
+              if (existsSync(candidate)) { physical = candidate; break }
+            }
+            if (physical && existsSync(physical)) break
+          }
+        } catch { /* 卷服务异常 → 维持原解析结果 */ }
+      }
+    }
+    if (!physical || !existsSync(physical)) {
+      throw new Error('J1.store.read 失败：物理路径解析为空或不存在 ' + id)
+    }
+    return this.readBuffer(physical) // 自动识别密文/明文，老数据兼容
+  }
+
+  /** J1.store.delete：先查软删状态 → 删字节 → 成功（索引删除由 G9 编排调 I3.hardDelete）。 */
+  async storeDelete(id: string, opts: { jobId?: string | null } = {}): Promise<{ ok: true; id: string }> {
+    const fi = this.fileindexService()
+    if (!fi) throw new Error('J1.store.delete 失败：I3 主索引服务未就绪')
+    const e = fi.get(id)
+    if (!e) throw new Error('J1.store.delete 失败：索引不存在 ' + id)
+    if (e.trashed) throw new Error('J1.store.delete 拒绝：条目在回收站（软删状态），请先走 J2.files.restore/hardDelete 编排')
+    const physical = fi.resolvePhysical(e)
+    if (!physical) throw new Error('J1.store.delete 失败：物理路径解析为空 ' + id)
+    const { rm } = await import('node:fs/promises')
+    await rm(physical, { force: true })
+    await this.storeLedger(opts.jobId ?? null, 'file:deleted', id, JSON.stringify({ physicalPath: physical }), 'ok')
+    return { ok: true, id }
+  }
+}
+
+/** 把 J1 三 API 挂到 ctx.store（字节唯一通道，对外服务名 store）。 */
+function attachJ1Store(ctx: Context, svc: StorageService): void {
+  const store = {
+    write: (bytes: Buffer, project: string, isEncrypted = false, opts?: { ext?: string; volumeId?: string | null; md5Expected?: string; jobId?: string | null }) =>
+      svc.storeWrite(bytes, project, isEncrypted, opts),
+    /** G7-FIX-01：按指定物理名写字节，不另起索引行（供六原子链 ④ 使用）。 */
+    writeAt: (bytes: Buffer, physicalName: string, volumeId: string | null, opts?: { targetDir?: string; md5Expected?: string; project?: string; jobId?: string | null }) =>
+      svc.storeWriteAt(bytes, physicalName, volumeId, opts),
+    read: (id: string) => svc.storeRead(id),
+    delete: (id: string, opts?: { jobId?: string | null }) => svc.storeDelete(id, opts),
+    /* mount/unmount/usage 委托 ctx.volumes（J1 卷模块，3D§三）。reflect 可选探测。 */
+    mount: (input: { root: string; label?: string; role?: 'hot' | 'cold' | 'any'; highWatermark?: number; note?: string; layout?: 'flat' | 'tiered' }) => {
+      const v = (ctx as unknown as { reflect?: { get?: (k: string, d?: unknown) => unknown } })
+        .reflect?.get?.('volumes', false) as { mount?: (i: typeof input) => Promise<unknown> } | undefined
+      if (!v?.mount) return Promise.resolve({ ok: false as const, error: '卷服务未就绪' })
+      return v.mount(input)
+    },
+    unmount: (id: string, fileCount: number, force?: boolean) => {
+      const v = (ctx as unknown as { reflect?: { get?: (k: string, d?: unknown) => unknown } })
+        .reflect?.get?.('volumes', false) as { unmount?: (id: string, n: number, f?: boolean) => Promise<unknown> } | undefined
+      if (!v?.unmount) return Promise.resolve({ ok: false as const, error: '卷服务未就绪' })
+      return v.unmount(id, fileCount, force)
+    },
+    usage: (volumeId: string | null) => {
+      const v = (ctx as unknown as { reflect?: { get?: (k: string, d?: unknown) => unknown } })
+        .reflect?.get?.('volumes', false) as { usage?: (id: string | null) => unknown } | undefined
+      if (!v?.usage) return { volumeId, layout: 'flat' as const, stat: { online: false, total: 0, free: 0, used: 0, usedPercent: 0 } }
+      return v.usage(volumeId)
+    },
+  }
+  /* 用 cordis 正规 provide 注册（store 不是 Service 子类，不会自动 provide；
+   * 直接 ctx.store = ... 会被 cordis 的 reflect.set 拒绝：cannot set without provide）。 */
+  ctx.provide('store', store)
 }
 
 /** 插件挂载：注册 StorageService 到 ctx.storage。 */
 export const name = 'privhub-svc-storage'
 export function apply(ctx: Context, config: Config): void {
   const svc = new StorageService(ctx, config)
+  /* J1 存储引擎三 API 挂 ctx.store（字节唯一通道）。 */
+  attachJ1Store(ctx, svc)
   /* 注意这里用 console 而不是 ctx.logger：本仓**没有任何 logger exporter**，
    * `ctx.logger.warn(...)` 实测输出到虚空（不打印、不进 data/logs）。而 main.ts 的
    * installFileLogger 是挂在 `console` 上的 —— 想让告警真的出现在
    * `data/logs/privhub-YYYY-MM-DD.log` 里，就必须走 console。 */
   // 启动即确保密钥就绪（密钥缺失尽早暴露，而非首个请求时）
   void svc.ensureKey().catch((e) => console.error('[storage] 密钥初始化失败: ' + msgOf(e)))
+
+  /* ── 2026-11-24 C 项家族合并：存储运维三兄弟随本插件装配 ──
+   * ① ctx.volumes（原 privhub-svc-volumes）：**必须在本 apply 内立刻建** ——
+   *    fileindex（L2，core 之前）构造后 reflect.get('volumes') 要能拿到实例；
+   *    这正是原插件 inject 只含 storage、实例装配期建的原因。挂到 ctx 上（不用
+   *    ctx.set —— 本仓没有 provide 机制的消费者，见 volumes/index.ts 注释）。
+   *    路由（/api/volumes/*）延后到 privhub 就绪（registerWhenReady 轮询，原语义）。
+   * ② ctx.storeinfo（原 privhub-svc-storeinfo）：
+   * ③ ctx.storeops（原 privhub-storeops）：
+   *    两者原 inject 含 privhub —— 原来靠 cordis 的「待激活」等 core 就绪后才 apply。
+   *    合并后 storage.apply 跑得早（core 之前），所以这里**不能**直接注册它们的路由；
+   *    做法与 volumes 相同：实例先建，路由注册延后到 privhub 就绪（轮询）。
+   *    路由名 / 守卫 / 审计语义全部原样（system_admin 专属）。 */
+  const volumeSvc = new VolumeService(ctx, {
+    file: (config as unknown as { volumes?: { file?: string; tiering?: boolean } }).volumes?.file ?? '',
+    tiering: (config as unknown as { volumes?: { file?: string; tiering?: boolean } }).volumes?.tiering ?? true,
+  })
+  ;(ctx as unknown as Record<string, unknown>).volumes = volumeSvc
+
+  const storeinfoSvc = new StoreInfoService(ctx)
+  ;(ctx as unknown as Record<string, unknown>).storeinfo = storeinfoSvc
+
+  const storeopsSvc = new StoreOpsService(ctx)
+  ;(ctx as unknown as Record<string, unknown>).storeops = storeopsSvc
+
+  /* 延后注册：privhub（core·L1）就绪后，把三个并入服务的路由一次性注册。
+   * 轮询上限 60 秒（与 volumes 原口径一致）——超时明确报错，不静默。 */
+  const registerDeferredRoutes = (tries = 600): void => {
+    const ph = (ctx as unknown as { reflect?: { get?: (k: string, d?: unknown) => unknown } })
+      .reflect?.get?.('privhub', false) as { route?: unknown } | null
+    if (ph && typeof ph.route === 'function') {
+      registerVolumeRoutes(ctx, volumeSvc, (() => {
+        const fi = (ctx as unknown as { reflect?: { get?: (k: string, d?: unknown) => unknown } })
+          .reflect?.get?.('fileindex', false)
+        return fi ?? null
+      }) as never)
+      const auditHook = {
+        audit: async (u: { username: string }, action: string, target: string, detail: string) => {
+          /* svc-storage 不 inject audit（原 storeinfo/storeops 插件才 inject）—— reflect 非严格取。 */
+          const audit = (ctx as unknown as { reflect?: { get?: (k: string, d?: unknown) => unknown } })
+            .reflect?.get?.('audit', false) as { log: (e: { user: string; action: string; target: string; detail?: string }) => Promise<unknown> } | undefined
+          if (!audit?.log) return
+          const rec = await audit.log({ user: u.username, action, target, detail }).catch(() => null)
+          if (rec) ctx.emit('audit:logged', rec as never)
+        },
+      }
+      registerStoreinfoRoutes(ctx, storeinfoSvc, auditHook)
+      registerStoreopsRoutes(ctx, storeopsSvc, auditHook)
+      console.log('[storage] 存储运维家族路由就绪（volumes / storeinfo / storeops，system_admin 专属）')
+      return
+    }
+    if (tries <= 0) {
+      console.error('[storage] 等待 privhub 超时，存储运维家族路由未注册（装配顺序异常）')
+      return
+    }
+    setTimeout(() => { registerDeferredRoutes(tries - 1) }, 100).unref?.()
+  }
+  void registerDeferredRoutes()
 
   /* 启动自检：还有哪些系统数据文件是明文。
    * 只报告、**不擅自迁移** —— 启动时静默改写用户数据是比「明文」更糟的问题

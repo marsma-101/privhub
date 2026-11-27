@@ -10,9 +10,19 @@ import { join, sep } from 'node:path'
 import { existsSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tokenOf } from '../../privhub-core/src/index'
+/* ── 2026-11-24 C 项家族合并：shell 子插件（favorites / recent / settings）并入骨架 ──
+ * 三个模块原来是独立 L3 插件（各自 export name/inject/apply），合并后由本插件的 apply
+ * 在同一处注册路由。inject 依赖取并集：privhub / storage / eventBus（recent 监听
+ * personal:renamed）/ cap（settings 写权限）—— core 在本插件挂载前早已就绪（L1），
+ * 装配语义与原状一致；路由路径（/favorites /recent /settings）原样保留。 */
+import { registerFavoritesRoutes } from './favorites'
+import { registerRecentRoutes } from './recent'
+import { registerSettingsRoutes } from './settings'
+/* G16 · 项目成员管理：账号管理页「项目成员管理」区的服务端（I1 核身 / I2 规则 / I4 记账）。 */
+import { registerMemberRoutes } from './members'
 
 export const name = 'privhub-shell'
-export const inject = ['webServer', 'privhub', 'storage']
+export const inject = ['webServer', 'privhub', 'storage', 'eventBus', 'cap', 'acl', 'ledger']
 
 export interface ShellManifest {
   id: string
@@ -121,6 +131,7 @@ export function apply(ctx: Context): void {
       json(res, 500, { ok: false, error: 'manifest 聚合失败: ' + String(e) })
     }
   }, 'shell-manifest')
+  console.log('[shell-debug] manifest route registered, privhub=' + (svc ? typeof svc.route : 'NO-SVC'))
 
   /* ---- 使用说明：只读帮助文档 ----
    *
@@ -163,4 +174,10 @@ export function apply(ctx: Context): void {
       json(res, 500, { ok: false, error: '说明文档读取失败: ' + String(e) })
     }
   }, 'shell-help')
+
+  /* ── 家族合并路由（2026-11-24）：原 shell-favorites / shell-recent / shell-settings ── */
+  registerFavoritesRoutes(ctx)
+  registerRecentRoutes(ctx)
+  registerSettingsRoutes(ctx)
+  registerMemberRoutes(ctx)
 }

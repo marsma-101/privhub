@@ -1,0 +1,19 @@
+{
+  "name": "privhub-svc-migrator",
+  "description": "PrivHub 能力 Service：物理迁移器 ctx.migrator —— 选卷→复制→哈希校验→单文件原子切换索引卷归属→旧卷字节标待清理（7 天观察期）；跨进程进度落盘，可续跑可查询；完成发 file:moved 事件",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "src/index.ts",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.1",
+    "@deepseek-ai/schemastery": "^1.0.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0"
+  }
+}

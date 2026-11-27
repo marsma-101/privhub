@@ -33,7 +33,7 @@
 import { join, resolve } from 'node:path'
 import { Service } from '@deepseek-ai/cordis'
 import type { Context } from '@deepseek-ai/cordis'
-import { readJsonStore, assertStoreWritable, msgOf } from '../../privhub-core/src/json-store'
+import { readJsonStore, assertStoreWritable, msgOf } from './json-store'
 import {
   STORE_FILE, STORE_VERSION, MAX_ENTRIES, NEAR_THRESHOLD, NEAR_HITS_CAP,
   fingerprint as fpOf, sigSimilarity, bandKeys, kFile, kRaw, kNorm, kBand,
@@ -315,11 +315,41 @@ export class DupService extends Service {
   }
 }
 
+/* ---- I4 记账 / I5 事件（最小形状，不 import 实现） ---- */
+interface LedgerLike {
+  entry(e: { actor?: string; action: string; target?: string; detail?: string }): Promise<unknown>
+}
+interface EventsLike { publish(type: string, payload: unknown, from?: string): void }
+function ledgerOf(ctx: Context): LedgerLike | null {
+  /* cordis：未 inject 的服务「取值即抛」，必须走 reflect 惰性探测（与 fileindex.volumesOrNull 同款）。 */
+  const r = (ctx as unknown as { reflect?: { get?: (k: string, d?: unknown) => unknown } }).reflect
+  return (r?.get?.('ledger', false) ?? r?.get?.('audit', false) ?? null) as LedgerLike | null
+}
+function eventsOf(ctx: Context): EventsLike | null {
+  const r = (ctx as unknown as { reflect?: { get?: (k: string, d?: unknown) => unknown } }).reflect
+  return (r?.get?.('events', false) ?? r?.get?.('eventBus', false) ?? null) as EventsLike | null
+}
+
 /** 插件挂载：注册 DupService 到 `ctx.dup`，并跟随 `file:changed` 维护索引。 */
 export const name = 'privhub-svc-dup'
 export const inject = ['storage', 'eventBus']
 export function apply(ctx: Context, config: Config): void {
   const svc = new DupService(ctx, config)
+  const ledger = ledgerOf(ctx)
+  const events = eventsOf(ctx)
+
+  /* I3 指纹查重注册入口：写入侧车后过 I4 记账（P2-21 插件轨）+ I5 发布。 */
+  const i3Register = (project: string, path: string, fp: Fingerprint): void => {
+    svc.register(project, path, fp)
+    void ledger?.entry({ action: 'index:dedup-register', target: project, detail: JSON.stringify({ path, h: fp.h }) })
+      .catch(() => { /* 记账不阻断上传 */ })
+    try {
+      events?.publish('file:uploaded', { project, path, h: fp.h, from: 'i3-dedup' }, 'privhub-svc-dup')
+    } catch { /* 广播不阻断 */ }
+  }
+  /* 保留 register 原方法供既有调用方零改动；额外暴露 i3Register 给 I3 集成点。 */
+  ;(svc as unknown as { i3Register?: typeof i3Register }).i3Register = i3Register
+
   ctx.eventBus.declareListen('file:changed', 'privhub-svc-dup',
     '改名/移动 → 上传查重索引条目跟着走；删除/清空 → 摘掉（别让提示指向已进回收站的路径）')
   ctx.effect(() => {

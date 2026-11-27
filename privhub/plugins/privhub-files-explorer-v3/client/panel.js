@@ -591,6 +591,19 @@ const PanelV3 = {
     doMoveSubmit() { void doMoveSubmit() },
     doEdit() { doEdit() },
     doMkdirHere() { doMkdirHere() },
+    /* G1 加解密入口（P0-3）：右键菜单「加密/解密」→ transform slot → G1 后端挂点 → G7（批次5）。
+     * 只在文件（非目录）上出现；目录不走就地换形态。取 m.dirPath 作相对项目根的路径。 */
+    doTransform(mode) {
+      const m = store.ctxMenu
+      closeMenu()
+      if (!m || m.entry.isDir) return
+      bus.emit('g1:transform', {
+        entry: m.entry,
+        project: m.project,
+        path: m.dirPath || '',
+        mode,
+      })
+    },
     /* 文件夹 ⋯ 菜单：本次上传的目标目录（相对项目根）。
      * 根节点 → 项目根 ''；非文件夹节点 → null（不该出现上传项）。
      * ⚠ 必须在 closeMenu() 之前取值：closeMenu 会清空 store.ctxMenu。 */
@@ -990,6 +1003,15 @@ const PanelV3 = {
 
               <!-- 网格视图：文件夹与文件一起呈现 -->
               <div v-else-if="nav.viewMode === 'grid'" class="file-list">
+                <!-- B 组 P2-2：网格视图此前没有任何「切到列表」入口（⋯整理只在列表表头），
+                     用户被困在网格里。这里补一条常驻的视图切换条。 -->
+                <div style="display:flex;align-items:center;gap:10px;padding:6px 12px;border-bottom:1px solid var(--p-border,var(--line));font-size:12.5px;color:var(--muted)">
+                  <span>{{ dirCount }} 夹 · {{ fileCount }} 件</span>
+                  <span style="margin-left:auto;display:flex;gap:8px">
+                    <span class="v3-fs" :class="{ on: nav.viewMode === 'grid' }" @click="setViewMode('grid')">▦ 网格</span>
+                    <span class="v3-fs" :class="{ on: nav.viewMode === 'list' }" @click="setViewMode('list')">☰ 列表</span>
+                  </span>
+                </div>
                 <div
                   v-for="e in entries" :key="e.name"
                   class="file-card" :class="{ sel: isChecked(e.name) || (nav.selected && nav.selected.name === e.name), dir: e.isDir }"
@@ -1002,7 +1024,25 @@ const PanelV3 = {
                 >
                   <span class="v3-card-check" @click.stop><input type="checkbox" :checked="isChecked(e.name)" @click="toggleCheck(e, $event)" /></span>
                   <div class="file-ico">{{ fileIcon(e.type, e.isDir) }}</div>
-                  <div class="file-name">{{ e.name }}</div>
+                  <!-- B 组 P1-1：网格（默认）视图此前没有行内重命名分支，点「重命名」设了状态却无输入框。
+                       这里补上与列表视图同款的输入框（共用 store.renameState / submitRename / cancelRename），
+                       并拦住卡片本身的 click/dblclick/长按，避免改名时误进入目录或选中。 -->
+                  <div class="file-name" v-if="store.renameState && store.renameState.entry.name === e.name" @click.stop @dblclick.stop @mousedown.stop>
+                    <input
+                      v-model="store.renameState.value"
+                      @keyup.enter="submitRename"
+                      @keyup.esc="cancelRename"
+                      @click.stop
+                      @dblclick.stop
+                      @mousedown.stop
+                      style="width:100%;padding:3px 6px;border-radius:4px;border:1px solid var(--accent);background:var(--bg);color:var(--text);font-size:12.5px;outline:none"
+                    />
+                    <span
+                      v-if="renameCollision && renameCollision.level === 'exact'"
+                      style="display:block;margin-top:2px;font-size:11px;color:var(--danger)"
+                    >⚠ 同目录已有「{{ renameCollision.conflict }}」</span>
+                  </div>
+                  <div class="file-name" v-else>{{ e.name }}</div>
                   <div class="file-meta">{{ e.isDir ? '文件夹' : e.sizeText }} · {{ e.mtime ? e.mtime.replace('T', ' ').slice(5, 16) : '—' }}</div>
                   <span class="v3-row-dots" title="操作" @click.stop="onDots(e, $event)">⋯</span>
                 </div>
@@ -1114,6 +1154,9 @@ const PanelV3 = {
         <div v-if="!store.ctxMenu.entry.isDir" class="ctx-item" @click="doCopyHere">📄 复制副本</div>
         <div class="ctx-item" @click="doMoveOpen">📦 移动</div>
         <div v-if="!store.ctxMenu.entry.isDir && (isOfficeMenu || isMdMenu || isTextMenu)" class="ctx-item" @click="doEdit">✏️ 编辑</div>
+        <!-- G1 加解密入口（P0-3，路由到 G7 批次5）：右键菜单加「加密/解密」项 -->
+        <div v-if="!store.ctxMenu.entry.isDir" class="ctx-item" @click="doTransform('encrypt')">🔒 加密</div>
+        <div v-if="!store.ctxMenu.entry.isDir" class="ctx-item" @click="doTransform('decrypt')">🔓 解密</div>
         <div class="ctx-item" @click="doRename">✏️ 重命名</div>
         <div v-if="store.ctxMenu.entry.isDir" class="ctx-item" @click="doMkdirHere">＋ 新建子文件夹</div>
         <div v-if="store.ctxMenu.entry.isDir" class="ctx-item" @click="doUploadFilesHere">⬆ 上传文件到该文件夹</div>

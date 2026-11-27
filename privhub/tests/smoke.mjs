@@ -49,7 +49,9 @@ export function build() {
     const r = await GET('/privhub/api/me', { token: admin })
     ok(r.json && r.json.ok, 'me 失败')
     eq(r.json.user.username, 'admin', '用户名')
-    ok(r.json.user.role === 'admin' || r.json.user.role === 'system_admin', '角色应为管理层（admin / system_admin），实际 ' + r.json.user.role)
+    /* 2026-11-27：I1 新值域 sys_admin/project_admin，兼容老值 admin/system_admin */
+    ok(['sys_admin', 'system_admin', 'project_admin', 'admin'].includes(r.json.user.role),
+      '角色应为管理层，实际 ' + r.json.user.role)
   })
 
   s.test('项目列表可见', async () => {

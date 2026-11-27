@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "exclude": [
+    "node_modules",
+    "tests",
+    "frontend",
+    "data",
+    "data-files",
+    "plugins/_deprecated-review"
+  ]
+}

@@ -9,6 +9,10 @@
  * 所有真正的工作都在稳定层（runtime/update.mjs → runtime/control.mjs）完成；
  * 本组件通过 /privhub/api/update/* 代理调用，因此业务代码被替换时更新能力仍在。
  *
+ * G11 蓝绿六步（运维篇三）：①部署备槽→②启动待命→③健康检查（不过不动活动槽）
+ * →④切换（F3 基础件执行 upstream+reload）→⑤观察窗口（异常自动回滚）→⑥旧槽待命。
+ * 切换前消费 G13 /status/drain（同源 I4 未完成数=0 才放行）。
+ *
  * @module privhub-update/client
  */
 
@@ -17,12 +21,14 @@ const { api } = window.PrivHub
 const PHASE_LABEL = {
   idle: '空闲',
   checking: '正在检查',
-  preparing: '准备更新',
-  downloading: '正在下载更新包',
-  extracting: '正在解包',
-  staging: '正在组装新版本',
-  switching: '正在切换（旧版本继续服务）',
-  done: '更新完成',
+  preparing: '① 部署备槽 / 准备更新',
+  downloading: '① 正在下载更新包',
+  extracting: '① 正在解包',
+  staging: '① 正在组装新版本（备槽待命）',
+  healthcheck: '③ 备槽健康检查（不过不动活动槽）',
+  switching: '④ 正在切换（F3 切 upstream，旧版本继续服务）',
+  observing: '⑤ 观察窗口中（异常自动回滚）',
+  done: '更新完成（⑥ 旧槽待命）',
   error: '出错',
 }
 
@@ -35,6 +41,10 @@ const UpdatePanel = {
       msg: '',
       msgKind: 'info',
       status: null,
+      drain: null,        // G13 同源排空状态：未完成数=0 才可切换
+      health: null,       // 备槽健康摘要（观察窗口实时显示）
+      observeMs: 0,       // 观察窗口倒计时（秒）
+      observeTimer: null,
       /* 更新源表单 */
       form: {
         enabled: true,
@@ -77,6 +87,14 @@ const UpdatePanel = {
     daemonRunning() { return !!(this.status && this.status.daemon && this.status.daemon.running) },
     applying() { return !!(this.status && this.status.applying) },
     logTail() { return (this.status && this.status.logTail) || '' },
+    drained() { return !!(this.drain && this.drain.drained) },
+    drainPending() { return this.drain ? this.drain.pending : null },
+    drainHint() { return (this.drain && this.drain.hint) || '正在读取排空状态…' },
+    targetHealthy() { return !!(this.health && this.health.targetHealthy) },
+    healthSummary() {
+      if (!this.health) return '—'
+      return (this.health.slots || []).map(s => `${s.id}:${s.healthy ? '健康' : '未就绪'}${s.active ? '（活动）' : ''}`).join(' · ')
+    },
     sourceHint() {
       if (this.form.source === 'http') return '清单地址（latest.json）：可放在 GitHub Release、内网静态服务器或任意能访问的 HTTP 目录。'
       if (this.form.source === 'dir') return '共享目录：把构建好的 release 目录放到网络盘（如 \\\\nas\\privhub\\releases）。'
@@ -105,6 +123,11 @@ const UpdatePanel = {
         this.say('加载更新状态失败：' + (e && e.message ? e.message : e), 'error')
       } finally {
         this.loading = false
+        /* 排空（G13 同源）与备槽健康独立取，失败只降级提示，不影响状态页。 */
+        if (this.managed) {
+          api('/privhub/api/update/drain').then(r => { if (r && r.ok) this.drain = r }).catch(() => {})
+          api('/privhub/api/update/health').then(r => { if (r && r.ok) this.health = r }).catch(() => {})
+        }
         this.schedulePoll()
       }
     },
@@ -165,17 +188,38 @@ const UpdatePanel = {
 
     async applyUpdate() {
       const target = this.candidate || '新版本'
-      if (!window.confirm(`立即更新到 ${target}？\n\n更新在后台进行，旧版本会继续服务；切换完成后页面会提示刷新。`)) return
+      /* 切换前置门禁：未完成数≠0 不允许启动（与服务端双保险）。 */
+      if (this.drain && !this.drained) {
+        this.say('切换前排空未通过：' + this.drainHint(), 'error')
+        return
+      }
+      if (!window.confirm(`立即更新到 ${target}？\n\n蓝绿六步：部署备槽→健康检查→切换→观察窗口（异常自动回滚）→旧槽待命。\n切前会确认排空（未完成数=0）；旧版本在切换完成前继续服务。`)) return
       this.busy = 'apply'
       try {
         const r = await api('/privhub/api/update/apply', { method: 'POST', body: '{}' })
-        if (!r || !r.ok) { this.say((r && r.error) || '启动更新失败', 'error'); return }
-        this.say('更新已开始，正在后台下载并切换；页面可继续使用', 'info')
+        if (!r || !r.ok) {
+          if (r && r.code === 'PRIVHUB_UPDATE_NOT_DRAINED') this.drain = { drained: false, pending: r.pending, hint: r.error }
+          this.say((r && r.error) || '启动更新失败', 'error')
+          return
+        }
+        this.say(`更新已开始（目标槽 ${r.targetSlot || '备槽'}），(${r.observeWindowMs || 600000} / 1000 / 60) 分钟观察窗口内异常将自动回滚`, 'info')
         this.status = { ...(this.status || {}), applying: true }
+        if (r.jobId) this.status = { ...this.status, jobId: r.jobId }
+        this.startObserveCountdown((r.observeWindowMs || 600000) / 1000)
         this.schedulePoll()
       } catch (e) {
         this.say('启动更新失败：' + (e && e.message ? e.message : e), 'error')
       } finally { this.busy = '' }
+    },
+
+    /** ⑤ 观察窗口倒计时（前端展示，真正回滚由服务端 watchdog 执行）。 */
+    startObserveCountdown(seconds) {
+      if (this.observeTimer) { clearInterval(this.observeTimer); this.observeTimer = null }
+      this.observeMs = seconds
+      this.observeTimer = setInterval(() => {
+        this.observeMs -= 5
+        if (this.observeMs <= 0) { clearInterval(this.observeTimer); this.observeTimer = null; this.observeMs = 0 }
+      }, 5000)
     },
 
     async rollback() {
@@ -197,7 +241,10 @@ const UpdatePanel = {
     close() { window.PrivHub.nav.setActiveView('files') },
   },
   mounted() { this.load() },
-  beforeUnmount() { if (this.timer) clearTimeout(this.timer) },
+  beforeUnmount() {
+    if (this.timer) clearTimeout(this.timer)
+    if (this.observeTimer) clearInterval(this.observeTimer)
+  },
   template: `
     <div class="ph-scroll" style="height:100%;overflow:auto;padding:20px 24px;max-width:920px;margin:0 auto">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px">
@@ -275,6 +322,26 @@ const UpdatePanel = {
           <pre v-if="notes" style="margin-top:10px;white-space:pre-wrap;font-size:12px;color:var(--muted);max-height:180px;overflow:auto">{{ notes }}</pre>
         </div>
 
+        <!-- 蓝绿六步 · 切前门禁与备槽健康 -->
+        <div :style="card">
+          <div style="font-weight:600;margin-bottom:8px">蓝绿六步 · 切前状态</div>
+          <div style="font-size:12px;color:var(--muted);line-height:1.8">
+            ① 部署备槽 → ② 启动待命 → ③ 健康检查（不过不动活动槽）→ ④ 切换（F3 基础件：蓝绿切换指令）
+            → ⑤ 观察窗口（异常自动回滚）→ ⑥ 旧槽待命
+          </div>
+          <div style="margin-top:8px;font-size:13px">
+            <span :style="{ color: drained ? '#1e8449' : '#c0392b' }">{{ drained ? '● 排空完成' : '● 排空未通过' }}</span>
+            <span style="color:var(--muted);margin-left:8px">{{ drainHint }}<span v-if="drainPending !== null">（未完成 {{ drainPending }}）</span></span>
+          </div>
+          <div style="margin-top:4px;font-size:13px">
+            <span :style="{ color: targetHealthy ? '#1e8449' : '#c0392b' }">{{ targetHealthy ? '● 备槽健康' : '● 备槽未就绪' }}</span>
+            <span style="color:var(--muted);margin-left:8px">{{ healthSummary }}</span>
+          </div>
+          <div v-if="observeMs > 0" style="margin-top:6px;font-size:12px;color:#1e8449">
+            ⑤ 观察窗口进行中：剩余约 {{ Math.ceil(observeMs / 60) }} 分钟，期间异常将自动回滚。
+          </div>
+        </div>
+
         <!-- 操作 -->
         <div :style="card">
           <div style="font-weight:600;margin-bottom:10px">更新操作</div>
@@ -282,13 +349,13 @@ const UpdatePanel = {
             <button :style="btnPrimary" @click="check" :disabled="!!busy || active">
               {{ busy === 'check' ? '检查中…' : '检查更新' }}
             </button>
-            <button :style="btnPrimary" @click="applyUpdate" :disabled="!!busy || active || !newer"
-                    :title="newer ? '' : '请先检查更新，且更新源版本必须高于当前版本'">
+            <button :style="btnPrimary" @click="applyUpdate" :disabled="!!busy || active || !newer || (!!drain && !drained)"
+                    :title="(!!drain && !drained) ? drainHint : (newer ? '' : '请先检查更新，且更新源版本必须高于当前版本')">
               {{ busy === 'apply' || applying ? '更新中…' : (candidate && newer ? ('立即更新到 ' + candidate) : '立即更新') }}
             </button>
             <button :style="btn" @click="rollback" :disabled="!!busy || active"
                     title="回滚到上一版本（需要上一版本仍在 releases/ 中）">回滚到上一版</button>
-            <span style="font-size:12px;color:var(--muted)">更新在后台完成；旧版本会继续服务到切换完成。</span>
+            <span style="font-size:12px;color:var(--muted)">切前须排空（未完成数=0）；健康不过不动活动槽；异常观察窗口自动回滚。</span>
           </div>
         </div>
 

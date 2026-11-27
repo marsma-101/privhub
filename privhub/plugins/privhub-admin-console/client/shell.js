@@ -32,8 +32,9 @@ import {
   AdminConfirmDialog, AdminToast, AdminListDetail, AdminDataTable,
   AdminBulkBar, AdminEmptyState, AdminSkeleton, AdminErrorState,
 } from './ui.js'
-import { OverviewPanel, ProjectsPanel, PublishPanel, BackupPanel, WatermarkPanel, MigratePanel, DoctorPanel } from './panels.js'
+import { OverviewPanel, ProjectsPanel, PublishPanel, BackupPanel, WatermarkPanel, DoctorPanel } from './panels.js'
 import { StoragePanel, STORAGE_PANEL_CSS } from './storage-panel.js'
+import { StatusPanel } from './status-panel.js'
 
 /** 由本插件自渲染的面板（builtin 名 → 组件）。 */
 const BUILTINS = {
@@ -41,12 +42,16 @@ const BUILTINS = {
   projects: ProjectsPanel,
   publish: PublishPanel,
   backup: BackupPanel,
-  migrate: MigratePanel,
+  /* migrate（老库迁移面板，2026-11-24 双轨合一退役）：存储搬迁统一走
+   * 『存储运维（超管）』页（privhub-store-ops）；ops/migrate 路由 key
+   * 仍作跳转别名指向 storage 页，旧书签不 404。 */
   doctor: DoctorPanel,
   watermark: WatermarkPanel,
   /* 存储（2026-11-16 合并）：卷管理 + 数据形态 + 老库迁移同页。
    * 「存储卷」与「存储迁移」两个入口都指向它（后者作为别名保留旧链接）。 */
   storage: StoragePanel,
+  /* G13 状态看板：任务进度/失败重试（数据源 I4，job_id 仅关联键）。 */
+  status: StatusPanel,
 }
 
 const AdminShell = {

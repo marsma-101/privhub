@@ -244,7 +244,8 @@ console.log('\n── 环境事实：系统自报家底 ──')
   /* 原则：凡「环境事实」（有哪些存储卷/在哪/多大/在线否）必须由系统自动探测并展示，
    * 不能靠人工挂载或临时写死一条配置让界面看起来有数据。
    * 库根就是最典型的一条：它是系统从 env / store.json / 默认值解析出来的。 */
-  const volSrc = readFileSync(join(ROOT, 'plugins', 'privhub-svc-volumes', 'src', 'index.ts'), 'utf8')
+  /* （2026-11-24 C 项家族合并：volumes 并入 privhub-svc-storage —— 源码读 src/volumes/index.ts） */
+  const volSrc = readFileSync(join(ROOT, 'plugins', 'privhub-svc-storage', 'src', 'volumes', 'index.ts'), 'utf8')
   ok(/ensureSystemVolume/.test(volSrc), '存储卷：启动时自动登记「库根卷」（不靠人工挂载）')
   ok(/SYSTEM_VOLUME_ID/.test(volSrc), '库根卷有稳定 id（重启幂等，不会重复添加）')
   ok(/ensureSystemVolume\(\)[\s\S]{0,200}repairDefaultVolume/.test(volSrc),

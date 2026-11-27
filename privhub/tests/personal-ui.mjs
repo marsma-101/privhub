@@ -178,7 +178,7 @@ const TREE_PANEL = readExplorer('panel.js')    // 中栏面板组件
 const TREE_STYLES = readExplorer('styles.js')  // 样式
 const TREE_ALL = explorerFiles.map(readExplorer).join('\n')  // 合并文本（整体性检查用）
 /* office2 入口源码：F 段与 G 段都要读（原本只在 F 段内声明，G 段要复用故提到这里） */
-const o2Src = readFileSync(join(ROOT, 'plugins', 'privhub-files-office2', 'client', 'index.js'), 'utf8')
+const o2Src = readFileSync(join(ROOT, 'plugins', 'privhub-files-office', 'client', 'index.js'), 'utf8')
 /* 剥掉注释后的 office2 源码：断言「源码里不再出现某个东西」时必须先剥注释，
  * 否则注释里为说明历史提到它，断言就变成假保险（把代码删了还是绿的）。
  * 注意：行注释的正则要避开字符串里的 "://" 与模板串，否则会把后半份文件当注释吃掉。 */
@@ -307,7 +307,7 @@ console.log('\n── D2 防回退：用户可见的界面文案不得出现「�
   const clientFiles = [
     ['auth', join(ROOT, 'plugins', 'privhub-auth', 'client', 'index.js')],
     ['admin', join(ROOT, 'plugins', 'privhub-admin', 'client', 'index.js')],
-    ['shell-settings', join(ROOT, 'plugins', 'privhub-shell-settings', 'client', 'index.js')],
+    ['shell-settings', join(ROOT, 'plugins', 'privhub-shell', 'client', 'settings.js')],
     ['shell', join(ROOT, 'plugins', 'privhub-shell', 'client', 'index.js')],
     ['explorer-v3', join(ROOT, 'plugins', 'privhub-files-explorer-v3', 'client', 'index.js')],
     ['骨架 index.html', join(ROOT, 'frontend', 'index.html')],
@@ -330,8 +330,8 @@ console.log('\n── E 通行契约：项目下拉的 value 必须是真实文�
 console.log('\n── F 顶栏层数与重叠（用户反馈：三层顶栏、文件名重复、按钮压到 office 工具条）──')
 {
   const tpl = templateAfter(TREE_PANEL, 'const PanelV3')
-  const o2View = readFileSync(join(ROOT, 'plugins', 'privhub-files-office2', 'client', 'view.html'), 'utf8')
-  const o2Js = readFileSync(join(ROOT, 'plugins', 'privhub-files-office2', 'client', 'view.js'), 'utf8')
+  const o2View = readFileSync(join(ROOT, 'plugins', 'privhub-files-office', 'client', 'view.html'), 'utf8')
+  const o2Js = readFileSync(join(ROOT, 'plugins', 'privhub-files-office', 'client', 'view.js'), 'utf8')
 
   // ① 内容区彻底没有顶栏/悬浮条 —— 这是不重叠的根本保证
   ok(!/v3-content-head/.test(tpl), '内容区模板中已无任何工具条元素（不占位即不可能与 office 工具条重叠）')
@@ -524,8 +524,8 @@ console.log('\n── G 内容区所有权契约（docx 残留防治，方案 §
   }
   const unknown = [...injectors].filter((r) => !KNOWN_INJECTORS.includes(r))
   ok(unknown.length === 0, `没有冒出来的新注入者（白名单已收敛为空数组）${unknown.length ? '，多出：' + unknown.join(', ') : ''}`)
-  ok(!injectors.has('plugins/privhub-files-office2/client/index.js'),
-    '【第二步 b】office2 已不在「往别人容器里注入」的名单里（它只往宿主给的挂载点里放节点）')
+  ok(!injectors.has('plugins/privhub-files-office/client/index.js'),
+    '【第二步 b】office（原 office2）已不在「往别人容器里注入」的名单里（它只往宿主给的挂载点里放节点）')
   ok(!injectors.has('plugins/privhub-files-edit-md/client/index.js'),
     '【第二步 c】edit-md 已不在「往别人容器里注入」的名单里（它只往宿主给的编辑舱位里放节点）')
   ok(!injectors.has('plugins/privhub-files-comments/client/index.js'),
@@ -620,7 +620,7 @@ console.log('\n── G 内容区所有权契约（docx 残留防治，方案 §
 let __o2boot = null
 function bootOffice2() {
   if (__o2boot) return __o2boot
-  const o2Path = join(ROOT, 'plugins', 'privhub-files-office2', 'client', 'index.js')
+  const o2Path = join(ROOT, 'plugins', 'privhub-files-office', 'client', 'index.js')
   const o2Code = readFileSync(o2Path, 'utf8').replace(/export\s+default\s*\{/, 'globalThis.__o2 = {')
   /* --- 最小 DOM 桩：只实现 office2 与宿主会话真正用到的那几件事 --- */
   let idSeq = 0
@@ -671,11 +671,18 @@ function bootOffice2() {
     register(d) { decl = d; return () => { stopCalls++; decl = null } },
   }
   const errs = []
+  /* 家族合并后 client/index.js 同时承载浮层（需要 bus.on / api）与 viewer 注册器。
+   * 沙箱里补一个最小 bus/api 桩：浮层 mounted 只挂监听不触发，api 不该在 H/J 段被调。 */
+  const busCalls = []
+  const fakeBus = {
+    on(ev) { busCalls.push('on:' + ev); return () => {} },
+    emit() {},
+  }
   const box = {
     console: { log: NOOP, warn: NOOP, error: (...a) => errs.push(a.map(String).join(' ')) },
     encodeURIComponent, Proxy, Object, Array, String, Number, RegExp, Error, TypeError, Date, Math, JSON, Map, Set,
     document: stubDoc,
-    window: { PrivHub: { viewers: fakeRegistry } },
+    window: { PrivHub: { viewers: fakeRegistry, bus: fakeBus, api: async () => ({ ok: false }) } },
   }
   box.globalThis = box; box.self = box
   vm.createContext(box)
@@ -716,7 +723,7 @@ try {
   const frame = hostEl.children[0] || null
   ok(!!frame && frame.parent === hostEl && frame.className === 'office2-frame',
     '这个 iframe 的父节点就是挂载点本身（不是 .v3-content，也不是别人的节点）')
-  ok(!!frame && /^\/privhub-plugins\/privhub-files-office2\/view\.html\?project=P&path=a%20b\.docx&name=a%20b\.docx$/.test(frame.src),
+  ok(!!frame && /^\/privhub-plugins\/privhub-files-office\/view\.html\?project=P&path=a%20b\.docx&name=a%20b\.docx$/.test(frame.src),
     'iframe 指向本插件的预览页，且 project / path / name 都正确编码（实测：' + (frame ? frame.src : '(挂载点里没有 iframe)') + '）')
   ok(typeof cleanup === 'function', 'mount 返回了清理函数（卸载时由宿主调它，插件自己收）')
   ok(o2.selectors.slice(before).every((sel) => !/v3-content/.test(sel)),
@@ -2343,8 +2350,10 @@ console.log('\n── M 批注锚点 ← 宿主交来的渲染根（第二步 d�
 
   /* ---- M2 收尾核查：6 个「只读引用者」逐个核 + 图片/PDF 是宿主亲儿子 + 两个舱位没被复用 ---- */
   /* 这 6 家是契约里点名的「只读引用者」。判据：既不查别人的容器、也不往别人容器里写；
-   * 这里对**每一家**单独出一条断言（不是一条汇总），这样将来谁变脏一眼看出是哪家。 */
-  const READONLY = ['office-ui', 'dataview', 'mdpage', 'versions', 'publish', 'invite']
+   * 这里对**每一家**单独出一条断言（不是一条汇总），这样将来谁变脏一眼看出是哪家。
+   * （2026-11-24 C 项家族合并：office-ui 随插件并入 privhub-files-office/client/index.js，
+   *   扫描点跟着搬——它在该文件里继续当「只读引用者」。） */
+  const READONLY = ['office', 'dataview', 'mdpage', 'versions', 'publish', 'invite']
   for (const name of READONLY) {
     const dir = join(ROOT, 'plugins', 'privhub-files-' + name, 'client')
     const srcs = []
@@ -2395,7 +2404,7 @@ console.log('\n── M 批注锚点 ← 宿主交来的渲染根（第二步 d�
     'comments 不认任何舱位类名（.v3-viewer-host / .v3-editor-host 都不是它的落点 —— 挤进现有舱位算越权）')
   ok(!/v3-content--(viewer|editor)/.test(CMT_BARE),
     'comments 不复用两个状态类（--viewer / --editor 各自会隐藏 .v3-md/.v3-text，那是宿主与 viewer/编辑器的事）')
-  ok(/\.v3-viewer-host \{|\.v3-viewer-host\[data-viewer/.test(readFileSync(join(ROOT, 'plugins', 'privhub-files-office2', 'client', 'index.js'), 'utf8')) &&
+  ok(/\.v3-viewer-host \{|\.v3-viewer-host\[data-viewer/.test(readFileSync(join(ROOT, 'plugins', 'privhub-files-office', 'client', 'index.js'), 'utf8')) &&
      /to="\.v3-editor-host"/.test(readFileSync(join(ROOT, 'plugins', 'privhub-files-edit-md', 'client', 'index.js'), 'utf8')),
     '两个舱位各自仍只被它的正主使用（viewer 的地界归 office2、编辑态的地界归 edit-md）')
 

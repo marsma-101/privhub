@@ -38,21 +38,14 @@ import * as svcEvents from '../plugins/privhub-svc-events/src/index.ts'
 import * as svcAudit from '../plugins/privhub-svc-audit/src/index.ts'
 import * as svcAcl from '../plugins/privhub-svc-acl/src/index.ts'
 import * as svcCap from '../plugins/privhub-svc-cap/src/index.ts'
-import * as svcWatermark from '../plugins/privhub-svc-watermark/src/index.ts'
-import * as svcSearch from '../plugins/privhub-svc-search/src/index.ts'
 import * as svcMeta from '../plugins/privhub-svc-meta/src/index.ts'
-import * as svcCollab from '../plugins/privhub-svc-collab/src/index.ts'
-import * as svcLock from '../plugins/privhub-svc-lock/src/index.ts'
-import * as svcOffice from '../plugins/privhub-svc-office/src/index.ts'
-import * as svcModel from '../plugins/privhub-svc-model/src/index.ts'
-import * as svcLinks from '../plugins/privhub-svc-links/src/index.ts'
 import * as svcDup from '../plugins/privhub-svc-dup/src/index.ts'
+/* 2026-11-27 新蓝图：watermark/search/collab/lock/office/model/links 已移入 _deprecated-review 隔离区
+ * （功能砍掉：水印/搜索G17后续期/协同/文件锁/Office/模型/双链），静态 import 与挂载一并移除。 */
 import * as svcFileindex from '../plugins/privhub-svc-fileindex/src/index.ts'
-/* 存储卷管理（多盘 / 分层存储）：决定「物理字节落在哪块盘」。
- * 挂载早于 fileindex —— 索引条目要记 volumeId，写入路由也要先问它选卷。 */
-import * as svcVolumes from '../plugins/privhub-svc-volumes/src/index.ts'
-import * as svcStoreinfo from '../plugins/privhub-svc-storeinfo/src/index.ts'
-import * as storeops from '../plugins/privhub-storeops/src/index.ts'
+/* 存储卷管理（多盘 / 分层存储）与存储信息收集 / 搬移执行（存储搬迁重构 §二）
+ * 已于 2026-11-24 C 项家族合并并入 privhub-svc-storage（src/volumes|storeinfo|storeops），
+ * 由 storage 挂载时一并装配（fileindex 之前挂 storage ⇒ reflect 时序不变）。 */
 /* F14 ACL 守卫：必须早于 auth/files/trash/admin 注册路由（核心装配，手动挂载） */
 import * as adminAcl from '../plugins/privhub-admin-acl/src/index.ts'
 
@@ -61,22 +54,13 @@ import * as adminAcl from '../plugins/privhub-admin-acl/src/index.ts'
  * 在【进程根目录】（PRIVHUB_ROOT 或 cwd）的 plugins/ 下扫描发现，动态加载。
  * 生产环境跑在 deploy/privhub-deploy 时即扫描该目录，与开发环境零耦合。 */
 const CORE_PLUGINS = new Set([
-  'privhub-svc-storage', 'privhub-svc-events', 'privhub-svc-audit', 'privhub-svc-acl', 'privhub-svc-watermark',
-  'privhub-svc-search', 'privhub-svc-meta', 'privhub-svc-collab', 'privhub-svc-lock', 'privhub-svc-office', 'privhub-svc-model',
-  /* 双链登记表（Q4 / §2.6）：文件 → 稳定 ID + 退役名，改名不断链。供 kg / refcheck 消费。 */
-  'privhub-svc-links',
+  'privhub-svc-storage', 'privhub-svc-events', 'privhub-svc-audit', 'privhub-svc-acl',
+  'privhub-svc-meta',
   /* 上传查重索引（Q6 / §3.3）：上传时按指纹提示"与 X 内容相同"（只提示、不落盘）。供 files 上传路由消费。 */
   'privhub-svc-dup',
   /* 文件主索引（v6 §3.2，ctx.fileindex）：虚拟路径 ↔ 物理 ID 的权威映射。
    * 挂载早于 core —— core.listFiles 走 reflect 读它（不进 inject，索引故障不得挡住文件操作）。 */
   'privhub-svc-fileindex',
-  /* 存储卷管理：多盘挂载 / 容量水位 / 分层搬移（hot→cold）。
-   * 单卷部署时它什么都不做（`volumes.length === 0` → 落默认库根，行为与改造前完全一致）。 */
-  'privhub-svc-volumes',
-  /* 存储信息收集（存储搬迁重构 §二）：通用卷扫描登记进 fileindex（system_admin 专属）。 */
-  'privhub-svc-storeinfo',
-  /* 存储搬移执行（存储搬迁重构 §二 阶段 2）：搬移循环（system_admin 专属）。 */
-  'privhub-storeops',
   /* 功能权限开关（功能 × 普通用户级别的集中表；管理员恒为 write）。挂载早于所有消费方。 */
   'privhub-svc-cap',
   'privhub-core', 'privhub-admin-acl', 'privhub-auth', 'privhub-files', 'privhub-trash',
@@ -231,8 +215,19 @@ async function main(): Promise<void> {
    * 这里统一计时：启动慢往往不是代码解析，而是某个 Service 的构造/加载在等 I/O。 */
   const mount = async (mod: { name: string; inject?: string[]; apply: (ctx: Context, config?: unknown) => unknown }, config?: unknown): Promise<unknown> => {
     const t = Date.now()
-    const r = await ctx.plugin({ name: mod.name, inject: mod.inject, apply: mod.apply }, config)
+    const r = await ctx.plugin({ name: mod.name, inject: mod.inject, apply: mod.apply }, config) as {
+      state?: number; _error?: unknown
+    } | undefined
     const ms = Date.now() - t
+    /* 2026-11-27：cordis 4.0.1 把 apply 抛错吞进 Fiber._error，await ctx.plugin 不抛、
+     * 外层 try/catch 也接不到 —— 曾导致启动日志全绿但十几个插件根本没激活（路由 404、
+     * 登录框渲染不出来）。fiber.state=2 为激活；state<2 或带 _error 必须显式吼出来。 */
+    /* cordis state：0=等待依赖（正常，提供方挂上后自动转 2）、2=已激活、3=失败。
+     * 只报 state=3 或有 _error 的真失败；state=0 是装配期常态，不能误报为故障。 */
+    if (r && (r.state === 3 || r._error)) {
+      console.error('[assembly] 插件装配失败: ' + mod.name + '（state=' + r.state + '）'
+        + (r._error ? ' → ' + (r._error instanceof Error ? r._error.message : String(r._error)) : ''))
+    }
     if (ms > 1000) console.warn('[assembly] 慢挂载 ' + mod.name + '：' + ms + 'ms')
     return r
   }
@@ -326,37 +321,21 @@ async function main(): Promise<void> {
   /* 功能权限开关（ctx.cap）：功能 × 普通用户级别。管理员恒为 write；默认值 = 上线前行为。
    * 必须在 L1/L3 之前挂载 —— 大量插件的路由要 inject 它来判权。 */
   await mount(svcCap, { file: '' })
-  await mount(svcWatermark, { enabled: true, text: '', opacity: 0.18 })
-  await mount(svcSearch, { maxHits: 200, skipHidden: true })
   await mount(svcMeta, { file: '' })
-  await mount(svcCollab, { maxSessions: 500, maxPatches: 100 })
-  /* Y 批：文件排他编辑锁（content 长锁 + name 瞬时锁），纯内存，供 L1/L3 编辑写路径 inject */
-  await mount(svcLock, { ttlMs: 10 * 60 * 1000, maxLocks: 5000 })
-  await mount(svcOffice)
-  /* M0 模型接入层（配置经 RAG 界面/API 动态写入 data/model.json，无需改代码） */
-  await mount(svcModel)
-  /* Q4 双链登记表（ctx.links）：文件 → 稳定 ID + 退役名，跟随 file:changed 维护。
-   * 必须早于消费方（kg / refcheck 是 L3，自动发现挂载一定在它之后）。 */
-  await mount(svcLinks, { file: '' })
+  /* 2026-11-27 新蓝图：watermark/search/collab/lock/office/model/links 挂载已移除（功能砍掉，移入隔离区）。
+   * I2 权限合并后 cap 并入；I3 合并后 meta/dup 并入——接线随各自改造批次更新。 */
   /* Q6 上传查重索引（ctx.dup）：上传时按指纹提示"与 X 内容相同"。
    * 必须早于 L1 的 files（上传路由要 inject 它）。 */
   await mount(svcDup, { file: '' })
-  /* 存储卷管理（多盘挂载 / 容量水位 / 分层搬移）。挂载在 fileindex **之前**：
-   * 索引条目要带 volumeId，写入路由要先问它选卷。
+  /* 存储卷管理已并入 svc-storage（2026-11-24 C 项家族合并）：storage 挂载在 fileindex 之前，
+   * 卷服务实例在 storage.apply 内装配 ⇒ fileindex reflect 的时序与合并前完全一致。
    * 单卷部署（volumes 列表为空）时它不改变任何行为 —— 落默认库根，与改造前一致。 */
-  await mount(svcVolumes, { file: '', tiering: true })
-  /* v6 §3.2 文件主索引（ctx.fileindex）：可写内存态，故必须接进 /runtime/reload 清单。
+  /* 文件主索引（v6 §3.2 文件主索引）：可写内存态，故必须接进 /runtime/reload 清单。
    * 挂载位置在 L2、但它的 inject 含 privhub（L1）—— cordis 会把它挂在「待激活」状态，
    * 等 core 提供 ctx.privhub 后自动激活；这不影响装配顺序，也不成环（core 不 inject 它）。 */
   await mount(svcFileindex, { file: '', poolDir: '' })
-  /* 存储信息收集（存储搬迁重构 §二，2026-11-20）：通用卷扫描登记 + physicalPath/access/personal。
-   * 只读索引+登记，不搬字节。挂 fileindex/volumes 之后（消费它们）；
-   * inject 含 privhub，与 fileindex 同机制待 core 就绪后激活。system_admin 专属。 */
-  await mount(svcStoreinfo)
-  /* 存储搬移执行（存储搬迁重构 阶段 2）：搬移循环自 admin/relocate.ts 平移。
-   * 挂在 svcStoreinfo 之后（消费它的 scanVolume/status，reflect 探测）；
-   * inject 含 privhub，与 storeinfo 同机制待 core 就绪后激活。system_admin 专属。 */
-  await mount(storeops)
+  /* 物理迁移器（F 项）已于 2026-11-24 按主人指令卸载（备份于 plugins-backup/privhub-svc-migrator），
+   * 将按新规格重写（文件名/平铺/解密收编）。存储信息收集 / 搬移执行已并入 svc-storage。 */
   console.log('[startup] L2 服务装配完成 +' + (Date.now() - bootT0) + 'ms')
 
   /* 3. L1 六枢纽 */

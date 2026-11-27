@@ -113,9 +113,12 @@ const UploadQueue = {
   `,
 }
 
+/**
+ * 批次4 G1 编排重写：upload-queue 前端已并入
+ * privhub-files-explorer-v3/client/g1upload.js（G1UploadQueue）。本插件不再注册槽。
+ * 上方 UploadQueue 保留作历史参考，不再挂载。
+ */
 export default {
   id: 'privhub-files-upload-queue',
-  slots: {
-    'upload-queue': UploadQueue,
-  },
+  slots: {},
 }

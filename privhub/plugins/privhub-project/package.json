@@ -1,0 +1,19 @@
+{
+  "name": "privhub-project",
+  "description": "J3 项目管理插件（蓝图 v2）：projects 表 + proj.create/delete/list + 回收站记录归位 + I4 记账；core 保留薄兼容层",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "src/index.ts",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.1",
+    "@deepseek-ai/schemastery": "^1.0.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0"
+  }
+}

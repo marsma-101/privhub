@@ -85,6 +85,9 @@ const CSS = `
   border: 1px solid var(--admin-border); border-radius: 16px;
 }
 .ad-search:focus-within { border-color: var(--admin-primary); }
+/* G16 第一期搜索降级：置灰提示「仅按名本地筛选」（G17 恢复全局搜索时删这两条即可）。 */
+.ad-search { opacity: .82; }
+.ad-search:focus-within { opacity: 1; }
 .ad-search-icon { font-size: 12px; opacity: .7; }
 .ad-search-input {
   flex: 1; min-width: 0; border: none; outline: none; background: transparent;
@@ -175,6 +178,12 @@ const CSS = `
   font-size: 10px; padding: 1px 5px; border-radius: 8px;
   background: rgba(128, 128, 128, .14); color: var(--admin-text-muted);
 }
+/* G16 槽位裁剪：废弃入口标记（置灰 + 「已废弃」角标，仍可点进兼容旧链接）。 */
+.ad-nav-item.deprecated { opacity: .62; }
+.ad-nav-deprecated {
+  font-size: 10px; padding: 1px 5px; border-radius: 8px;
+  background: rgba(128, 128, 128, .12); color: var(--admin-text-muted);
+}
 /* 组内低频项（默认收起）：比主项略轻，展开后仍与主项同族的对齐方式。 */
 .ad-nav-more-item { opacity: .92; }
 /* 「+ 更多 N 项 / − 收起」：低调的文字按钮，不抢主项注意力 */
@@ -188,7 +197,8 @@ const CSS = `
 .ad-nav-more:hover { color: var(--admin-primary); background: rgba(128,128,128,.06); }
 .admin-root.side-collapsed .ad-nav-more { display: none; }
 .admin-root.side-collapsed .ad-nav-text,
-.admin-root.side-collapsed .ad-nav-pending { display: none; }
+.admin-root.side-collapsed .ad-nav-pending,
+.admin-root.side-collapsed .ad-nav-deprecated { display: none; }
 .admin-root.side-collapsed .ad-nav-item { justify-content: center; padding: 0; }
 
 .ad-drawer-mask { display: none; }

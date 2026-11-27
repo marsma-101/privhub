@@ -32,6 +32,8 @@ const AdminTopbar = {
     return {
       auth: AUTH, st: adminState,
       q: '', open: false, hi: 0,
+      /* G16 第一期搜索降级：不做跨页实体搜索（G17 后续期恢复），
+       * 只留「页名 + 用户/项目名」的本地过滤；列表拉取只在首次输入时做一次。 */
       users: null, projects: null, entLoading: false,
       _entTimer: null, _entSeq: 0,
     }
@@ -167,8 +169,8 @@ const AdminTopbar = {
           class="ad-search-input"
           v-model="q"
           type="search"
-          placeholder="搜索管理页面、用户、项目…"
-          title="输入页名 / 用户名 / 项目名，↑↓ 选择，回车打开"
+          placeholder="搜索管理页面、用户、项目…（第一期：仅按名本地筛选）"
+          title="第一期搜索降级：仅按名称本地匹配，不搜文件内容/正文；↑↓ 选择，回车打开"
           aria-label="管理台全局搜索"
           role="combobox" aria-autocomplete="list"
           :aria-expanded="open ? 'true' : 'false'"
@@ -189,7 +191,7 @@ const AdminTopbar = {
                 <span v-if="it.sub" class="ad-search-item-sub">{{ it.sub }}</span>
               </div>
             </div>
-            <div class="ad-search-hint">↑↓ 选择 · 回车打开 · Esc 关闭</div>
+            <div class="ad-search-hint">↑↓ 选择 · 回车打开 · Esc 关闭 · 第一期仅按名本地筛选</div>
           </template>
           <div v-else class="ad-search-empty">
             {{ entLoading ? '正在搜索用户与项目…' : '没有匹配「' + q.trim() + '」的页面、用户或项目' }}

@@ -1,0 +1,286 @@
+﻿
+===== 01-welcome URL=http://127.0.0.1:3180/
+BODY: '▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\n.pool\n1\nAI小说研究\n_refcheck_reg\ndsh-tag-memory\ndsh插件开发\nmemory-tap-mcp\nprivhub\n公共\n引擎班组\n零度数字人\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n🗂\n我的\n控制区 · 管\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n›\n文件\n总览\n欢迎使用私域枢纽 · 公司文件管理系统\n选择一个项目开始浏览文件\n📂 .pool\n📂 1\n📂 AI小说研究\n📂 _refcheck_reg\n📂 dsh-tag-memory\n📂 dsh插件开发\n📂 memory-tap-mcp\n📂 privhub\n📂 公共\n📂 引擎班组\n📂 零度数字人'
+GEO: [{"sel": ".main", "tag": "DIV", "cls": "main", "x": 212, "y": 96, "w": 1388, "h": 904, "vis": "visible", "ov": "hidden"}, {"sel": ".g19-crumb", "tag": "NAV", "cls": "g19-crumb", "x": 283, "y": 56, "w": 30, "h": 39, "vis": "visible", "ov": "hidden"}]
+CRUMBS: [{"t": "总览", "cls": "g19-node here"}]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-auth [auth]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-shell [project-tabs, user-area, app-iconbar, welcome, layer-bar, project-nav, me-view, app-rail, project-head, fav-view, settings, admin-settings, agent-view]
+   HTTP 404 GET http://127.0.0.1:3180/privhub/api/cap/me
+   CONSOLE[error] Failed to load resource: the server responded with a status of 404 (Not Found)
+   CONSOLE[log] [shell] 已加载插件 client: privhub-admin [admin]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-admin-acl [acl]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-admin-audit-panel [audit]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-admin-console [admin-console]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-auth [auth]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-breadcrumb [layer-bar]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-edit-md [md-editor]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-explorer-v3 [tree, panel, preview, user-area, upload, upload-queue, transform]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-office [office-editor]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-upload []
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-upload-queue []
+   CONSOLE[log] [shell] 已加载插件 client: privhub-shell [project-tabs, user-area, app-iconbar, welcome, layer-bar, project-nav, me-view, app-rail, project-head, fav-view, settings, admin-settings, agent-view]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-shell-home [home]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-store-ops [admin-storeops]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-task-board [taskboard-view]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-task-calendar [calendar-view]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-trash-ui [trash-view, admin-trash]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-update [admin-update]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-webhook [admin-webhook]
+SELECTS: [{"outer": "<select class=\"project-select\" title=\"选择项目\" value=\"\"><option disabled=\"\" value=\"\">选择项目…</option><option value=\".pool\">.pool</option><option value=\"1\">1</option><option value=\"AI小说研究\">AI小说研究</option><option value=\"_refcheck_reg\">_refcheck_reg</option><option value=\"dsh-tag-memory\">dsh-tag-memory</option><option value=\"dsh插件开发\">dsh插件开发</option><option value=\"memory-tap-mcp\">memory-tap-mcp</option><o", "opts": [{"v": "", "t": "选择项目…"}, {"v": ".pool", "t": ".pool"}, {"v": "1", "t": "1"}, {"v": "AI小说研究", "t": "AI小说研究"}, {"v": "_refcheck_reg", "t": "_refcheck_reg"}, {"v": "dsh-tag-memory", "t": "dsh-tag-memory"}, {"v": "dsh插件开发", "t": "dsh插件开发"}, {"v": "memory-tap-mcp", "t": "memory-tap-mcp"}, {"v": "privhub", "t": "privhub"}, {"v": "公共", "t": "公共"}, {"v": "引擎班组", "t": "引擎班组"}, {"v": "零度数字人", "t": "零度数字人"}]}]
+privhub card count: 1
+
+===== 02-project-entered URL=http://127.0.0.1:3180/
+BODY: '▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\n.pool\n1\nAI小说研究\n_refcheck_reg\ndsh-tag-memory\ndsh插件开发\nmemory-tap-mcp\nprivhub\n公共\n引擎班组\n零度数字人\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n🗂\n我的\n控制区 · 管\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n›\n📂\nprivhub\n总览\n›\nprivhub\n🗄️\n文件\n123\n⋯\n更多\n123\n📁\n_enc_probe_1794792380197\n文件夹 · 11-16 01:26\n📁\n使用说明\n文件夹 · 11-13 08:49\n📄\n00-总览.md\n4.3 KB · 11-24 08:37\n📄\n01-文件与目录.md\n2.3 KB · 11-24 08:37\n📄\n02-知识组织.md\n2.5 KB · 11-24 08:37\n📄\n03-协作与看板.md\n2.8 KB · 11-24 08:37\n📄\n04-AI与智能体接入.md\n3.3 KB · 11-24 08:37\n📄\n05-管理与运维.md\n3.3 KB · 11-24 08:37\n📄\n06-个人与设置.md\n1.9 KB · 11-24 08:37\n📄\n开发计划.md\n7.7 KB · 10-15 06:51\n📄\n开发进度.md\n5.4 KB · 10-15 09:13\n📄\n看板说明.md\n3.4 KB · 10-15 09:12\n📄\n项目说明.md\n3.6 KB · 10-15 06:50\n⚡\n提示：长按文件或文件夹可呼出操作菜单'
+GEO: [{"sel": ".main", "tag": "DIV", "cls": "main", "x": 212, "y": 96, "w": 1388, "h": 904, "vis": "visible", "ov": "hidden"}, {"sel": ".g19-crumb", "tag": "NAV", "cls": "g19-crumb", "x": 326, "y": 56, "w": 92, "h": 39, "vis": "visible", "ov": "hidden"}]
+CRUMBS: [{"t": "总览", "cls": "g19-node"}, {"t": "privhub", "cls": "g19-node here"}]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-auth [auth]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-shell [project-tabs, user-area, app-iconbar, welcome, layer-bar, project-nav, me-view, app-rail, project-head, fav-view, settings, admin-settings, agent-view]
+   HTTP 404 GET http://127.0.0.1:3180/privhub/api/cap/me
+   CONSOLE[error] Failed to load resource: the server responded with a status of 404 (Not Found)
+   CONSOLE[log] [shell] 已加载插件 client: privhub-admin [admin]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-admin-acl [acl]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-admin-audit-panel [audit]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-admin-console [admin-console]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-auth [auth]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-breadcrumb [layer-bar]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-edit-md [md-editor]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-explorer-v3 [tree, panel, preview, user-area, upload, upload-queue, transform]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-office [office-editor]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-upload []
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-upload-queue []
+   CONSOLE[log] [shell] 已加载插件 client: privhub-shell [project-tabs, user-area, app-iconbar, welcome, layer-bar, project-nav, me-view, app-rail, project-head, fav-view, settings, admin-settings, agent-view]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-shell-home [home]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-store-ops [admin-storeops]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-task-board [taskboard-view]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-task-calendar [calendar-view]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-trash-ui [trash-view, admin-trash]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-update [admin-update]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-webhook [admin-webhook]
+   HTTP 404 GET http://127.0.0.1:3180/privhub/api/dashboard/overview
+   CONSOLE[error] Failed to load resource: the server responded with a status of 404 (Not Found)
+NAV: [{"t": "🗂\n我的", "cls": "ph-nav"}, {"t": "⚙\n设置", "cls": "ph-nav"}, {"t": "📂\nprivhub", "cls": "ph-tnode proj"}, {"t": "总览", "cls": "g19-node"}, {"t": "🗄️\n文件\n123", "cls": "ph-scene on"}, {"t": "⋯\n更多\n123", "cls": "ph-scene more"}]
+
+===== 03-dashboard URL=http://127.0.0.1:3180/
+BODY: '▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\n.pool\n1\nAI小说研究\n_refcheck_reg\ndsh-tag-memory\ndsh插件开发\nmemory-tap-mcp\nprivhub\n公共\n引擎班组\n零度数字人\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n🗂\n我的\n控制区 · 管\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n›\n文件\n总览\n欢迎使用私域枢纽 · 公司文件管理系统\n选择一个项目开始浏览文件\n📂 .pool\n📂 1\n📂 AI小说研究\n📂 _refcheck_reg\n📂 dsh-tag-memory\n📂 dsh插件开发\n📂 memory-tap-mcp\n📂 privhub\n📂 公共\n📂 引擎班组\n📂 零度数字人'
+GEO: [{"sel": ".main", "tag": "DIV", "cls": "main", "x": 212, "y": 96, "w": 1388, "h": 904, "vis": "visible", "ov": "hidden"}, {"sel": ".g19-crumb", "tag": "NAV", "cls": "g19-crumb", "x": 283, "y": 56, "w": 30, "h": 39, "vis": "visible", "ov": "hidden"}]
+CRUMBS: [{"t": "总览", "cls": "g19-node here"}]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-auth [auth]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-shell [project-tabs, user-area, app-iconbar, welcome, layer-bar, project-nav, me-view, app-rail, project-head, fav-view, settings, admin-settings, agent-view]
+   HTTP 404 GET http://127.0.0.1:3180/privhub/api/cap/me
+   CONSOLE[error] Failed to load resource: the server responded with a status of 404 (Not Found)
+   CONSOLE[log] [shell] 已加载插件 client: privhub-admin [admin]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-admin-acl [acl]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-admin-audit-panel [audit]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-admin-console [admin-console]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-auth [auth]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-breadcrumb [layer-bar]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-edit-md [md-editor]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-explorer-v3 [tree, panel, preview, user-area, upload, upload-queue, transform]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-office [office-editor]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-upload []
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-upload-queue []
+   CONSOLE[log] [shell] 已加载插件 client: privhub-shell [project-tabs, user-area, app-iconbar, welcome, layer-bar, project-nav, me-view, app-rail, project-head, fav-view, settings, admin-settings, agent-view]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-shell-home [home]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-store-ops [admin-storeops]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-task-board [taskboard-view]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-task-calendar [calendar-view]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-trash-ui [trash-view, admin-trash]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-update [admin-update]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-webhook [admin-webhook]
+   HTTP 404 GET http://127.0.0.1:3180/privhub/api/dashboard/overview
+   CONSOLE[error] Failed to load resource: the server responded with a status of 404 (Not Found)
+
+===== 04-files URL=http://127.0.0.1:3180/
+BODY: '▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\n.pool\n1\nAI小说研究\n_refcheck_reg\ndsh-tag-memory\ndsh插件开发\nmemory-tap-mcp\nprivhub\n公共\n引擎班组\n零度数字人\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n🗂\n我的\n控制区 · 管\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n›\n文件\n总览\n欢迎使用私域枢纽 · 公司文件管理系统\n选择一个项目开始浏览文件\n📂 .pool\n📂 1\n📂 AI小说研究\n📂 _refcheck_reg\n📂 dsh-tag-memory\n📂 dsh插件开发\n📂 memory-tap-mcp\n📂 privhub\n📂 公共\n📂 引擎班组\n📂 零度数字人'
+GEO: [{"sel": ".main", "tag": "DIV", "cls": "main", "x": 212, "y": 96, "w": 1388, "h": 904, "vis": "visible", "ov": "hidden"}, {"sel": ".g19-crumb", "tag": "NAV", "cls": "g19-crumb", "x": 283, "y": 56, "w": 30, "h": 39, "vis": "visible", "ov": "hidden"}]
+CRUMBS: [{"t": "总览", "cls": "g19-node here"}]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-auth [auth]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-shell [project-tabs, user-area, app-iconbar, welcome, layer-bar, project-nav, me-view, app-rail, project-head, fav-view, settings, admin-settings, agent-view]
+   HTTP 404 GET http://127.0.0.1:3180/privhub/api/cap/me
+   CONSOLE[error] Failed to load resource: the server responded with a status of 404 (Not Found)
+   CONSOLE[log] [shell] 已加载插件 client: privhub-admin [admin]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-admin-acl [acl]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-admin-audit-panel [audit]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-admin-console [admin-console]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-auth [auth]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-breadcrumb [layer-bar]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-edit-md [md-editor]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-explorer-v3 [tree, panel, preview, user-area, upload, upload-queue, transform]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-office [office-editor]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-upload []
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-upload-queue []
+   CONSOLE[log] [shell] 已加载插件 client: privhub-shell [project-tabs, user-area, app-iconbar, welcome, layer-bar, project-nav, me-view, app-rail, project-head, fav-view, settings, admin-settings, agent-view]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-shell-home [home]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-store-ops [admin-storeops]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-task-board [taskboard-view]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-task-calendar [calendar-view]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-trash-ui [trash-view, admin-trash]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-update [admin-update]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-webhook [admin-webhook]
+   HTTP 404 GET http://127.0.0.1:3180/privhub/api/dashboard/overview
+   CONSOLE[error] Failed to load resource: the server responded with a status of 404 (Not Found)
+NO CANDIDATE for 05-board
+NO CANDIDATE for 06-calendar
+
+===== 07-settings URL=http://127.0.0.1:3180/
+BODY: '▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\n.pool\n1\nAI小说研究\n_refcheck_reg\ndsh-tag-memory\ndsh插件开发\nmemory-tap-mcp\nprivhub\n公共\n引擎班组\n零度数字人\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n🗂\n我的\n控制区 · 管\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n›\n设置\n总览\n⚙ 设置\n我的账号\n真实姓名\n修 改\n修改姓名不会影响文件。\n登录密码\n当前密码\n新密码\n修 改\n改完后，你在其它设备/浏览器上的登录会退出，本窗口保持登录。\n主题风格\n浅色（护眼）\n深色（护眼）\n关于\nPrivHub v3.7.0\n· 已运行 24 分钟\n服务器地址：http://127.0.0.1:3180\n关 闭'
+GEO: [{"sel": ".main", "tag": "DIV", "cls": "main", "x": 212, "y": 96, "w": 1388, "h": 904, "vis": "visible", "ov": "hidden"}, {"sel": ".g19-crumb", "tag": "NAV", "cls": "g19-crumb", "x": 283, "y": 56, "w": 30, "h": 39, "vis": "visible", "ov": "hidden"}]
+CRUMBS: [{"t": "总览", "cls": "g19-node here"}]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-auth [auth]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-shell [project-tabs, user-area, app-iconbar, welcome, layer-bar, project-nav, me-view, app-rail, project-head, fav-view, settings, admin-settings, agent-view]
+   HTTP 404 GET http://127.0.0.1:3180/privhub/api/cap/me
+   CONSOLE[error] Failed to load resource: the server responded with a status of 404 (Not Found)
+   CONSOLE[log] [shell] 已加载插件 client: privhub-admin [admin]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-admin-acl [acl]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-admin-audit-panel [audit]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-admin-console [admin-console]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-auth [auth]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-breadcrumb [layer-bar]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-edit-md [md-editor]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-explorer-v3 [tree, panel, preview, user-area, upload, upload-queue, transform]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-office [office-editor]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-upload []
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-upload-queue []
+   CONSOLE[log] [shell] 已加载插件 client: privhub-shell [project-tabs, user-area, app-iconbar, welcome, layer-bar, project-nav, me-view, app-rail, project-head, fav-view, settings, admin-settings, agent-view]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-shell-home [home]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-store-ops [admin-storeops]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-task-board [taskboard-view]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-task-calendar [calendar-view]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-trash-ui [trash-view, admin-trash]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-update [admin-update]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-webhook [admin-webhook]
+   HTTP 404 GET http://127.0.0.1:3180/privhub/api/dashboard/overview
+   CONSOLE[error] Failed to load resource: the server responded with a status of 404 (Not Found)
+CRUMB 总览 button NOT FOUND
+
+===== 09-dark-mode URL=http://127.0.0.1:3180/
+BODY: '▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\n.pool\n1\nAI小说研究\n_refcheck_reg\ndsh-tag-memory\ndsh插件开发\nmemory-tap-mcp\nprivhub\n公共\n引擎班组\n零度数字人\n👤 用户\n系\n系统管理员\n☀️ 浅色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n🗂\n我的\n控制区 · 管\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n›\n设置\n总览\n⚙ 设置\n我的账号\n真实姓名\n修 改\n修改姓名不会影响文件。\n登录密码\n当前密码\n新密码\n修 改\n改完后，你在其它设备/浏览器上的登录会退出，本窗口保持登录。\n主题风格\n浅色（护眼）\n深色（护眼）\n关于\nPrivHub v3.7.0\n· 已运行 24 分钟\n服务器地址：http://127.0.0.1:3180\n关 闭\n已切换到深色主题'
+GEO: [{"sel": ".main", "tag": "DIV", "cls": "main", "x": 212, "y": 96, "w": 1388, "h": 904, "vis": "visible", "ov": "hidden"}, {"sel": ".g19-crumb", "tag": "NAV", "cls": "g19-crumb", "x": 283, "y": 56, "w": 30, "h": 39, "vis": "visible", "ov": "hidden"}]
+CRUMBS: [{"t": "总览", "cls": "g19-node here"}]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-auth [auth]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-shell [project-tabs, user-area, app-iconbar, welcome, layer-bar, project-nav, me-view, app-rail, project-head, fav-view, settings, admin-settings, agent-view]
+   HTTP 404 GET http://127.0.0.1:3180/privhub/api/cap/me
+   CONSOLE[error] Failed to load resource: the server responded with a status of 404 (Not Found)
+   CONSOLE[log] [shell] 已加载插件 client: privhub-admin [admin]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-admin-acl [acl]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-admin-audit-panel [audit]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-admin-console [admin-console]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-auth [auth]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-breadcrumb [layer-bar]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-edit-md [md-editor]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-explorer-v3 [tree, panel, preview, user-area, upload, upload-queue, transform]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-office [office-editor]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-upload []
+   CONSOLE[log] [shell] 已加载插件 client: privhub-files-upload-queue []
+   CONSOLE[log] [shell] 已加载插件 client: privhub-shell [project-tabs, user-area, app-iconbar, welcome, layer-bar, project-nav, me-view, app-rail, project-head, fav-view, settings, admin-settings, agent-view]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-shell-home [home]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-store-ops [admin-storeops]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-task-board [taskboard-view]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-task-calendar [calendar-view]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-trash-ui [trash-view, admin-trash]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-update [admin-update]
+   CONSOLE[log] [shell] 已加载插件 client: privhub-webhook [admin-webhook]
+   HTTP 404 GET http://127.0.0.1:3180/privhub/api/dashboard/overview
+   CONSOLE[error] Failed to load resource: the server responded with a status of 404 (Not Found)
+
+===== ALL CONSOLE/HTTP ISSUES =====
+HTTP 404 GET http://127.0.0.1:3180/privhub/api/cap/me
+CONSOLE[error] Failed to load resource: the server responded with a status of 404 (Not Found)
+HTTP 404 GET http://127.0.0.1:3180/privhub/api/dashboard/overview
+CONSOLE[error] Failed to load resource: the server responded with a status of 404 (Not Found)
+
+===== API REQUESTS =====
+REQ GET http://127.0.0.1:3180/
+REQ GET http://127.0.0.1:3180/vendor/easymde.min.css
+REQ GET http://127.0.0.1:3180/vue.global.prod.js
+REQ GET http://127.0.0.1:3180/vendor/easymde.min.js
+REQ GET http://127.0.0.1:3180/privhub/_version
+REQ GET http://127.0.0.1:3180/privhub/api/shell/manifest
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-auth/index.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-shell/index.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-shell/layer-bar.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-shell/project-nav.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-shell/me.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-shell/rail.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-shell/project-head.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-shell/ia.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-shell/favorites.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-shell/recent.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-shell/settings.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-shell/agent-console.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-shell/nav-styles.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-shell/proto-styles.js
+REQ POST http://127.0.0.1:3180/privhub/api/login BODY={"username":"admin","password":"admin123"}
+REQ GET http://127.0.0.1:3180/privhub/api/cap/me
+REQ GET http://127.0.0.1:3180/privhub/api/settings
+REQ GET http://127.0.0.1:3180/privhub/api/recent
+REQ GET http://127.0.0.1:3180/privhub/api/shell/manifest
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-admin/index.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-admin-acl/index.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-admin-audit-panel/index.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-admin-console/index.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-admin-console/styles.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-admin-console/shell.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-admin-console/deps.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-admin-console/store.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-admin-console/routes.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-admin-console/action.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-admin-console/panelbus.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-admin-console/topbar.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-admin-console/sidebar.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-admin-console/guide.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-admin-console/ui.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-admin-console/panels.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-admin-console/storage-panel.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-admin-console/status-panel.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-admin-console/breadcrumb.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-admin-console/confirm.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-admin-console/toast.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-breadcrumb/index.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-files-edit-md/index.js
+REQ GET http://127.0.0.1:3180/privhub/api/breadcrumb?project=&path=
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-files-explorer-v3/index.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-files-explorer-v3/styles.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-files-explorer-v3/tree.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-files-explorer-v3/panel.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-files-explorer-v3/detail.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-files-explorer-v3/fontzoom.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-files-explorer-v3/g1upload.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-files-explorer-v3/transform.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-files-explorer-v3/deps.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-files-explorer-v3/store.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-files-explorer-v3/tabs.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-files-explorer-v3/treecache.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-files-explorer-v3/ops.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-files-explorer-v3/content.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-files-explorer-v3/collide.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-files-explorer-v3/utils.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-files-explorer-v3/viewers.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-files-explorer-v3/side.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-files-office/index.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-files-upload/index.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-files-upload-queue/index.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-shell-home/index.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-shell-home/styles.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-shell-home/overview.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-shell-home/overview-styles.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-store-ops/index.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-task-board/index.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-task-board/styles.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-task-calendar/index.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-task-calendar/styles.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-trash-ui/index.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-update/index.js
+REQ GET http://127.0.0.1:3180/privhub-plugins/privhub-webhook/index.js
+REQ GET http://127.0.0.1:3180/privhub/api/projects
+REQ GET http://127.0.0.1:3180/privhub/api/trash-list
+REQ GET http://127.0.0.1:3180/privhub/api/list?project=privhub
+REQ GET http://127.0.0.1:3180/privhub/api/dashboard/overview
+REQ GET http://127.0.0.1:3180/privhub/api/breadcrumb?project=privhub&path=
+REQ POST http://127.0.0.1:3180/privhub/api/recent BODY={"project":"privhub","path":"","name":"privhub","isDir":true}
+REQ GET http://127.0.0.1:3180/privhub/api/recent
+REQ GET http://127.0.0.1:3180/privhub/api/breadcrumb?project=privhub&path=
+REQ GET http://127.0.0.1:3180/privhub/api/list?project=privhub
+REQ GET http://127.0.0.1:3180/privhub/api/breadcrumb?project=&path=
+REQ GET http://127.0.0.1:3180/privhub/api/settings
+REQ GET http://127.0.0.1:3180/privhub/api/health

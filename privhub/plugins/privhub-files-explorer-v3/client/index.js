@@ -17,9 +17,11 @@
  *   side.js      右侧可伸缩边栏（操作/详情两标签：上传/新建/查重 + 信息/标签/引用链/文件操作）
  *   detail.js    旧右侧详情面板（preview slot；骨架已不再挂载，保留可回退）
  *   fontzoom.js  顶栏整体缩放（user-area slot）
+ *   g1upload.js  G1 上传控制器 + 队列抽屉（upload / upload-queue slot，原两个插件前端并入）
+ *   transform.js G1 加解密入口挂点（transform slot，路由到 G7 批次5）
  *
  * 依赖方向严格单向：deps → utils → store → viewers → {content, tabs} → ops →
- * tree → side → panel → 本文件。
+ * tree → side → panel → 本文件；g1upload / transform 只依赖 deps。
  * 新增功能时先判断它属于哪个模块；不要在这里堆逻辑。
  *
  * @module privhub-files-explorer-v3/client
@@ -30,6 +32,8 @@ import { TreeV3 } from './tree.js'
 import { PanelV3 } from './panel.js'
 import { RightDetail } from './detail.js'
 import { FontZoom } from './fontzoom.js'
+import { G1UploadController, G1UploadQueue } from './g1upload.js'
+import { G1Transform } from './transform.js'
 
 export default {
   id: 'privhub-files-explorer-v3',
@@ -40,5 +44,11 @@ export default {
     panel: PanelV3,
     preview: RightDetail,
     'user-area': FontZoom,
+    /* G1 编排重写（批次4）：上传控制器 + 队列 + 加解密挂点并入本插件。
+     * 原 privhub-files-upload / privhub-files-upload-queue 的 upload / upload-queue
+     * slot 由本插件接管，编排统一走 /privhub/api/g1/*（I1/I2/J2/I4）。 */
+    upload: G1UploadController,
+    'upload-queue': G1UploadQueue,
+    transform: G1Transform,
   },
 }

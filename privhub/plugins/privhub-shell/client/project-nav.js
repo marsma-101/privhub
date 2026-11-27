@@ -24,21 +24,36 @@ import { PROJECT_TABS, MORE_GROUPS, SECTION_DEFS, TAB_VIEWS, tabOfView, viewKey,
 
 const { nav, barItems, AUTH, badges } = window.PrivHub
 
+/* G 组 BUG-5：骨架在 T2（scenes）和 T3（subs）各挂一个本组件实例，
+ * moreOpen 原是各实例 data() 里的私有状态 —— 点「更多」改的是 scenes 实例，
+ * 渲染抽屉的却是 subs 实例，两者不通，抽屉永远打不开。
+ * 现在改为共享状态源（骨架 window.PrivHub.navMore）；老调用/回归直挂时降级到本地 reactive。 */
+const sharedMore = window.PrivHub.navMore || null
+let localMore = null
+
 const ProjectNav = {
   name: 'shell-project-nav',
   /* part：骨架同一个组件挂两次 —— 'scenes' 渲染进 T2 右端（场景页签），
      'subs' 渲染进 T3 子页签层。缺省（老调用/回归直挂）按 'scenes' 处理。 */
   props: { part: { type: String, default: 'scenes' } },
   data() {
+    if (!sharedMore && !localMore) localMore = window.Vue ? window.Vue.reactive({ open: false }) : { open: false }
     return {
       nav, barItems, badges,
-      moreOpen: false,
       /* 当前打开的是哪个项目的导航：切项目即收起「更多」，
        * 不把上一个项目的展开态带到新项目（上下文不串味）。 */
       boundProject: nav.project,
     }
   },
   computed: {
+    /* 两个实例读写同一处；setter 供模板 v-if / @click 正常赋值。 */
+    moreOpen: {
+      get() { return sharedMore ? sharedMore.open : !!(localMore && localMore.open) },
+      set(v) {
+        if (sharedMore) sharedMore.open = !!v
+        else if (localMore) localMore.open = !!v
+      },
+    },
     isAdmin() { return !!(window.PrivHub && window.PrivHub.isManager && window.PrivHub.isManager()) },
     project() { return this.nav.project },
     activeView() { return this.nav.activeView },
@@ -95,6 +110,10 @@ const ProjectNav = {
     moreHasActive() {
       return this.moreGroups.some((g) => g.items.some((b) => this.isActive(b)))
     },
+    /* G 组 BUG-2：文件 tab 和「更多」按钮原来都绑了回收站计数。
+       文件 tab 改绑当前目录条目数（骨架共享状态 nav.entries，唯一可得的真实文件数）；
+       「更多」按钮不再显示回收站数；回收站数只在抽屉内的「回收站」项上显示。 */
+    fileCount() { return (this.nav.entries && this.nav.entries.length) || 0 },
     trashCount() { return this.badges.trash || 0 },
     /** 文件族的子入口列表（文件 / 搜索 / 收藏 / 回收站）。 */
     subList() {
@@ -161,7 +180,7 @@ const ProjectNav = {
       >
         <span class="ti">{{ t.icon }}</span>
         <span>{{ t.label }}</span>
-        <span v-if="t.id === 'files' && trashCount > 0" class="badge">{{ trashCount }}</span>
+        <span v-if="t.id === 'files' && fileCount > 0" class="badge">{{ fileCount }}</span>
       </button>
 
       <!-- 「⋯」= 唯一的低频入口。2026-11-16：把「文件族子入口」也并进来，
@@ -176,7 +195,6 @@ const ProjectNav = {
         @click="toggleMore"
       >
         <span class="ti">⋯</span><span>更多</span>
-        <span v-if="trashCount > 0" class="badge">{{ trashCount }}</span>
       </button>
     </nav>
 

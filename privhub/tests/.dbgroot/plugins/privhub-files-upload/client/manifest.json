@@ -1,0 +1,8 @@
+{
+  "id": "privhub-files-upload",
+  "title": "上传",
+  "icon": "📤",
+  "description": "拖拽上传（B11）：拖入文件/文件夹递归上传，同名覆盖",
+  "_g1_note": "批次4：upload slot 已并入 privhub-files-explorer-v3/client/g1upload.js，本插件不再挂载",
+  "slots": []
+}

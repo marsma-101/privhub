@@ -159,6 +159,26 @@ export interface DashboardChangedPayload {
   sections: number
 }
 
+/**
+ * 物理迁移完成（PrivHub 重构 F 项，privhub-svc-migrator）。
+ *
+ * 与 `file:changed`（action='moved'，虚拟路径移动）不同：本事件描述的是
+ * **物理字节换卷**——虚拟路径、稳定 ID、物理 ID 全都不变，只有 `volumeId`
+ * 换了、旧卷字节进入待清理观察期。虚拟路径层因此**不需要**任何跟随动作；
+ * 关心「字节在哪块盘」的消费方（备份调度 / 全文索引重指向 / 外部同步）听它。
+ */
+export interface FileMovedPayload {
+  project: string
+  /** 虚拟路径（迁移不改变它——列出它是为了让消费方免查索引）。 */
+  path: string
+  /** 主索引里的稳定文件 ID（fileindex 条目 id）。 */
+  fileId: string
+  /** 原所在卷 id（null=默认卷）。 */
+  fromVolume: string | null
+  /** 新所在卷 id（null=默认卷）。 */
+  toVolume: string | null
+}
+
 /** 智能体名册（全局一份）变更。 */
 export interface RosterChangedPayload {
   /** create（新登记）| update（改条目）| delete（移除）。 */
@@ -204,6 +224,8 @@ declare module '@deepseek-ai/cordis' {
     'task:changed': (payload: TaskChangedPayload) => void
     /** 项目看板（纵向分区页）变更。 */
     'dashboard:changed': (payload: DashboardChangedPayload) => void
+    /** 物理迁移完成（字节换卷；虚拟路径与稳定 ID 不变）。 */
+    'file:moved': (payload: FileMovedPayload) => void
     /** 智能体名册（全局一份）变更。 */
     'roster:changed': (payload: RosterChangedPayload) => void
     /** 蓝绿待命槽被激活（内部生命周期事件，不进 Webhook 目录）。 */

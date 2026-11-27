@@ -2,8 +2,8 @@
   "id": "privhub-shell",
   "title": "骨架",
   "icon": "🏠",
-  "description": "页面骨架与层级导航：层级条（你在哪一层）+ 项目层固定四 tab（看板/任务/日程/文件）与更多抽屉 + 个人层「我的」+ 顶栏项目横排 / 用户区 / 图标栏 / 欢迎页。",
-  "slots": ["auth", "project-tabs", "user-area", "app-iconbar", "welcome", "layer-bar", "project-nav", "me-view", "app-rail", "project-head"],
+  "description": "页面骨架与层级导航：层级条（你在哪一层）+ 项目层固定四 tab（看板/任务/日程/文件）与更多抽屉 + 个人层「我的」+ 顶栏项目横排 / 用户区 / 图标栏 / 欢迎页。（2026-11-24 家族合并：收藏 / 最近 / 设置 / 智能体接入四个子插件并入骨架，slot 与入口条目全部保留）",
+  "slots": ["auth", "project-tabs", "user-area", "app-iconbar", "welcome", "layer-bar", "project-nav", "me-view", "app-rail", "project-head", "fav-view", "settings", "admin-settings", "agent-view"],
   "barItems": [
     {
       "icon": "🏠",
@@ -13,6 +13,53 @@
       "group": "global",
       "desc": "我的任务 / 我的日程 / 我的文件 / 我的偏好：把指派给你的事横切出来，编辑仍在项目里做。",
       "doc": "00-总览.md"
+    },
+    {
+      "icon": "⭐",
+      "title": "收藏",
+      "slot": "app-iconbar",
+      "view": "favorites",
+      "group": "files",
+      "capFeature": "nav.favorites",
+      "desc": "星标文件/文件夹，在列表里一键跳回原路径。",
+      "doc": "01-文件与目录.md"
+    },
+    {
+      "icon": "🔌",
+      "title": "智能体接入",
+      "slot": "app-iconbar",
+      "view": "agent",
+      "group": "global",
+      "capFeature": "nav.agent",
+      "desc": "给外部 AI 签发密钥（pha_）、查看接入信息与接口文档。",
+      "doc": "04-AI与智能体接入.md"
+    },
+    {
+      "icon": "🔌",
+      "title": "智能体密钥",
+      "slot": "admin-nav",
+      "view": "agent",
+      "capFeature": "admin.agent.keys",
+      "desc": "签发 / 吊销 / 轮换 pha_ 智能体密钥，设项目 scope 与到期。",
+      "doc": "04-AI与智能体接入.md"
+    },
+    {
+      "icon": "⚙",
+      "title": "设置",
+      "slot": "app-iconbar",
+      "view": "settings",
+      "group": "system",
+      "desc": "主题 / 默认视图 / 上传限制 / 登录密码（改自己的那一份）。",
+      "doc": "06-个人与设置.md"
+    },
+    {
+      "icon": "⚙",
+      "title": "系统设置",
+      "slot": "admin-nav",
+      "view": "settings",
+      "capFeature": "admin.settings",
+      "desc": "全局设置：读取对所有人开放，写入仅管理员。",
+      "doc": "05-管理与运维.md"
     }
   ]
 }

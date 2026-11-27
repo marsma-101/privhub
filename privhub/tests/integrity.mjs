@@ -167,7 +167,7 @@ if (!existsSync(dataDir)) {
   // 那里有真实 cordis 上下文与可观测量；此处只做静态的路径一致性检查，
   // 确认这 4 个插件确实不再直接使用裸 fs 读写（否则加密会被绕过）。
   const staticallyWired = [
-    ['plugins/privhub-shell-settings/src/index.ts', 'settings.json'],
+    ['plugins/privhub-shell/server/settings.ts', 'settings.json'],
     ['plugins/privhub-files-comments/src/index.ts', 'comments.json'],
     ['plugins/privhub-files-invite/src/index.ts', 'invites.json'],
     ['plugins/privhub-files-publish/src/index.ts', 'publish.json'],
@@ -296,10 +296,10 @@ const coreSrc = readFileSync(join(ROOT, 'plugins', 'privhub-core', 'src', 'index
 ok(/MAX_BODY_BYTES/.test(coreSrc) && /class BodyTooLargeError/.test(coreSrc),
   'core.readBody 带默认上限并抛出可识别的 413 错误')
 
-const uiSrc = readFileSync(join(ROOT, 'plugins', 'privhub-files-office-ui', 'src', 'index.ts'), 'utf8')
-const aiSrc = readFileSync(join(ROOT, 'plugins', 'privhub-files-office-ai', 'src', 'index.ts'), 'utf8')
-ok(/max: number = MAX_BODY/.test(uiSrc), 'office-ui 的内联 readBody 带上限（chunked 兜底）')
-ok(/max: number = MAX_BODY/.test(aiSrc), 'office-ai 的内联 readBody 带上限（chunked 兜底）')
+const uiSrc = readFileSync(join(ROOT, 'plugins', 'privhub-files-office', 'src', 'office-ui.ts'), 'utf8')
+const aiSrc = readFileSync(join(ROOT, 'plugins', 'privhub-files-office', 'src', 'office-ai.ts'), 'utf8')
+ok(/max: number = MAX_BODY/.test(uiSrc), 'office（原 office-ui）的内联 readBody 带上限（chunked 兜底）')
+ok(/max: number = MAX_BODY/.test(aiSrc), 'office（原 office-ai）的内联 readBody 带上限（chunked 兜底）')
 
 const wsSrc = readFileSync(join(ROOT, 'src', 'web-server.ts'), 'utf8')
 ok(/agent\/v1\/write/.test(wsSrc), 'Agent 写入路由豁免全局预检（保住 200MB 契约）')
@@ -313,7 +313,7 @@ ok(/res\.end\(payload, \(\) =>/.test(wsSrc), '413 在响应写出后再断开（
 console.log('\n── 上传上限与超时（issue #1） ──')
 
 const filesSrc = readFileSync(join(ROOT, 'plugins', 'privhub-files', 'src', 'index.ts'), 'utf8')
-const settingsSrc = readFileSync(join(ROOT, 'plugins', 'privhub-shell-settings', 'src', 'index.ts'), 'utf8')
+const settingsSrc = readFileSync(join(ROOT, 'plugins', 'privhub-shell', 'server', 'settings.ts'), 'utf8')
 ok(/async uploadLimitBytes\(\)/.test(coreSrc), 'core 提供 uploadLimitBytes()（上限的单一事实来源）')
 ok(/maxUploadMB:\s*0/.test(settingsSrc), '设置默认 maxUploadMB = 0（不限），与 uploadLimitBytes 口径一致')
 ok(/svc\.uploadLimitBytes\(\)/.test(filesSrc), '上传路由实时读取设置，而不是用常量')
@@ -401,7 +401,7 @@ const authClientSrc = readFileSync(join(ROOT, 'plugins', 'privhub-auth', 'client
 ok(/X-Agent-Key/.test(authClientSrc) && /\/privhub\/api\/agent\/v1\//.test(authClientSrc),
   '登录页给出智能体接入最小指路（请求头 + 端点前缀）')
 
-const agentConsoleSrc = readFileSync(join(ROOT, 'plugins', 'privhub-shell-agent-console', 'client', 'index.js'), 'utf8')
+const agentConsoleSrc = readFileSync(join(ROOT, 'plugins', 'privhub-shell', 'client', 'agent-console.js'), 'utf8')
 ok(/selfCheckCmd\(\)/.test(agentConsoleSrc) && /agent\/v1\/me/.test(agentConsoleSrc),
   '「🔌 智能体接入」面板提供可复制的自检命令（/agent/v1/me）')
 
@@ -453,7 +453,7 @@ ok(/自助密钥不支持 all scope/.test(agentP2),
   '自助签发禁止 all scope（避免无人复核的广域授权）')
 
 /* 平台界面必须挂进骨架：slot 组件 + barItem 视图分发缺一不可 */
-const acManifest = readFileSync(join(ROOT, 'plugins', 'privhub-shell-agent-console', 'client', 'manifest.json'), 'utf8')
+const acManifest = readFileSync(join(ROOT, 'plugins', 'privhub-shell', 'client', 'manifest.json'), 'utf8')
 ok(/"agent-view"/.test(acManifest), '平台插件声明 agent-view slot')
 ok(/"view":\s*"agent"/.test(acManifest), '平台插件声明 agent 视图 barItem')
 ok(/slotComps\['agent-view'\]/.test(feSrc), '骨架模板挂载 agent-view（否则界面渲染不出来）')
@@ -1069,7 +1069,7 @@ ok(borrow.length === 0,
 /* ══════════ S15：office2 预览 iframe 的 sandbox 约束 ══════════
  * 这是全站唯一「在同源下渲染用户上传文档」的面（docx/xlsx），必须有 sandbox。
  * 同时钉住三件容易在后续改动中被顺手删掉的事：下载、模态、且不得放行表单/顶层导航。 */
-const office2Src = readFileSync(join(ROOT, 'plugins', 'privhub-files-office2', 'client', 'index.js'), 'utf8')
+const office2Src = readFileSync(join(ROOT, 'plugins', 'privhub-files-office', 'client', 'index.js'), 'utf8')
 const sandboxAttr = /setAttribute\('sandbox',\s*'([^']*)'\)/.exec(office2Src)
 ok(!!sandboxAttr, 'office2 预览 iframe 带 sandbox 属性（S15）')
 if (sandboxAttr) {

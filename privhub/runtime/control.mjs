@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+﻿#!/usr/bin/env node
 /**
  * PrivHub 蓝绿运行时控制层（稳定层，不随业务 release 更新）
  *
@@ -919,7 +919,7 @@ function dataFilesForNginx() {
  *
  * ## 卷信息从哪来
  *
- * 读 `config/volumes.json` —— 由 `privhub-svc-volumes` **双写**的明文映射
+ * 读 `config/volumes.json` —— 由 `privhub-svc-storage` **双写**的明文映射
  * （加密那份是 `data/volumes.json`，本文件读不了：control.mjs 是纯 Node，
  * 不 import tsx，也没有 `ctx.storage` 的解密能力）。
  *

@@ -285,9 +285,10 @@ async function main() {
   okc(before && before.physicalPath === undefined && before.access === undefined && before.personal === undefined,
     '旧条目新列缺省 undefined（未强刷迁移）')
 
-  /* 用 StoreInfoService 直接扫描（进程内，不打 HTTP）。 */
-  const siMod = await import('../plugins/privhub-svc-storeinfo/src/index.ts')
-  await ctx2.plugin({ name: siMod.name, apply: siMod.apply }, {})
+  /* 用 StoreInfoService 直接扫描（进程内，不打 HTTP）。
+   * （2026-11-24 C 项家族合并：storeinfo 并入 privhub-svc-storage —— 服务类从
+   *   plugins/privhub-svc-storage/src/storeinfo/index.ts 引入；svc-storage.apply 已把
+   *   ctx.storeinfo 注册过，这里**只调服务方法**，不再重复挂插件。） */
   const res = await ctx2.storeinfo.scanVolume(null)
   okc(res.created === 1, `扫描登记新文件 old.txt 之外的 new.txt（实测 created=${res.created}）`)
   const fresh = ctx2.fileindex.getByPath('兼容项目', 'new.txt')

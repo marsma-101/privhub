@@ -1,0 +1,3 @@
+﻿barItems: [{"t": "文件", "v": "files", "g": "files", "cap": null}, {"t": "我的", "v": "me", "g": "global", "cap": null}, {"t": "设置", "v": "settings", "g": "system", "cap": null}, {"t": "回收站", "v": "trash", "g": null, "cap": null}]
+capCan cache: {"cap": {"levels": {}, "loaded": false}, "admin": "sys_admin"}
+drawer: []

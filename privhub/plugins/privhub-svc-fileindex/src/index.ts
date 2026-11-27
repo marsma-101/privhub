@@ -39,11 +39,11 @@ import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import {
   readJsonStoreLenient, assertStoreWritable, msgOf,
-} from '../../privhub-core/src/json-store'
+} from './json-store'
 import {
   STORE_FILE, STORE_VERSION, MAX_ENTRIES, MAX_ALIASES,
   normalizePath, nameOf, dirOf, extOf, joinVirtual, isDirectChild,
-  newFileId, newPhysicalId, PHYSICAL_ID_RE,
+  newFileId, newPhysicalName, PHYSICAL_ID_RE,
   normalizeStore, toListItem, compareListItems,
   findSameName, suggestName, pushAlias,
   type FileEntry, type FileIndexStore, type ListItem,
@@ -51,6 +51,7 @@ import {
 import { registerFileRoutes } from './auth'
 import { checkMimeCoverage } from './mime'
 import { createTieringRunner } from './tiering'
+import { I3IndexApi, type IndexBridge } from './index-api'
 
 export interface Config {
   /** 索引文件路径；空 = `<dataRoot>/data/fileindex.json` */
@@ -125,6 +126,9 @@ export class FileIndexService extends Service {
   /** D4：初始化完成信号（main.ts / 消费方在 listen 前 await）。 */
   ready: Promise<void> = Promise.resolve()
 
+  /** I3 索引登记的 10 个蓝图 API（3A §四），挂 `ctx.fileindex.api`。 */
+  readonly api: I3IndexApi
+
   constructor(ctx: Context, private readonly config: Config) {
     super(ctx, 'fileindex')
     const f = (config?.file ?? '').trim()
@@ -132,8 +136,32 @@ export class FileIndexService extends Service {
     const p = (config?.poolDir ?? '').trim()
     this.poolDir = p === '' ? join(dataFilesDir, POOL_DIRNAME) : resolve(p)
     this.dataFiles = dataFilesDir
-    this.ready = this.load().catch(() => { /* 已在 load 内记录；索引不是启动阻塞项 */ })
+    this.api = new I3IndexApi(ctx, this as unknown as IndexBridge)
+    this.ready = (async () => {
+      await this.load()
+      await this.api.ready()
+    })().catch(() => { /* 已在 load 内记录；索引不是启动阻塞项 */ })
   }
+
+  /* ================= I3 API 桥（给 index-api 用的最小可操作面） ================= */
+
+  /** 全部条目快照。 */
+  bridgeAll(): readonly FileEntry[] { return this.store.entries }
+  /** 按物理名查是否已占（含 M 名与旧 ID）。 */
+  bridgeHasPhysicalName(name: string): boolean {
+    return this.store.entries.some((e) => (e.physical_name ?? e.physicalId ?? '') === name)
+  }
+  /** 插入一条完整条目（走 adopt 同步四张派生索引）。 */
+  bridgeInsert(e: FileEntry): void { this.adopt(e); this.markDirty() }
+  /** 原地改条目字段（走 reindex 保证派生索引一致）。 */
+  bridgeMutate(id: string, mutate: (e: FileEntry) => void): FileEntry | null {
+    const e = this.byId.get(id)
+    if (!e) return null
+    this.reindex(e, () => mutate(e))
+    return e
+  }
+  /** 摘除条目（不删字节）。 */
+  bridgeDrop(id: string): boolean { return this.removeEntry(id) }
 
   /* ================= 载入 / 落盘 ================= */
 
@@ -248,6 +276,8 @@ export class FileIndexService extends Service {
   async flushNow(): Promise<void> {
     if (this.flushTimer) { clearTimeout(this.flushTimer); this.flushTimer = null }
     await this.flush()
+    /* I3 四表侧车随主表一起落盘（name_seq/change_log/tags/volumes）。 */
+    await this.api.tables.flush()
   }
 
   private async flush(): Promise<void> {
@@ -272,9 +302,13 @@ export class FileIndexService extends Service {
 
   /* ================= 查询（读路径，全部 O(1)/O(k)） ================= */
 
-  /** 按 ID 取条目。 */
+  /** 按 ID 取条目。兼容带 F 与不带 F 两种口径（根因 6）：
+   *  byId 的键是 `F`<snowflake>，而 I3.resolve 返回无 F 的 snowflake_id，
+   *  J2.files.save/read 拿到的是后者 —— 两种格式都试，命中同一条目。 */
   get(id: string): FileEntry | null {
-    return this.byId.get(id) ?? null
+    return this.byId.get(id)
+      ?? this.byId.get(id.startsWith('F') ? id.slice(1) : 'F' + id)
+      ?? null
   }
 
   /** 按项目 + 虚拟路径取条目。 */
@@ -370,6 +404,42 @@ export class FileIndexService extends Service {
   /** 条目总数（诊断/管理台用）。 */
   get size(): number { return this.store.entries.length }
 
+  /**
+   * 分配一个**盘上未占用**的新物理名（规格书 v2.1 §五）。
+   *
+   * newPhysicalName 的计数器只保证进程内单调；「盘上有没有同名文件」必须在这里
+   * 查（卷可能有多块盘、迁移脚本可能手工造过号）——占用就递增编号直到空闲，
+   * fff 满进位日期+1 顺延（极端情况文件名日期与实际存储日期差一天，可接受，
+   * 已在规格书审查中批准）。候选判重扫一遍本卷的既有条目名（内存）+ 索引内
+   * physicalId（全卷唯一语义，物理名跨卷也不重——主人翻找时不混淆）。
+   *
+   * @param mtimeAt 日期锚点（epoch 毫秒）：文件名日期段表达**文件归属时间**——
+   *   同一文件无论搬几次名字不变（身份语义），tiered 年月目录与文件名日期段
+   *   同源（主人按年月浏览才有意义）。上传场景传条目 mtime（≈now，行为不变）；
+   *   迁移场景传原文件 mtime。省略 = 当天。
+   */
+  allocPhysicalName(ext: string, encrypted: boolean, dirs: ReadonlyArray<string>, mtimeAt?: number): string {
+    const anchor = mtimeAt !== undefined && Number.isFinite(mtimeAt) && mtimeAt > 0 ? new Date(mtimeAt) : undefined
+    const usedIds = new Set<string>()
+    for (const e of this.store.entries) {
+      if (e.physicalId) usedIds.add(e.physicalId)
+    }
+    for (let guard = 0; guard < 0x2000; guard++) {
+      const candidate = newPhysicalName(anchor)
+      if (usedIds.has(candidate)) continue
+      /* 索引内没占用；再看磁盘（两个后缀形态都不许撞）。 */
+      const encName = candidate + (ext ? '.' + ext : '') + '.enc'
+      const plainName = candidate + (ext ? '.' + ext : '')
+      const taken = dirs.some((d) => existsSync(join(d, encName)) || existsSync(join(d, plainName)))
+      if (taken) { usedIds.add(candidate); continue }
+      /* 本卷加密语义下的最终名形状（带不带 .enc）也查一遍。 */
+      if (encrypted && dirs.some((d) => existsSync(join(d, candidate + '.enc')))) { usedIds.add(candidate); continue }
+      return candidate
+    }
+    /* 理论不可达（4096/天×2 圈）；兜底给一个时间戳后缀名，绝不返回占用名。 */
+    return 'M' + Date.now().toString(36) + Math.floor(Math.random() * 0xfff).toString(16).padStart(3, '0')
+  }
+
   /* ================= 物理路径解析（唯一事实来源） ================= */
 
   /**
@@ -396,7 +466,24 @@ export class FileIndexService extends Service {
      * 这样直读时 nginx 能按扩展名给对的 MIME。 */
     const ext = e.ext ? '.' + e.ext : ''
     /* 多卷：字节落在哪块盘由 `volumeId` 决定。null/缺省 = 默认卷（单卷时代的位置），
-     * 所以老库升级后所有既有条目仍然解析到原处，不需要数据迁移。 */
+     * 所以老库升级后所有既有条目仍然解析到原处，不需要数据迁移。
+     *
+     * 规格书 v2 §一.1：布局按**卷的 layout 配置**分派——
+     *   flat   → `<卷根>/.pool/<ID>.<ext>`（存量卷默认，行为与升级前逐字节一致）
+     *   tiered → `<卷根>/<项目名>/<YYYY-MM>/<ID>.<ext>`（切换前落盘的存量条目
+     *            由 volumes.resolveEntryPhysical 的两段式判定回退 .pool 找回）。
+     * 分派逻辑收敛在卷服务的一个方法里（`resolveEntryPhysical`）——本文件不再
+     * 自己拼池路径，flat/tiered 的路径规则改一处两边同步。 */
+    const vols = this.volumesOrNull()
+    if (vols && typeof (vols as unknown as { resolveEntryPhysical?: unknown }).resolveEntryPhysical === 'function') {
+      try {
+        const r = (vols as unknown as {
+          resolveEntryPhysical: (volumeId: string | null, e: { physicalId?: string | null; ext?: string; project?: string; mtime?: number }) => string | null
+        }).resolveEntryPhysical(e.volumeId ?? null, { physicalId: e.physicalId, ext: e.ext, project: e.project, mtime: e.mtime })
+        if (r) return r
+      } catch { /* 卷服务抖动 → 回落本地口径，宁可慢不可 404 */ }
+    }
+    /* 回落口径（卷服务不可用 / 单卷部署 / 方法缺失）：与升级前逐字节一致。 */
     return join(this.poolDirOf(e.volumeId), e.physicalId + ext)
   }
 
@@ -420,6 +507,8 @@ export class FileIndexService extends Service {
   /** 卷服务（可能不存在）。 */
   private volumesOrNull(): {
     poolDirOf?: (id: string | null) => string
+    resolveEntryPhysical?: (volumeId: string | null, e: { physicalId?: string | null; ext?: string; project?: string; mtime?: number }) => string | null
+    writeDirOf?: (volumeId: string | null | undefined, project: string, mtime: number) => string
     resolveDir?: (id: string | null) => { dir: string; online: boolean; volumeId: string | null }
     pickForWrite?: (needBytes?: number) => Promise<{ volume: unknown; dir: string } | null>
     runTiering?: unknown
@@ -502,7 +591,7 @@ export class FileIndexService extends Service {
       isDir: false,
       size: opts.size ?? 0,
       mtime: opts.mtime ?? now,
-      physicalId: opts.physicalId === undefined ? (source === 'pool' ? newPhysicalId() : null) : opts.physicalId,
+      physicalId: opts.physicalId === undefined ? (source === 'pool' ? newPhysicalName() : null) : opts.physicalId,
       source,
       /* 只有真的落在某个卷上才写这个字段。默认卷留空 —— 这样单卷部署的索引
        * 与改造前**字节级一致**，不会因为升级多出一堆 `volumeId: null`。 */
@@ -774,7 +863,7 @@ export class FileIndexService extends Service {
    * @returns 是否真的删了磁盘文件
    */
   /**
-   * 一个物理字节当前被多少条索引行引用。
+   * 一个物理字节当前被多少条**真实文件**索引行引用。
    *
    * **派生量，不落盘。** 曾经存成 `entry.refs` 字段，靠写入方手动 +1 维护，
    * 结果同一个物理文件在不同条目上记着互相矛盾的数（A 说 1、B 说 2），
@@ -782,12 +871,26 @@ export class FileIndexService extends Service {
    * 一个从不被读取、却会被写错的字段，只会误导运维。
    *
    * 现在只保留这一个真实来源：数条目。
+   *
+   * 根因（E_BYTES_IN_USE）：`J1.store.write` 调 `createFile` 领名时会 adopt 一条
+   * **暂存索引行**（virtualPath=`M.<ext>`、无 snowflake_id），`J2.register` 再
+   * 登记真实行，两者共用同一 physicalId。旧的计数把暂存行也算一个"引用"，
+   * 于是单文件上传后 refCount=2，`hardDelete` 的 `> 1` 判定永远拒绝彻底删除。
+   * 暂存行不是用户文件、不是有效引用，必须排除；`excludeId` 供 hardDelete
+   * 显式排除待删条目自身，避免"自己挡自己"。
    */
-  refCountOf(physicalId: string): number {
+  refCountOf(physicalId: string, excludeId?: string): number {
     if (!PHYSICAL_ID_RE.test(physicalId)) return 0
     let n = 0
     for (const e of this.store.entries) {
-      if (e.physicalId === physicalId && e.source === 'pool') n++
+      if (e.physicalId !== physicalId || e.source !== 'pool') continue
+      if (excludeId && e.id === excludeId) continue
+      /* 暂存行（J1.store.write 领名产物）：无 snowflake_id 且虚拟路径是裸 `M` / `M.<ext>`。
+       * 不能用"无 snowflake_id"单独判定——rebuildFromDisk 从池里重建的真实条目
+       * 也没有 snowflake_id，但虚拟路径是完整物理名（M20261127f45.txt）。
+       * 暂存行不是用户文件，不参与"字节能否释放"的裁决。 */
+      if (!e.snowflake_id && /^M(\.[^/]*)?$/.test(e.virtualPath)) continue
+      n++
     }
     return n
   }
@@ -1068,7 +1171,7 @@ export class FileIndexService extends Service {
     if (!e || e.isDir || e.source === 'pool') return false
     const src = this.resolvePhysical(e)
     if (!src || !existsSync(src)) return false
-    const physicalId = newPhysicalId()
+    const physicalId = newPhysicalName()
     const ext = e.ext ? '.' + e.ext : ''
     /* 目标池：给了卷就落那块盘，否则落默认池。 */
     const tid = typeof targetVolumeId === 'string' && targetVolumeId !== '' ? targetVolumeId : null

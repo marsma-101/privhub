@@ -332,8 +332,9 @@ const ALLOWED_LITERAL_SOURCES = [
   'plugins/privhub-files-explorer-v3/client/utils.js',
   'plugins/privhub-files-edit-md/client/index.js',
   // —— Office 扩展名族：只剩"一处定义 + 前端投影 + 该插件自己的单点定义"（本批收敛）——
-  //    （迁前这里的 `svc-office/src/index.ts` 与 `files-office/src/{index.ts,extract.mjs}` 三行已删除）
-  'plugins/privhub-files-office-ui/client/index.js',
+  //    （迁前这里的 `svc-office/src/index.ts` 与 `files-office/src/{index.ts,extract.mjs}` 三行已删除；
+  //      2026-11-24 C 项家族合并后，office-ui 的前端单点定义随插件并入 `files-office/client/index.js`）
+  'plugins/privhub-files-office/client/index.js',
   // —— 敏感后缀族自己的出处（`files-agent` 里的既有清单；本批只用它做减法，未搬动）——
   'plugins/privhub-files-agent/src/index.ts',
 ]
@@ -491,8 +492,8 @@ for (const [rel, re, what] of officeCopyGone) {
   const code = readFileSync(join(ROOT, rel), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').split('\n').map((l) => l.replace(/\/\/.*$/, '')).join('\n')
   ok(!re.test(code), `${what} 已删除（迁前的 4 处副本 ⇒ 现在只剩 core 一处定义 + 前端两份单点定义）`)
 }
-ok(readFileSync(join(ROOT, 'plugins/privhub-files-office-ui/client/index.js'), 'utf8').includes("const OFFICE_EXTS = ['doc', 'docx', 'xlsx', 'pptx', 'pdf']"),
-  '`office-ui` 那份**有意保留**为「该插件自己的单点定义」（client 只许引用同目录文件；取值由 `office-doc.mjs` ①⑥ 组钉住）')
+ok(readFileSync(join(ROOT, 'plugins/privhub-files-office/client/index.js'), 'utf8').includes("const OFFICE_EXTS = ['doc', 'docx', 'xlsx', 'pptx', 'pdf']"),
+  '`office`（原 office-ui）那份**有意保留**为「该插件自己的单点定义」（client 只许引用同目录文件；取值由 `office-doc.mjs` ①⑥ 组钉住）')
 
 const coreSrc = readFileSync(join(ROOT, 'plugins/privhub-core/src/index.ts'), 'utf8')
 ok(!/const\s+textExts\s*=/.test(coreSrc) && !/const\s+imgExts\s*=/.test(coreSrc),

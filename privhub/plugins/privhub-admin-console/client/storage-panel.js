@@ -26,16 +26,11 @@
 import { api } from './deps.js'
 import { adminToast } from './toast.js'
 import { confirmAction } from './confirm.js'
+/* 2026-11-24 双轨合一：旧 relocate-panel / mirror-panel / MigratePanel 已退役。
+ * 存储搬迁统一走新版『存储运维（超管）』页（privhub-store-ops，控制台侧栏）：
+ * 全量扫描建库（storeinfo）+ 全库搬移（storeops，真搬字节）。本页保留
+ * 卷管理 / 加密形态 / 分层搬移。 */
 import { AdminSkeleton, AdminErrorState, AdminEmptyState } from './ui.js'
-/* 迁移面板（老库 → 扁平池）。2026-11-16 主人要求把「存储迁移」与「存储卷」合并成一页：
- * 两块本来强相关（搬完的数据要落到卷上），分成两页反而让人看不出因果关系。
- * 这里直接复用既有实现，不复制一份 —— 迁移的进度轮询/取消/失败明细都留在原组件里。 */
-import { MigratePanel as StorageMigrate } from './panels.js'
-/* 库搬迁（池内文件 → 指定卷 + 形态变换）。2026-11-17：这才是「程序与库分离」
- * 的主路径，放在老库迁移之前；老库迁移只处理外部老库，是补充。 */
-import { RelocatePanel, RELOCATE_PANEL_CSS } from './relocate-panel.js'
-/* 「按原文件名查看」面板：解决「搬到盘上一堆 ID 找不到文件」（2026-11-17）。 */
-import { MirrorPanel, MIRROR_PANEL_CSS } from './mirror-panel.js'
 
 /** 统一取数：失败不抛，返回 { ok, data, error }。 */
 async function vget(path) {
@@ -72,7 +67,7 @@ export function fmtBytes(n) {
 
 export const StoragePanel = {
   name: 'admin-storage-panel',
-  components: { AdminSkeleton, AdminErrorState, AdminEmptyState, StorageMigrate, RelocatePanel, MirrorPanel },
+  components: { AdminSkeleton, AdminErrorState, AdminEmptyState },
   data() {
     return {
       loading: true,
@@ -129,13 +124,6 @@ export const StoragePanel = {
       if (!sys) return false
       if (defId && defId !== sys.id) return true
       return this.volumes.some((v) => !v.isSystemRoot && (Number(v.files) || 0) > 0)
-    },
-    /** 镜像面板用哪块卷：优先默认写入卷，回退系统库根。 */
-    mirrorVolumeId() {
-      const defId = this.data && this.data.defaultVolumeId
-      if (defId) return defId
-      const sys = this.volumes.find((v) => v.isSystemRoot)
-      return sys ? sys.id : ''
     },
     def() { return (this.data && this.data.defaultRoot) || null },
     tieringEnabled() { return !!(this.data && this.data.tieringEnabled) },
@@ -541,8 +529,6 @@ export const StoragePanel = {
               message="还没有挂载任何存储卷 —— 当前所有文件都在默认库根里。"></AdminEmptyState>
           </div>
 
-          <mirror-panel :volume-id="mirrorVolumeId"></mirror-panel>
-
           <details class="st-details">
             <summary>库根位置与布局原理（技术细节）</summary>
             <div class="st-details-body">
@@ -657,10 +643,24 @@ export const StoragePanel = {
           </div>
         </template>
 
-        <!-- ③ 搬迁与整理 -->
+        <!-- ③ 搬迁与整理（2026-11-24 双轨合一：库搬迁/老库迁移已并入
+             『存储运维（超管）』页 —— 扫描建库 + 全库搬移同一处） -->
         <template v-else-if="tab === 'relocate'">
-          <div class="ad-dim" style="margin-bottom:8px;line-height:1.7">🛈 新版『存储运维（超管）』页已上线（控制台侧栏），提供全量扫描建库与全库搬移；本页功能保留过渡。</div>
-          <relocate-panel @changed="load"></relocate-panel>
+          <div class="ad-section-card">
+            <div class="ad-section-card-head">
+              <span class="ad-section-card-title">🧬 存储搬迁已统一入口</span>
+              <span class="ad-chip">已合并</span>
+            </div>
+            <div class="ad-dim" style="line-height:1.8">
+              全量扫描建库与全库搬移（换盘 / 转明文 / 转密文 / 收敛进池）已统一到
+              控制台侧栏的<strong>『存储运维（超管）』</strong>页。
+              外部老库目录里的旧文件也在那里：扫描登记后搬移会自动收敛进池。
+            </div>
+            <div class="ad-hint-block" style="margin-top:10px">
+              入口：管理控制台 → 系统运维 → <strong>存储运维（超管）</strong>。
+              分层搬移（热卷 → 冷卷）仍在本页下方（它是自动任务，与全库搬移职责不同）。
+            </div>
+          </div>
 
           <details class="st-details">
             <summary>分层搬移（热卷 → 冷卷）—— 已{{ tieringEnabled ? '开启' : '关闭' }}</summary>
@@ -686,17 +686,6 @@ export const StoragePanel = {
                 </button>
               </div>
               <div v-if="busyServer" class="ad-dim" style="margin-top:6px">⏳ 正在搬移中…</div>
-            </div>
-          </details>
-
-          <details class="st-details">
-            <summary>老库迁移（外部老库 → 本库）—— 只处理还在外部目录里的旧文件</summary>
-            <div class="st-details-body">
-              <div class="ad-dim" style="margin-bottom:10px;line-height:1.7">
-                ⚠ 这里<strong>只搬「还在外部老库目录里」的文件</strong>。
-                已在库里的文件请用上面的「🚚 库搬迁」换盘/转明文。
-              </div>
-              <storage-migrate @changed="load"></storage-migrate>
             </div>
           </details>
         </template>

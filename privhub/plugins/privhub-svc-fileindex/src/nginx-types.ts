@@ -29,7 +29,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { IMAGE_EXTS, MARKDOWN_EXTS, MEDIA_EXTS } from '../../privhub-core/src/file-exts'
+import { IMAGE_EXTS, MARKDOWN_EXTS, MEDIA_EXTS } from './file-exts'
 
 /**
  * `runtime/` 目录的绝对路径，**由本模块自身位置推出**。

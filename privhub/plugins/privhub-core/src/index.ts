@@ -15,6 +15,23 @@
  *   - sessions.json    持久会话（token -> username）
  *   - trash.json + data-files/.trash/  回收站记录与实体文件
  *
+ * ## J3 拆分状态（批次2，2026-11-27）
+ *   - **账号/会话 → 已迁移完成（I1 / privhub-auth）**：下方 users/sessions 字段与
+ *     loadUsers/loadSessions/me/hashPassword/verifyPassword/requireUser 等保留为
+ *     【兼容层】（全仓 ~40 插件仍经 ctx.privhub 调用，签名不得改）。新代码请走
+ *     ctx.privhubAuth（I1）。本兼容层与 I1 读同一份 data/users.json / sessions.json，
+ *     密码哈希同格式，互不破坏。
+ *   - **项目/回收站 → 权威归 J3（privhub-project）**：createProject /
+ *     moveProjectToTrash / loadTrash / saveTrash / restoreTrash / purgeTrash /
+ *     purgeExpiredTrash 等保留为【兼容层】（全仓 200+ 处调用点，签名不得改）。
+ *     分工避免成环：①【记录读写】loadTrash/saveTrash 委托 J3（记录权威归 J3，
+ *     同一份 data/trash.json 不迁移）；②【实体搬迁】moveProjectToTrash/
+ *     restoreTrash/purgeTrash/purgeExpiredTrash 保留底层实现，由 J3 的 proj.delete/
+ *     trashRestore 向下调用（J3 → core 单向，不反向）。
+ *   - **公共件下沉**：file-exts / json-store / events / http-range 的稳定再导出见
+ *     ./public-api.ts；原 import 路径保持有效（不改其他插件文件）。
+ *   - 权限兜底 → I2（批次3）；本文件的 canAccess 等暂保留兼容。
+ *
  * @module privhub-core
  */
 
@@ -435,6 +452,11 @@ interface FileIndexLike {
   poolDir?: string
   /** v6 扁平池：按虚拟路径取条目（`resolveReal` 靠它把虚拟路径翻译成池路径）。 */
   getByPath?(project: string, virtualPath: string): unknown
+  /**
+   * 物理路径解析唯一事实来源（规格书 v2）：布局分派在卷服务里，
+   * resolveReal 不自己拼池路径（拼了 tiered/新名文件全 404——实测）。
+   */
+  resolvePhysical?(entry: unknown): string | null
   /** v6 扁平池：确保池目录存在并返回它（上传落盘用）。 */
   ensurePoolDir?(): Promise<string>
   /** v6 扁平池：登记一个刚写入的新文件。 */
@@ -454,7 +476,12 @@ interface FileIndexLike {
 
 /** 物理 ID 形状：32 位小写十六进制（与 fileindex 的 `newPhysicalId` 同格式）。
  *  这里做形状校验是因为索引是**派生数据**，被手工改过也不能让它拼出越界路径。 */
-const PHYSICAL_ID_RE = /^[0-9a-f]{32}$/
+/** 物理 ID 的合法形状（NAMING-01 三形状并存）：新名 M日期+6位base36
+ * （M20261127f8a3k2）、旧名 M日期+3位hex（M20261124a3f，迁移不改名）、
+ * 老名 32 位 hex。与 fileindex/core.ts 的同口径正则保持一致（两处独立维护，
+ * 改一处必须改另一处——这里没有 import 环可借，注释即契约）。
+ * 放宽后直读回落的 1534/1567 两处自动支持新格式磁盘名（N-09）。 */
+const PHYSICAL_ID_RE = /^(M[0-9]{8}[0-9a-z]{6}|M[0-9]{8}[0-9a-f]{3}|[0-9a-f]{32})$/
 
 /* ---------------- v6 上传目标解析用的小工具 ---------------- */
 
@@ -475,7 +502,9 @@ function extOfName(name: string): string {
   return i > 0 && i < name.length - 1 ? name.slice(i + 1).toLowerCase() : ''
 }
 
-/** 物理文件名用的 ID：32 位小写十六进制（与 fileindex 的 `newPhysicalId` 同格式）。 */
+/** 物理文件名用的 ID：32 位小写十六进制（与 fileindex 的 `newPhysicalId` 同格式）。
+ * v2.1 规格后这里只是**兜底**——走扁平池布局时优先用 fileindex 的
+ * allocPhysicalName（M日期+编号，肉眼可读）；索引不可用时才退回随机哈希。 */
 function newPhysicalId(): string {
   return randomUUID().replace(/-/g, '')
 }
@@ -1309,7 +1338,21 @@ export class PrivHubStore extends Service {
   /** A8：会话 TTL + 滑动续期。过期删除；剩余不足一半时续期（内存更新 + 异步落盘）。 */
   me(token: string | undefined): UserRecord | null {
     if (!token) return null
-    const entry = this.sessions.get(token)
+    let entry = this.sessions.get(token)
+    if (!entry) {
+      /* 2026-11-27：I1 自持会话后，新签发的 token 只在 I1 内存+sessions.json 里，
+       * core 的启动时快照查不到 → 兼容层 requireUser 全部 401。
+       * 降级：reflect 取 I1.verify（权威），用返回的 user_id 查本地 users（同份 users.json）。 */
+      const auth = this.ctx.reflect?.get?.('privhubAuth', false) as
+        | { verify?: (t: string | undefined) => { user_id?: string } | null }
+        | undefined
+      const verified = auth?.verify?.(token)
+      if (verified?.user_id && this.users.has(verified.user_id)) {
+        entry = { username: verified.user_id, expiresAt: Date.now() + this.sessionTtlMs }
+        this.sessions.set(token, entry)
+        void this.saveSessions()
+      }
+    }
     if (!entry) return null
     const now = Date.now()
     if (entry.expiresAt <= now) {
@@ -1417,7 +1460,17 @@ export class PrivHubStore extends Service {
         }
         if (typeof poolDir === 'string' && poolDir !== '') {
           const ext = extOfName(name)
-          const physicalId = newPhysicalId()
+          /* 物理名（规格书 v2.1）：优先 fileindex 的 allocPhysicalName
+           * （M日期+3位hex，肉眼可读；磁盘查重由它做），索引能力不全才退回
+           * 旧随机哈希名（存量兼容，迁移脚本认两种形状）。 */
+          let physicalId: string
+          if (typeof (fi as unknown as { allocPhysicalName?: unknown }).allocPhysicalName === 'function') {
+            physicalId = (fi as unknown as {
+              allocPhysicalName: (ext: string, encrypted: boolean, dirs: ReadonlyArray<string>) => string
+            }).allocPhysicalName(ext, false, [poolDir])
+          } else {
+            physicalId = newPhysicalId()
+          }
           const target = join(poolDir, physicalId + (ext ? '.' + ext : ''))
           /* 越界自证：池目录之外一律拒绝（防 poolDir 被配到别处后拼出怪路径）。 */
           const rp = resolve(poolDir)
@@ -1468,26 +1521,64 @@ export class PrivHubStore extends Service {
         try {
           const e = fi.getByPath(project, rel) as
             { source?: unknown; physicalId?: unknown; isDir?: unknown; volumeId?: unknown } | undefined
-          if (e && e.isDir !== true && e.source === 'pool' && typeof e.physicalId === 'string'
-            && PHYSICAL_ID_RE.test(e.physicalId)) {
-            const ext = extOfName(rel)
-            const name = e.physicalId + (ext ? '.' + ext : '')
-            /* 多卷：字节可能落在**任意一块盘**上。索引条目里记着 volumeId，
-             * 必须按它去找 —— 只用默认池会让「写到非默认卷的文件」全部读不到
-             * （上传返回 200、列表有、预览/下载一律 404 的根因就是这里）。
-             *
-             * 顺序有意：先按条目的卷；再试默认池（兼容 volumeId 缺失的老条目、
-             * 以及卷被手工删掉后字节其实还在默认池的情形）。 */
-            const vols = this.volumesOrNull()
-            const candidates: string[] = []
-            const vid = typeof e.volumeId === 'string' && e.volumeId !== '' ? e.volumeId : null
-            if (vols && typeof vols.poolDirOf === 'function') {
-              if (vid) candidates.push(join(vols.poolDirOf(vid), name))
-              candidates.push(join(vols.poolDirOf(null), name))
+          /* 根因 6：老文件（source='legacy' / 无 physicalId / physicalId 非新格式）先前
+           * 在这里被 source==='pool' && PHYSICAL_ID_RE 直接挡掉，落下 404。物理路径的
+           * 唯一事实来源是 fileindex.resolvePhysical —— 它自己处理 legacy / pool /
+           * flat / tiered / 多卷，所以先无条件交给它裁决；它解析不到再回落下面的
+           * 文件名直拼口径。新格式路径与之前逐字节一致。 */
+          if (e && e.isDir !== true) {
+            if (typeof fi.resolvePhysical === 'function') {
+              const entry = fi.getByPath(project, rel) as never
+              const physical = (fi as unknown as { resolvePhysical: (entry: never) => string | null }).resolvePhysical(entry)
+              if (physical && existsSync(physical)) return physical
             }
-            candidates.push(join(this.fileIndexPoolDir(fi), name))
-            for (const c of candidates) {
-              if (existsSync(c)) return c
+            /* resolvePhysical 不可用或未命中（老索引实现 / legacy 路径不在盘上）→ 回落旧口径。 */
+            if (typeof e.physicalId === 'string' && PHYSICAL_ID_RE.test(e.physicalId)) {
+              const ext = extOfName(rel)
+              const name = e.physicalId + (ext ? '.' + ext : '')
+              const vols = this.volumesOrNull()
+              const candidates: string[] = []
+              const vid = typeof e.volumeId === 'string' && e.volumeId !== '' ? e.volumeId : null
+              if (vols && typeof vols.poolDirOf === 'function') {
+                if (vid) candidates.push(join(vols.poolDirOf(vid), name))
+                candidates.push(join(vols.poolDirOf(null), name))
+              }
+              candidates.push(join(this.fileIndexPoolDir(fi), name))
+              for (const c of candidates) {
+                if (existsSync(c)) return c
+              }
+            }
+            /* legacy 条目可能带着相对路径（legacyPath），resolvePhysical 未命中时
+             * 用索引里记录的老库根 + 项目 + 相对路径再找一次，确保老文件可读。 */
+            const legacy = e as { legacyPath?: unknown; legacyRoot?: unknown }
+            if (typeof legacy.legacyPath === 'string' && legacy.legacyPath !== '') {
+              try {
+                const { isAbsolute, resolve: presolve } = await import('node:path')
+                const root = typeof legacy.legacyRoot === 'string' && legacy.legacyRoot !== ''
+                  ? legacy.legacyRoot : this.dataRoot
+                const candidate = isAbsolute(legacy.legacyPath)
+                  ? legacy.legacyPath : presolve(root, project, legacy.legacyPath)
+                if (existsSync(candidate)) return candidate
+              } catch { /* 老路径解析失败 → 继续回落原物理布局 */ }
+            }
+            /* 老文件（00-总览.md）实测：条目 source='pool'、物理名是 32hex，但字节
+             * 落在**外挂卷** `<卷根>/.pool/<id>.<ext>`，条目没带 volumeId，
+             * resolvePhysical 只探默认池就返回不存在的路径 → download/preview 404。
+             * 挂载卷数量有限，按物理名在各卷池里补探一次（只读 existsSync，零写入），
+             * 既有默认池/新格式路径优先，不受影响。 */
+            if (typeof e.physicalId === 'string' && PHYSICAL_ID_RE.test(e.physicalId)) {
+              try {
+                const volsFull = (this as unknown as { ctx?: { reflect?: { get?: (k: string, d?: unknown) => unknown } } })
+                  .ctx?.reflect?.get?.('volumes', false) as { roots?: () => string[] } | undefined
+                const ext = extOfName(rel)
+                const name = e.physicalId + (ext ? '.' + ext : '')
+                for (const root of volsFull?.roots?.() ?? []) {
+                  for (const dir of [join(root, '.pool'), root]) {
+                    const candidate = join(dir, name)
+                    if (existsSync(candidate)) return candidate
+                  }
+                }
+              } catch { /* 卷服务异常 → 按原逻辑回落 */ }
             }
           }
         } catch { /* 索引异常 → 回落物理布局 */ }
@@ -1734,7 +1825,11 @@ export class PrivHubStore extends Service {
       try {
         const vp = joinVirtualPath(subPath, name)
         const dup = typeof fi.getByPath === 'function' ? fi.getByPath(project, vp) : null
-        if (dup) return false
+        /* 2026-11-27：回收站条目（trashed / deleted-pending）不应占住路径——
+         * 否则软删同名目录后无法重建，UI 冲突场景也建立不起来（F 组 P0-4）。
+         * 只有仍在主线（未删）的同名条目才算真冲突。 */
+        const inTrash = dup && (dup.trashed === true || dup.status === 'deleted-pending')
+        if (dup && !inTrash) return false
         const created = fi.createDir(project, vp)
         if (created !== null && created !== undefined) return true
       } catch { /* 索引异常 → 回落物理目录 */ }
@@ -1796,12 +1891,34 @@ export class PrivHubStore extends Service {
 
   /* ---------- 回收站 ---------- */
 
-  /** 载入回收站记录列表（D4：损坏时隔离存证并抛错，不静默当空）。 */
+  /**
+   * 载入回收站记录列表（D4：损坏时隔离存证并抛错，不静默当空）。
+   * J3 拆分后：回收站记录【权威归 privhub-project】；本方法保留为兼容层——
+   * J3 已挂载时委托其 loadTrash（同一份 data/trash.json，数据不迁移），
+   * 未挂载时回退下方原实现。签名不变（全仓 trash/admin-acl/shell 等在用）。
+   */
   async loadTrash(): Promise<TrashRecord[]> {
+    const j3 = this.projectOrNull()
+    if (j3 && typeof j3.loadTrash === 'function') {
+      try { return await j3.loadTrash() as TrashRecord[] } catch { /* J3 故障 → 回退本实现 */ }
+    }
     return readJsonStore<TrashRecord[]>(this.ctx.storage, this.trashFile, [])
   }
   async saveTrash(list: TrashRecord[]): Promise<void> {
+    const j3 = this.projectOrNull()
+    if (j3 && typeof j3.saveTrash === 'function') {
+      try { await j3.saveTrash(list); return } catch { /* J3 故障 → 回退本实现 */ }
+    }
     await this.atomicWrite(this.trashFile, JSON.stringify(list, null, 2))
+  }
+
+  /** J3 兼容层入口：reflect 取 ctx.project（不 inject，避免 core↔J3 成环）。 */
+  private projectOrNull(): { loadTrash?: () => Promise<unknown>; saveTrash?: (list: unknown) => Promise<void>; trashList?: (u: unknown, p?: string) => Promise<TrashRecord[]> } | null {
+    try {
+      const p = (this.ctx as unknown as { reflect?: { get?: (n: string, s?: boolean) => unknown } })
+        .reflect?.get?.('project', false) as { loadTrash?: () => Promise<unknown> } | undefined
+      return p ?? null
+    } catch { return null }
   }
 
   /** 软删除：把项目内条目移入 .trash，并记一条回收站记录。

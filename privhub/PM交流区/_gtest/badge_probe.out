@@ -1,0 +1,3 @@
+﻿AFTER-ENTER {"nav": {"project": "privhub", "activeView": "files", "entries": 51}, "badges": {"trash": 2}, "scenes": [{"t": "🗄️|文件|2", "cls": "ph-scene on"}, {"t": "⋯|更多|2", "cls": "ph-scene more"}], "crumb": ["总览", "›", "privhub"]}
+AFTER-SELECT {"nav": {"project": "privhub", "activeView": "files", "entries": 53}, "badges": {"trash": 2}, "scenes": [{"t": "🗄️|文件|2", "cls": "ph-scene on"}, {"t": "⋯|更多|2", "cls": "ph-scene more"}], "crumb": ["总览", "›", "privhub"]}
+ISSUES: ['404 http://127.0.0.1:3180/privhub/api/cap/me', '404 http://127.0.0.1:3180/privhub/api/dashboard/overview']

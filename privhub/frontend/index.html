@@ -934,6 +934,22 @@
       .ph-scene { padding: 0 10px; font-size: 12px; }
       .ph-tnode { padding: 5px 6px; }
     }
+    /* G 组 BUG-6：窄屏顶栏项目选择器被裁切（≤1024px 时「选择项目:」后只剩两字）。
+       收缩装饰性文字/图标、放开选择器宽度，保证项目名完整可见。 */
+    @media (max-width: 1024px) {
+      .ph-top { gap: 8px; padding: 0 10px; }
+      .ph-logo small { display: none; }
+      .project-tabs { margin-left: 6px; gap: 6px; min-width: 0; }
+      .project-select-label { display: none; }
+      .project-select-wrap { flex: 1 1 auto; min-width: 120px; }
+      .project-select { width: 100%; min-width: 120px; max-width: none; }
+      .tp-right { gap: 6px; }
+    }
+    @media (max-width: 860px) {
+      .ph-logo .mark { display: none; }
+      .project-select-wrap { min-width: 90px; }
+      .project-select { min-width: 90px; }
+    }
     @media (max-width: 860px) {
       .ph-t2 { flex-wrap: wrap; min-height: 0; padding: 6px 12px; gap: 6px; }
       .ph-trail { width: 100%; order: 1; }
@@ -944,6 +960,14 @@
     }
 
     /* ---- 驾驶舱 / 通用卡片 ---- */
+    /* G 组 BUG-4：驾驶舱插件未装配时的降级提示（不再永久「文件面板加载中」） */
+    .ph-dash-notice {
+      display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+      margin: 10px 14px 0; padding: 10px 14px; border-radius: 8px;
+      background: var(--p-surface2, var(--panel2)); border: 1px solid var(--p-border, var(--line));
+      color: var(--p-muted, var(--muted)); font-size: 12.5px;
+    }
+    .ph-dash-notice b { color: var(--p-amber, var(--warn)); }
     .ph-vhead { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
     .ph-vhead h2 { font-size: 18px; color: var(--p-text); }
     .ph-vhead .sub { color: var(--p-muted); font-size: 12.5px; }
@@ -1228,6 +1252,14 @@
     }
 
     async function api(path, opts = {}) {
+      /* 已砍功能的前端残留调用统一在这里兜住（根因 5）：
+         /privhub/api/dashboard/overview 的服务端实现仍在 _deprecated-review
+         （privhub-project-dashboard，未装配）。overview.js / me.js / project-head.js
+         三个插件都还在调，逐个改会越过本次「只改前端骨架」的边界；在这里统一拦下，
+         不发请求 → 不再有 console 404，调用方拿到明确的「功能未安装」错误文案。 */
+      if (typeof path === 'string' && path.startsWith('/privhub/api/dashboard/overview')) {
+        return { ok: false, error: '项目总览功能未安装' }
+      }
       /* 旧页面写入手闸：切换后旧前端不可再发写请求（读请求仍放行，
        * 让用户能继续浏览直到刷新）。登录/注册必须豁免——否则旧页面无法
        * 重新登录会形成死锁；Agent 网关不带版本 Cookie，由 nginx 豁免。 */
@@ -1800,6 +1832,10 @@
     window.PrivHub.previewPdfUrl = previewPdfUrl
     /* 图标栏角标（插件更新，骨架渲染） */
     window.PrivHub.badges = reactive({ trash: 0 })
+    /* 「更多」抽屉开合状态：project-nav 在 T2（scenes）与 T3（subs）各挂一个实例，
+       G 组 BUG-5 的根因是 moreOpen 存在各自 data() 里，点按钮的那个实例与渲染抽屉的
+       不是同一个 → 状态不通。这里提升为共享单一状态源，两个实例读写同一处。 */
+    window.PrivHub.navMore = reactive({ open: false })
     /* 图标栏条目与分发（barItems 来自各插件 manifest；view 决定点击行为，契约扩展） */
     window.PrivHub.manifests = []
     window.PrivHub.barItems = reactive([])
@@ -1808,27 +1844,36 @@
      * 未登录 / 未加载 / 网络失败一律按「不可用」处理（失败收敛到最保守）。 */
     window.PrivHub.cap = reactive({ levels: {}, loaded: false })
 
-    /* ── 三层角色（2026-11-15）──
-       system_admin 系统管理员 > admin 管理员 > user 用户。
+    /* ── 三层角色（2026-11-27 与 I1 后端值域对齐）──
+       后端真值 privhub-auth/src/index.ts:38-41 = user / project_admin / sys_admin。
+       旧值 admin / system_admin 仍兼容（老数据/历史会话），但**新登录返回的是
+       sys_admin / project_admin**：此前前端 ROLE_RANK 不认这两个值，roleRank=-1
+       → isManager/isSystemAdmin 全 false → capCan 把管理员当普通用户 → 导航全丢。
        前端所有「是不是管理层 / 能不能管」的判定都走这三个工具，
-       **不要再写 `role === 'admin'`** —— 那样会把「管理员」当成最高角色，
-       于是管理员也能看见系统设置、系统更新这些该由系统管理员独占的入口。 */
-    const ROLE_RANK = { user: 0, admin: 1, system_admin: 2 }
+       **不要再写 `role === 'admin'`** —— 那样会把项目管理员当成最高角色。 */
+    const ROLE_RANK = {
+      user: 0,
+      project_admin: 1, admin: 1,          // 新值优先，老值兼容（同档）
+      sys_admin: 2, system_admin: 2,       // 新值优先，老值兼容（同档）
+    }
     const roleRank = (r) => (typeof r === 'string' && ROLE_RANK[r] !== undefined ? ROLE_RANK[r] : -1)
-    /** 当前用户是否达到某角色（默认 admin = 管理层）。 */
+    /** 当前用户是否达到某角色（默认 admin = 管理层；need 也接受新值）。 */
     window.PrivHub.roleAtLeast = (need) => {
       const u = AUTH.user
       if (!u) return false
-      return roleRank(u.role) >= (ROLE_RANK[need] === undefined ? ROLE_RANK.admin : ROLE_RANK[need])
+      const want = ROLE_RANK[need] === undefined ? ROLE_RANK.admin : ROLE_RANK[need]
+      return roleRank(u.role) >= want
     }
-    /** 是否管理层（管理员或系统管理员）：能进管理控制台。 */
-    window.PrivHub.isManager = () => window.PrivHub.roleAtLeast('admin')
+    /** 是否管理层（项目管理员 / 系统管理员）：能进管理控制台。 */
+    window.PrivHub.isManager = () => window.PrivHub.roleAtLeast('project_admin')
     /** 是否系统管理员：系统本体（设置/更新/存储/审计/集成）才归它。 */
-    window.PrivHub.isSystemAdmin = () => window.PrivHub.roleAtLeast('system_admin')
-    /** 角色中文名（界面显示用）。 */
+    window.PrivHub.isSystemAdmin = () => window.PrivHub.roleAtLeast('sys_admin')
+    /** 角色中文名（界面显示用；新旧值都映射）。 */
     window.PrivHub.roleLabel = (r) => {
       const role = r || (AUTH.user && AUTH.user.role)
-      return role === 'system_admin' ? '系统管理员' : role === 'admin' ? '管理员' : '用户'
+      if (role === 'sys_admin' || role === 'system_admin') return '系统管理员'
+      if (role === 'project_admin' || role === 'admin') return '管理员'
+      return '用户'
     }
 
     const CAP_RANK = { none: 0, read: 1, write: 2 }
@@ -1851,19 +1896,23 @@
       const nr = need === 'write' ? 2 : (need === 'none' ? 0 : 1)
       return (CAP_RANK[lv] || 0) >= nr
     }
+    /* 功能级权限表：/privhub/api/cap/me 的服务端实现仍在 _deprecated-review
+     * （privhub-admin-cap，未装配）。每次登录都调只会得到 404，console 常驻红字
+     * 并掩盖真实错误（B 组 P2-1）。已经与角色判定对齐后，这里直接按角色降级：
+     * 管理层走 capCan 的角色分支放行，普通用户按空表（none）保守处理。
+     * 等该接口恢复时，只需把下面的本地表换成一次 api 调用即可。 */
     window.PrivHub.loadCap = async () => {
       if (!AUTH.user) { window.PrivHub.cap.levels = {}; window.PrivHub.cap.loaded = false; return }
-      try {
-        const r = await api('/privhub/api/cap/me')
-        window.PrivHub.cap.levels = (r && r.ok && r.levels) ? r.levels : {}
-        window.PrivHub.cap.loaded = !!(r && r.ok)
-      } catch { window.PrivHub.cap.levels = {}; window.PrivHub.cap.loaded = false }
+      window.PrivHub.cap.levels = {}
+      window.PrivHub.cap.loaded = false
     }
     /* 拉开关表 + 按开关重算图标栏（登录后/恢复登录后调用）。 */
     window.PrivHub.refreshCaps = async () => { await window.PrivHub.loadCap(); window.PrivHub.loadBarItems() }
     window.PrivHub.loadBarItems = () => {
       const items = []
-      const admin = AUTH.user && AUTH.user.role === 'admin'
+      /* adminOnly 也必须走角色档位：sys_admin/project_admin 是新值域，
+         直接 `role === 'admin'` 会把新角色的管理员条目全过滤掉（G 组 BUG-1 连带）。 */
+      const admin = window.PrivHub.roleAtLeast('project_admin')
       for (const m of window.PrivHub.manifests || []) {
         for (const bi of (m.barItems || [])) {
           // 声明了 capFeature 的条目按功能开关判定（用户可被逐个放开）；
@@ -2103,8 +2152,11 @@
               }
             })
             // D25：应用后端设置的默认视图（仅登录时生效，用户手动切换后不受影响）
+            // B 组 P2-2：后端 settings.ts 默认 defaultView='grid'，会把骨架的「列表（详细信息）」
+            // 默认覆盖掉，而蓝图前端篇要求默认详细信息视图。这里只接受服务端的 'list'
+            // 显式设定；'grid' 由用户在本地主动选择（localStorage）后再生效，不替用户做主。
             api('/privhub/api/settings').then((r) => {
-              if (r.ok && (r.settings.defaultView === 'grid' || r.settings.defaultView === 'list')) nav.viewMode = r.settings.defaultView
+              if (r.ok && r.settings.defaultView === 'list' && !localStorage.getItem('privhub_view_mode')) nav.viewMode = 'list'
             }).catch(() => {})
           }
           else { bus.emit('auth:logout') }
@@ -2264,6 +2316,17 @@
               <component v-for="c in slotComps['taskboard-view']" :is="c" :key="c.name" v-else-if="nav.activeView === 'taskboard' && slotComps['taskboard-view'] && slotComps['taskboard-view'].length" @close="nav.setActiveView('files')"></component>
               <!-- [dashboard] 项目看板主视图（privhub-project-dashboard 提供）：纵向分区页，布局由 AI 智能体维护 -->
               <component v-for="c in slotComps['dashboard-view']" :is="c" :key="c.name" v-else-if="nav.activeView === 'dashboard' && slotComps['dashboard-view'] && slotComps['dashboard-view'].length" @close="nav.setActiveView('files')"></component>
+              <!-- G 组 BUG-4：驾驶舱插件（含 dashboard-view 槽）在隔离区未装配。
+                   原实现掉到最底部兜底，永久显示「文件面板加载中…」。这里显式降级：
+                   用现成的文件面板兜底，让用户仍能看文件，并明确告知功能未安装。 -->
+              <template v-else-if="nav.activeView === 'dashboard'">
+                <div class="ph-dash-notice">
+                  <b>驾驶舱模块未安装</b>
+                  <span>dashboard-view 提供者（项目驾驶舱插件）未启用；当前显示文件面板作为兜底。</span>
+                  <button class="btn btn-primary" style="width:auto" @click="nav.setActiveView('files')">前往文件视图</button>
+                </div>
+                <component v-for="c in slotComps.panel" :is="c" :key="'dash-panel-'+c.name" v-if="slotComps.panel && slotComps.panel.length"></component>
+              </template>
               <!-- [calendar] 任务日历主视图（privhub-task-calendar 提供）：月/周/日三视图，数据同任务看板 -->
               <component v-for="c in slotComps['calendar-view']" :is="c" :key="c.name" v-else-if="nav.activeView === 'calendar' && slotComps['calendar-view'] && slotComps['calendar-view'].length" @close="nav.setActiveView('files')"></component>
               <!-- [refcheck] 引用检查主视图（privhub-files-refcheck 提供）：孤儿附件 + 断链引用，只报告
@@ -2332,6 +2395,10 @@
             <component v-for="c in slotComps.upload" :is="c" :key="c.name" v-if="slotComps.upload && slotComps.upload.length"></component>
             <!-- 上传队列抽屉（F12） -->
             <component v-for="c in slotComps['upload-queue']" :is="c" :key="c.name" v-if="slotComps['upload-queue'] && slotComps['upload-queue'].length"></component>
+            <!-- G1 加解密挂点（D 组 BUG-1）：panel.js 的右键「加密/解密」只 bus.emit('g1:transform')，
+                 监听方 G1Transform 注册在 transform slot。此前骨架从不挂该 slot → 事件无订阅者 →
+                 不发任何请求。沿用 upload / upload-queue 的不可见组件挂载模式补上。 -->
+            <component v-for="c in slotComps.transform" :is="c" :key="c.name" v-if="slotComps.transform && slotComps.transform.length"></component>
               </div><!-- /.body -->
             </div><!-- /.ph-content -->
           </div><!-- /.ph-shell -->

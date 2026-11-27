@@ -21,7 +21,7 @@
  * @module privhub-admin-console/client/panels
  */
 
-import { api } from './deps.js'
+import { api, nav } from './deps.js'
 import { adminState } from './store.js'
 import { adminToast } from './toast.js'
 import { confirmAction } from './confirm.js'
@@ -187,20 +187,22 @@ const OverviewPanel = {
           key: 'content', target: 'content/trash', icon: '🗂️', label: '内容治理',
           count: num(trash, (d) => (Array.isArray(d.trash) ? d.trash.length : null)), unit: '条待处理',
           desc: '标签 · 模板 · 发布 · 回收站',
-          also: [['content/tags', '标签'], ['content/templates', '模板'], ['content/publish', '发布链接'], ['content/trash', '回收站']],
+          /* G16 槽位裁剪：标签 / 模板已废弃，从概览直达按钮撤下（路由保留 hidden）。 */
+          also: [['content/publish', '发布链接'], ['content/trash', '回收站']],
         },
         {
           key: 'ops', target: 'ops/storage', icon: '⚙️', label: '系统运维',
           count: volList ? volList.length : null, unit: '个存储卷',
           desc: '存储 · 迁移 · 更新 · 自检',
           volFiles,
-          also: [['ops/storage', '存储'], ['ops/doctor', '系统自检'], ['ops/watermark', '水印']],
+          /* G16 槽位裁剪：水印入口已废弃，从概览直达按钮撤下。 */
+          also: [['ops/storage', '存储'], ['ops/doctor', '系统自检']],
         },
         {
           key: 'audit', target: 'ops/audit', icon: '🧾', label: '审计日志',
           count: auditTotal, unit: '条记录',
           desc: '只追加可追溯的操作记录',
-          also: [['ops/audit', '审计日志'], ['ops/webhook', 'Webhook']],
+          also: [['ops/audit', '审计日志'], ['webhook', 'Webhook']],
         },
       ]
       this.recent = recent.ok && Array.isArray(recent.data.entries) ? recent.data.entries.slice(0, 5) : []
@@ -278,84 +280,177 @@ const OverviewPanel = {
   `,
 }
 
-/* ==================== 项目权限（用户 × 项目矩阵） ==================== */
+/* ==================== 项目成员管理（G16 · 蓝图 P0-2） ====================
+ * 从原「只读用户×项目矩阵」升级为可操作的项目成员管理区：
+ *   选项目 → 列出该项目成员（含 sys_admin/project_admin 全过）→ 加入用户 / 设可见·可编辑 / 移除。
+ *   服务端 /privhub/api/shell/project-members 负责 I2.setRule + I4 记账 + 防孤儿。
+ * 用户仍在「用户管理」里建号/停用/改全局角色；这里只管「用户 × 项目」这一维。
+ */
 const ProjectsPanel = {
   name: 'admin-projects-panel',
-  components: { AdminSkeleton, AdminErrorState, AdminEmptyState, AdminDataTable },
+  components: { AdminSkeleton, AdminErrorState, AdminEmptyState },
   data() {
-    return { loading: true, error: '', users: [], projects: [], q: '', onlyAdmins: false }
+    return {
+      loading: true, error: '',
+      project: '', projects: [], members: [], admins: 0,
+      q: '', addUser: '', addPerm: 'view', busy: '', hint: '',
+    }
   },
   computed: {
-    columns() {
-      return [
-        { key: 'username', label: '用户名', width: '160px', nowrap: true },
-        { key: 'displayName', label: '显示名', width: '150px', nowrap: true },
-        { key: 'role', label: '角色', width: '110px', nowrap: true, render: (r) => (window.PrivHub && window.PrivHub.roleLabel ? window.PrivHub.roleLabel(r.role) : r.role) },
-        { key: 'projects', label: '可访问项目', render: (r) => (r.projects || []).join('、') || '（无）' },
-      ]
+    filtered() {
+      const kw = String(this.q || '').trim().toLowerCase()
+      return kw
+        ? this.members.filter((m) => String(m.username || '').toLowerCase().includes(kw) || String(m.displayName || '').toLowerCase().includes(kw))
+        : this.members
     },
-    rows() {
-      const kw = this.q.trim().toLowerCase()
-      let list = this.users
-      if (this.onlyAdmins) list = list.filter((u) => u.role === 'admin' || u.role === 'system_admin')
-      if (kw) {
-        list = list.filter((u) =>
-          String(u.username || '').toLowerCase().includes(kw) ||
-          String(u.displayName || '').toLowerCase().includes(kw) ||
-          (u.projects || []).some((p) => String(p).toLowerCase().includes(kw)))
-      }
-      return list.map((u) => ({ ...u, id: u.username }))
+    /** 可加入的下拉：还没在该项目里的用户（仅按名本地过滤，见第一期搜索降级）。 */
+    addable() {
+      const kw = String(this.addUser || '').trim().toLowerCase()
+      const ids = new Set(this.members.map((m) => m.username))
+      return (this.allUsers || [])
+        .filter((u) => !ids.has(u.username))
+        .filter((u) => !kw || String(u.username || '').toLowerCase().includes(kw) || String(u.displayName || '').toLowerCase().includes(kw))
+        .slice(0, 20)
     },
+  },
+  watch: {
+    project() { void this.loadMembers() },
   },
   methods: {
     relTime,
+    roleLabel(r) { return (window.PrivHub && window.PrivHub.roleLabel ? window.PrivHub.roleLabel(r) : r) || r },
     async load() {
       this.loading = true
       this.error = ''
-      const [u, p] = await Promise.all([get('/privhub/api/admin/users'), get('/privhub/api/projects')])
-      if (!u.ok) {
-        this.error = u.error === '仅管理员' ? '仅管理员可查看项目权限（当前账号不是管理员）' : (u.error || '用户列表读取失败')
-        this.loading = false
+      /* 项目清单沿用既有接口；成员清单走新后端（I1/I2/I4）。 */
+      const [p, u, m] = await Promise.all([
+        get('/privhub/api/projects'),
+        get('/privhub/api/admin/users'),
+        /* F-P2-6：把当前项目上下文带给后端，避免面板默认选中 .pool 等内部目录。 */
+        get('/privhub/api/shell/project-members?project=' + encodeURIComponent(nav.project || '')),
+      ])
+      this.allUsers = u.ok ? (u.data.users || []) : []
+      if (m.ok) {
+        this.projects = m.data.projects || []
+        this.project = m.data.project || this.project
+        this.applyMembers(m.data)
+      } else {
+        this.projects = p.ok ? (p.data.projects || []) : []
+        this.project = this.project || this.projects[0] || ''
+        this.error = m.error === '仅管理员' ? '仅管理员可管理项目成员（当前账号不是管理员）' : (m.error || '成员清单读取失败')
+      }
+      this.loading = false
+      if (!this.project) return
+      if (m.ok && this.project === m.data.project) return
+      await this.loadMembers()
+    },
+    applyMembers(data) {
+      this.members = data.members || []
+      this.admins = typeof data.admins === 'number' ? data.admins : this.members.filter((m) => m.isManager).length
+    },
+    async loadMembers() {
+      if (!this.project) { this.members = []; return }
+      this.error = ''
+      const r = await get('/privhub/api/shell/project-members?project=' + encodeURIComponent(this.project))
+      if (!r.ok) { this.error = r.error || '成员清单读取失败'; return }
+      this.applyMembers(r.data)
+    },
+    /** 统一变更入口：add / perm / remove 都走同一后端 + 记账。 */
+    async mutate(action, username, perm) {
+      if (this.busy) return
+      if (action === 'remove') {
+        const ok = await confirmAction({
+          title: '移出项目',
+          message: '确认把「' + username + '」从项目「' + this.project + '」移出？该用户将立即失去此项目的访问权限。',
+          confirmText: '移 出', danger: true,
+        })
+        if (!ok) return
+      }
+      this.busy = action + ':' + username
+      const r = await send('/privhub/api/shell/project-members', {
+        method: 'POST',
+        body: JSON.stringify({ project: this.project, username, action, perm }),
+      })
+      this.busy = ''
+      if (!r.ok) {
+        adminToast(r.error || '操作失败', 'error', 4200)
         return
       }
-      this.users = u.data.users || []
-      this.projects = p.ok ? (p.data.projects || []) : []
-      this.loading = false
+      adminToast(
+        action === 'add' ? '已加入项目（可见/可编辑：' + (perm === 'edit' ? '可编辑' : '可见') + '）'
+          : action === 'perm' ? '权限已更新' : '已移出项目',
+      )
+      this.hint = ''
+      await this.loadMembers()
     },
-    grantHint() {
-      // 修改归属仍需走「用户管理」既有界面 —— 本阶段不新增后端接口，也不复制一份编辑逻辑
-      adminToast('分配项目权限请在「用户管理」中编辑该用户', 'info', 3200)
-      openAdminRoute('access/users')
+    addMember(item) {
+      const name = (item && item.username) || this.addUser.trim()
+      if (!name || !this.project) return
+      void this.mutate('add', name, this.addPerm)
+      this.addUser = ''
     },
   },
   mounted() { void this.load() },
   template: `
     <div class="ad-panel">
       <div class="ad-filterbar">
-        <input class="ad-input" v-model="q" type="search" placeholder="搜索用户名 / 显示名 / 项目" aria-label="搜索" />
-        <label class="ad-check"><input type="checkbox" v-model="onlyAdmins" /> 只看管理员</label>
-        <span class="ad-dim">共 {{ rows.length }} / {{ users.length }} 个用户 · {{ projects.length }} 个项目</span>
+        <label class="ad-dim">项目：</label>
+        <select class="ad-input" v-model="project" aria-label="选择项目" style="max-width:260px">
+          <option v-for="p in projects" :key="p" :value="p">{{ p }}</option>
+        </select>
+        <span class="ad-dim">{{ members.length }} 名成员 · {{ admins }} 名管理员</span>
       </div>
-      <AdminSkeleton v-if="loading" variant="rows" :rows="8"></AdminSkeleton>
+      <AdminSkeleton v-if="loading" variant="rows" :rows="6"></AdminSkeleton>
       <AdminErrorState v-else-if="error" :message="error" @retry="load"></AdminErrorState>
-      <AdminEmptyState
-        v-else-if="!rows.length"
-        icon="📁"
-        title="没有匹配的用户"
-        desc="调整搜索条件，或在「用户管理」中新增用户并分配项目。"
-        action-text="前往用户管理"
-        @action="openAdminRoute('access/users')"
-      ></AdminEmptyState>
       <template v-else>
-        <AdminDataTable :columns="columns" :rows="rows" row-key="id" clickable @row-click="grantHint"></AdminDataTable>
+        <!-- 加入区：按名字选人（第一期只按名本地过滤，不做全局搜索） -->
+        <div class="ad-section-card">
+          <div class="ad-section-card-head"><span class="ad-section-card-title">➕ 将用户加入项目</span></div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <input class="ad-input" v-model="addUser" type="search" placeholder="输入用户名 / 显示名查找" aria-label="查找待加入用户" style="max-width:240px" />
+            <select class="ad-input" v-model="addPerm" aria-label="访问级别" style="width:auto">
+              <option value="view">可见</option>
+              <option value="edit">可编辑</option>
+            </select>
+            <button class="ad-btn ad-btn-sm ad-btn-primary" :disabled="!project || !!busy" @click="addMember(addable[0])">加入</button>
+          </div>
+          <div v-if="addUser && addable.length" class="ad-dim" style="margin-top:6px">
+            匹配：
+            <button v-for="u in addable" :key="u.username" class="ad-ov-link" :disabled="!!busy" @click="addMember(u)">{{ u.displayName }} (@{{ u.username }})</button>
+          </div>
+          <div v-else-if="addUser && !addable.length" class="ad-dim" style="margin-top:6px">没有匹配的用户（或全部已在项目中）。账号请先在「用户管理」里创建。</div>
+        </div>
+
+        <!-- 成员列表 -->
+        <div class="ad-section-card" style="margin-top:12px">
+          <div class="ad-section-card-head">
+            <span class="ad-section-card-title">👥 项目成员 · {{ project || '（未选项目）' }}</span>
+            <input class="ad-input" v-model="q" type="search" placeholder="仅按名筛选" aria-label="按名筛选成员" style="max-width:180px" />
+          </div>
+          <div v-for="m in filtered" :key="m.username" class="ad-kv" style="align-items:center">
+            <span class="ad-kv-k">{{ m.displayName }} (@{{ m.username }}) <span v-if="m.isManager" class="ad-chip on">管理员</span></span>
+            <span class="ad-kv-v" style="display:flex;gap:8px;align-items:center">
+              <select class="ad-input" :value="m.perm" aria-label="访问级别"
+                      :disabled="!!busy" @change="mutate('perm', m.username, $event.target.value)" style="width:auto">
+                <option value="view">可见</option>
+                <option value="edit">可编辑</option>
+              </select>
+              <button class="ad-btn ad-btn-sm ad-btn-danger" :disabled="!!busy" @click="mutate('remove', m.username)">移出</button>
+            </span>
+          </div>
+          <AdminEmptyState v-if="!filtered.length" icon="👤" title="没有成员" desc="用上方「加入」把用户加进该项目。"></AdminEmptyState>
+        </div>
+
         <div class="ad-hint-block">
-          这是<strong>只读视图</strong>：矩阵数据来自现有「用户管理」接口，用于一眼看清谁能访问哪些项目。
-          修改归属请点任意一行跳到「用户管理」编辑（本阶段不新增后端接口）。
+          成员资格存在账号的「可访问项目」里；可见/可编辑写进 I2 规则并由 I4 记账。
+          「可见」只读，「可编辑」可改项目内文件。<strong>防孤儿</strong>：移除后项目将失去全部管理员时会被拒绝。
+          系统管理员对项目天然全过，不计入可移除的管理员名额。
         </div>
       </template>
     </div>
   `,
 }
+
 
 /* ==================== 发布链接（管理全部免登录分享链接） ====================
  * 本页用【列表-详情主从布局】（需求 §4）：左列表 320px（可拖拽 280–480）、右详情自适应；
@@ -598,7 +693,7 @@ const BackupPanel = {
   `,
 }
 
-/* ==================== 水印配置（第一阶段只读） ==================== */
+/* ==================== 水印配置（第一阶段只读·已裁剪入口） ==================== */
 const WatermarkPanel = {
   name: 'admin-watermark-panel',
   components: { AdminSkeleton, AdminErrorState, AdminEmptyState },
@@ -646,304 +741,10 @@ const WatermarkPanel = {
   `,
 }
 
-/* ==================== 存储迁移（v6 改造：老库 → 新扁平池） ==================== */
-
-/**
- * 老库迁移面板。
- *
- * ## 为什么做成「两遍」而不是「一次性搬家」
- *
- * 用户的真实场景是：老库在 E 盘，新装 PrivHub 把数据位置设到 F 盘。如果
- * 「一次性搬」，中途断电就会留下半新半旧、两边都不完整的库 —— 而用户手里
- * 只有这一份数据。所以拆成两遍：
- *
- *   ① 只读扫描：把老库的层级/文件名/大小登记进索引（不碰字节，很快）；
- *   ② 空闲慢搬：逐条复制到新扁平池，完成一条改一条索引。
- *
- * 任何时刻打断，老库都还是完整的原样；重跑只会重搬没搬完的。
- *
- * ## 安全约定
- *
- * - **绝不删除老库源文件**（搬完由管理员手动处理）；
- * - 默认低并发，避免占满磁盘 IO；
- * - 逐条记录失败，不因单个文件失败而中断整批。
+/* ==================== 存储迁移（2026-11-24 双轨合一已退役） ====================
+ * MigratePanel（老库迁移面板）已随旧 legacy 路由一并退役：
+ * 存储搬迁统一走『存储运维（超管）』页（privhub-store-ops）。
  */
-const MigratePanel = {
-  name: 'admin-migrate-panel',
-  components: { AdminSkeleton, AdminErrorState, AdminEmptyState },
-  data() {
-    return {
-      loading: true,
-      error: '',
-      oldRoot: '',
-      computeSha: false,
-      status: null,
-      busy: '',
-      lastResult: '',
-      /** 扫描返回的提示（就地迁移等）；空串表示没有提示。 */
-      lastWarning: '',
-      /** 搬运目标卷 id（'' = 默认库根）。 */
-      targetVolumeId: '',
-      /** 可选的目标卷列表（从 /volumes/list 取）。 */
-      volumes: [],
-      /* 轮询句柄：迁移是后台慢任务，页面靠轮询看进度。 */
-      pollTimer: null,
-    }
-  },
-  computed: {
-    pct() {
-      const s = this.status
-      if (!s || !s.total) return 0
-      return Math.min(100, Math.round((s.migrated / s.total) * 100))
-    },
-    pending() {
-      const s = this.status
-      if (!s) return 0
-      return Math.max(0, (s.total || 0) - (s.migrated || 0))
-    },
-    /** 除了系统库根之外，有没有别的卷可选（没有就提示"先挂卷"）。 */
-    targetVolMissing() {
-      const sys = new Set([''])
-      return !this.volumes.some((v) => v && !v.isSystemRoot && sys.has(v.id) === false)
-    },
-    /** 当前选中的目标卷（用于提示"将搬到 X"）。 */
-    targetVol() {
-      if (!this.targetVolumeId) return null
-      return this.volumes.find((v) => v.id === this.targetVolumeId) || null
-    },
-    totalsText() {
-      const s = this.status
-      if (!s) return '—'
-      return '共 ' + (s.total || 0) + ' 条 · 已搬 ' + (s.migrated || 0) + ' · 待搬 ' + this.pending
-        + (s.failed ? ' · 失败 ' + s.failed : '')
-    },
-    /**
-     * 「上次搬完是什么时候」——2026-11-16 补。
-     *
-     * 为什么需要：搬运完成后 `待搬` 恒为 0，用户再点一次「开始搬运」时
-     * 界面数字**一点变化都没有**，看起来就像「点了没反应/没搬」。
-     * 实测就发生过这种误判（其实 11/13 就搬完了，老库密文仍保留在盘上）。
-     * 把「上次完成时间」显出来，用户才能分清「已完成」与「没执行」。
-     */
-    finishedText() {
-      const s = this.status
-      if (!s) return ''
-      const t = s.migratedAt || s.finishedAt
-      if (!t) return ''
-      const d = new Date(t)
-      if (Number.isNaN(d.getTime())) return ''
-      const p = (n) => String(n).padStart(2, '0')
-      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
-    },
-    /**
-     * 已完成时给一句明确结论，而不是让用户自己从数字里猜。
-     * 同时点明「老库源文件仍在」—— 这是本功能的既定行为（绝不删源），
-     * 但不说清会让人以为「没搬干净」。
-     */
-    doneHint() {
-      const s = this.status
-      if (!s) return ''
-      if (s.running) return ''
-      if (!s.total) return ''
-      if (this.pending > 0) return ''
-      return '全部已搬运完成' + (this.finishedText ? '（' + this.finishedText + '）' : '')
-        + '。老库里的原始文件**仍然保留在磁盘上**（本功能从不删除源文件），'
-        + '确认新库无误后可由你手动清理老库目录。'
-    },
-  },
-  methods: {
-    async load() {
-      this.loading = true
-      this.error = ''
-      const r = await get('/privhub/api/storage/legacy-status')
-      if (!r.ok) {
-        this.error = r.error || '迁移状态读取失败'
-        this.status = null
-      } else {
-        this.status = r.data
-      }
-      /* 可选目标卷：与「存储卷」段同一份数据，不另造名单。
-       * 拿不到就留空数组（下拉只有"默认库根"），不编造。 */
-      try {
-        const v = await get('/privhub/api/volumes/list')
-        this.volumes = (v.ok && v.data && Array.isArray(v.data.volumes)) ? v.data.volumes : []
-      } catch { this.volumes = [] }
-      this.loading = false
-      /* 有在跑的任务就继续轮询，跑完自动停。 */
-      if (this.status && this.status.running) this.startPoll()
-      else this.stopPoll()
-    },
-    startPoll() {
-      this.stopPoll()
-      this.pollTimer = setInterval(() => {
-        void get('/privhub/api/storage/legacy-status').then((r) => {
-          if (!r.ok) return
-          this.status = r.data
-          if (!r.data.running) this.stopPoll()
-        })
-      }, 2000)
-    },
-    stopPoll() {
-      if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null }
-    },
-    /** 第一遍：只读扫描老库，建立索引。不搬任何字节。 */
-    async scan() {
-      const root = String(this.oldRoot || '').trim()
-      if (!root) { adminToast('请先填写老库位置', 'error'); return }
-      const ok = await confirmAction({
-        title: '扫描老库',
-        message: '将只读遍历「' + root + '」，把它现有的目录层级与文件名登记进新库索引。\n\n'
-          + '这一遍不会移动、不会删除、也不会修改老库里的任何文件，可以随时中断或重复执行。',
-        confirmText: '开始扫描',
-      })
-      if (!ok) return
-      this.busy = 'scan'
-      const r = await send('/privhub/api/storage/legacy-scan', {
-        method: 'POST',
-        body: JSON.stringify({ oldRoot: root, computeSha: !!this.computeSha }),
-      })
-      this.busy = ''
-      if (!r.ok) { adminToast(r.error || '扫描失败', 'error'); return }
-      /* issue #4 · 4.3：扫描已后台化 —— 后端回 202 { started:true }（不再同步回
-       * scanned/created/updated）。复用本面板既有的轮询机制（load()/startPoll
-       * 轮询 GET /legacy-status），扫完 running=false 自动停。 */
-      if (r.data && r.data.started === false) {
-        this.lastResult = r.data.message || '没有可扫描的内容'
-        adminToast(this.lastResult, 'warn')
-        await this.load()
-        return
-      }
-      this.lastResult = '扫描已在后台执行' + (r.data.warning ? '（' + r.data.warning + '）' : '')
-        + (r.data.notice ? '。' + r.data.notice : '')
-      this.lastWarning = typeof r.data.warning === 'string' ? r.data.warning : ''
-      adminToast('扫描已启动，可在本页查看进度')
-      await this.load()
-    },
-    /** 第二遍：空闲把老库字节慢慢复制到新扁平池。 */
-    async migrate() {
-      const ok = await confirmAction({
-        title: '开始搬运',
-        message: '将把尚未迁移的文件逐条复制到 ' + (this.targetVol ? ('卷「' + this.targetVol.label + '」') : '默认库根') + '。\n\n'
-          + '· 加密文件会在搬运时自动解密，落到目标盘的是明文；\n'
-          + '· 默认低并发，不影响正常读写；\n'
-          + '· 随时可以暂停，断电也不会丢数据（已完成的不会重搬）；\n'
-          + '· 源文件（老库）不会被删除，搬完后由你手动处理。',
-        confirmText: '开始搬运',
-      })
-      if (!ok) return
-      this.busy = 'migrate'
-      const r = await send('/privhub/api/storage/legacy-migrate', {
-        method: 'POST',
-        body: JSON.stringify({ targetVolumeId: this.targetVolumeId || null }),
-      })
-      this.busy = ''
-      if (!r.ok) { adminToast(r.error || '启动搬运失败', 'error'); return }
-      /* 诚实反馈（2026-11-17 修）：后端在「没有待搬条目」时回 started:false + 说明，
-       * 以前这里无条件弹「搬运已启动」，把真相吞掉 —— 用户看到弹框却没有任何动作。
-       * 现在按 started 分支：没启动就如实讲原因，并提示「已在库里的文件请用库搬迁」。 */
-      if (r.data.started === false) {
-        this.lastResult = r.data.message || '没有待迁移的老库条目'
-        this.lastWarning = '这些文件可能早已搬进主库。要把库里的文件换盘 / 转明文，请用上方「🚚 库搬迁」，而不是老库迁移。'
-        adminToast(this.lastResult, 'warn')
-        await this.load()
-        return
-      }
-      adminToast('搬运已启动，可在本页查看进度')
-      await this.load()
-    },
-    async cancel() {
-      const r = await send('/privhub/api/storage/legacy-cancel', { method: 'POST', body: '{}' })
-      if (!r.ok) { adminToast(r.error || '取消失败', 'error'); return }
-      adminToast('已请求停止，当前文件搬完后会停下')
-      await this.load()
-    },
-  },
-  mounted() { void this.load() },
-  beforeUnmount() { this.stopPoll() },
-  template: `
-    <div class="ad-panel">
-      <AdminSkeleton v-if="loading" variant="card" :rows="3"></AdminSkeleton>
-      <AdminErrorState v-else-if="error" :message="error" @retry="load"></AdminErrorState>
-      <template v-else>
-        <div class="ad-section-card">
-          <div class="ad-section-card-head">
-            <span class="ad-section-card-title">📦 老库迁移 / 转明文</span>
-            <span class="ad-chip" :class="status && status.running ? 'on' : 'off'">
-              {{ status && status.running ? '搬运中' : '空闲' }}
-            </span>
-          </div>
-          <div class="ad-field">
-            <label class="ad-label">
-              老库位置（源）
-              <span class="ad-help" title="「老库」= 库根/默认地址，由程序固定解析（env PRIVHUB_DATA_FILES → config/store.json → 默认）。留空即用当前库根。也可以填外部老库的绝对路径（如 E:\\old\\data-files）。">ⓘ</span>
-            </label>
-            <input class="ad-input" v-model="oldRoot" :placeholder="status && status.dataFiles ? status.dataFiles : '留空 = 当前库根（默认地址）'" />
-            <div class="ad-dim" style="margin-top:4px">留空即用当前库根；要搬外部老库才需要填。</div>
-          </div>
-
-          <!-- 目标卷（2026-11-16 新增）：把源上的文件搬到哪块盘。
-               以前没有这个选择，字节只能落回默认池 —— 用户在新加的卷里
-               永远看不到文件，而界面照样报"搬移完成"。 -->
-          <div class="ad-field">
-            <label class="ad-label">
-              目标卷（搬到哪）
-              <span class="ad-help" title="选择要把文件搬到哪块存储卷。不选=默认库根。搬过去时若源是密文会自动解密。">ⓘ</span>
-            </label>
-            <select class="ad-input" v-model="targetVolumeId">
-              <option :value="''">默认库根（不换盘）</option>
-              <option v-for="v in volumes" :key="v.id" :value="v.id" :disabled="v.enabled === false">
-                {{ v.label }} — {{ v.root }}{{ v.enabled === false ? '（已停用）' : '' }}
-              </option>
-            </select>
-            <div v-if="targetVolMissing" class="ad-dim" style="margin-top:4px;color:var(--ad-warn)">
-              还没挂载其他卷。先在下面「存储卷」段挂一块新卷，才能跨盘搬运。
-            </div>
-          </div>
-
-          <label class="ad-check">
-            <input type="checkbox" v-model="computeSha" />
-            扫描时顺带计算内容指纹（更慢，但可以顺带查出重复文件）
-          </label>
-          <div class="ad-actions">
-            <button class="ad-btn ad-btn-primary ad-btn-sm" :disabled="busy === 'scan'" @click="scan">
-              {{ busy === 'scan' ? '扫描中…' : '① 扫描老库（只读）' }}
-            </button>
-            <button class="ad-btn ad-btn-sm" :disabled="busy === 'migrate' || (status && status.running)" @click="migrate">
-              ② 开始搬运
-            </button>
-            <button class="ad-btn ad-btn-sm" v-if="status && status.running" @click="cancel">停止</button>
-          </div>
-          <div v-if="lastResult" class="ad-dim" style="margin-top:8px">{{ lastResult }}</div>
-          <!-- 就地迁移等提示：必须显出来，否则用户无从判断"为什么点了没变化" -->
-          <div v-if="lastWarning" class="ad-warn-block" style="margin-top:8px;line-height:1.7">{{ lastWarning }}</div>
-        </div>
-
-        <div class="ad-section-card" v-if="status">
-          <div class="ad-section-card-head"><span class="ad-section-card-title">📊 进度</span></div>
-          <div class="ad-kv"><span class="ad-kv-k">概况</span><span class="ad-kv-v">{{ totalsText }}</span></div>
-          <div class="ad-kv"><span class="ad-kv-k">完成度</span><span class="ad-kv-v">{{ pct }}%</span></div>
-          <div class="ad-progress"><div class="ad-progress-bar" :style="{ width: pct + '%' }"></div></div>
-          <!-- 已全部搬完时给明确结论：否则再点「开始搬运」数字毫无变化，会被误判成"没搬" -->
-          <div v-if="doneHint" class="ad-dim" style="margin-top:8px;line-height:1.7">{{ doneHint }}</div>
-          <div v-if="status.failed" class="ad-warn-block" style="margin-top:8px">
-            有 {{ status.failed }} 个文件搬运失败。失败项不会中断整批，可稍后重试；老库源文件仍然完好。
-          </div>
-        </div>
-
-        <div class="ad-hint-block">
-          迁移分两步：<strong>扫描</strong>只登记目录与文件名（不搬字节，很快）；
-          <strong>搬运</strong>在后台低并发地把文件复制到新的扁平存储池。
-          任何时刻中断都不会丢数据，重跑只补没完成的部分。
-          <br />
-          <strong>加密会自动转成明文</strong>：老库里 PHENC1 加密的文件，搬运时先解密再写入新库，
-          落到新地址的就是可直接读的明文（nginx 才能直读）。系统 JSON 与审计记录仍然加密。
-          <br />
-          <strong>老库源文件全程不会被删除</strong>，确认新库无误后由你手动处理。
-        </div>
-      </template>
-    </div>
-  `,
-}
 
 /**
  * 系统自检。
@@ -1080,4 +881,4 @@ const DoctorPanel = {
   `,
 }
 
-export { OverviewPanel, ProjectsPanel, PublishPanel, BackupPanel, WatermarkPanel, MigratePanel, DoctorPanel, relTime, get }
+export { OverviewPanel, ProjectsPanel, PublishPanel, BackupPanel, WatermarkPanel, DoctorPanel, relTime, get }

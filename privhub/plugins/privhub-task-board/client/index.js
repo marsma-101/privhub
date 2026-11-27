@@ -54,8 +54,6 @@ const TaskBoardView = {
       error: '',
       editing: null,      // 正在编辑的卡片副本（_isNew = 新建）
       saving: false,
-      newColTitle: '',
-      showNewCol: false,
       lastFile: null,     // { project, path, name } 视频视图最近打开的文件
       dragId: '',
       dragOverCol: '',
@@ -122,7 +120,11 @@ const TaskBoardView = {
       } catch (e) {
         this.board = null
         this.error = (e && e.message) || '看板加载失败'
-      } finally { this.loading = false }
+      } finally {
+        this.loading = false
+        // 四列固定；初次渲染后把视口推到最右，确保最右的「已完成」列可见（原新建列动线保留）。
+        this.$nextTick(() => this.scrollBoardToEnd())
+      }
     },
     /* 切项目：同时同步骨架的 nav.project —— 否则顶栏项目名与「文件」图标会留着上一个项目 */
     switchProject(p) { this.project = p; nav.project = p; this.load() },
@@ -277,29 +279,8 @@ const TaskBoardView = {
         await this.load()
       })
     },
-    async deleteColumn(col) {
-      const n = this.cardsOf(col.id).length
-      if (!confirm('删除列「' + col.title + '」？' + (n ? '其中 ' + n + ' 张卡片将迁移到第一列。' : ''))) return
-      const r = await api('/privhub/api/taskboard/columns?project=' + encodeURIComponent(this.project) + '&id=' + encodeURIComponent(col.id), { method: 'DELETE' })
-      if (!r.ok) return toast(r.error || '删列失败', 'error')
-      await this.load()
-      toast('已删除列')
-    },
-    async addColumn() {
-      const title = String(this.newColTitle || '').trim()
-      if (!title) return
-      const r = await api('/privhub/api/taskboard/columns', {
-        method: 'POST',
-        body: JSON.stringify({ project: this.project, title }),
-      })
-      if (!r.ok) return toast(r.error || '新建列失败', 'error')
-      this.newColTitle = ''
-      this.showNewCol = false
-      await this.load()
-      // 新列排在最后一列之后（最右）。顺势把视口推到最右，否则「加了列却看不见」。
-      this.$nextTick(() => this.scrollBoardToEnd())
-    },
-    /** 把看板视口横向推到最右（新建列后自动调用）。 */
+
+    /** 把看板视口横向推到最右（加载后调用，保证最右的「已完成」列可见）。 */
     scrollBoardToEnd() {
       const el = this.$refs.board
       if (el) el.scrollLeft = el.scrollWidth
@@ -346,23 +327,12 @@ const TaskBoardView = {
               title="用当前文件建卡" doc="03-协作与看板.md"
               desc="把【文件】视图里最近打开的那个文件直接变成一张卡片，自动预填标题与「关联文件」。"
               tips="需先在文件视图打开一个文件；按钮是灰的，就说明还没打开文件。" />
-            <button class="small-btn" @click="showNewCol = !showNewCol">＋ 新建列</button><ph-help
-              title="新建列" doc="03-协作与看板.md"
-              desc="给看板加一个自定义列（如「测试中」）。列可双击改名、设 WIP 上限、删除。"
-              :steps="['① 点「＋ 新建列」→ 输入列名，回车创建', '② 拖动卡片在该列进出']"
-              tips="列头那个「W」是 WIP 上限：这一列同时最多放几张卡片（在制品限制），留空 = 不限，不设也能用。" />
             <button class="small-btn" @click="load">🔄 刷新</button>
             <span style="font-size:12px;color:var(--muted)">拖拽卡片可在列间移动 · 点击卡片编辑</span><ph-help
               title="审核流（待审核列）" doc="03-协作与看板.md"
               desc="看板内置一个「待审核」列，在「做完」和「验收」之间加一道确认。"
               :steps="['① 卡片做完 → 点「提交审核 →」移入待审核列', '② 审核者点「✅ 通过」→ 移到已完成', '③ 不合格点「↩ 退回重做」→ 移回待办并打上标签']"
               tips="「待审核」列是内置的，不可删除——保证流程闭环。" />
-          </div>
-
-          <div v-if="showNewCol" class="tb-bar">
-            <input v-model="newColTitle" @keyup.enter="addColumn" placeholder="新列名称，回车确认"
-              style="padding:7px 10px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--text);font-size:13px" />
-            <button class="small-btn" @click="addColumn">创建</button>
           </div>
 
           <div v-if="!project" class="empty tb-empty">
@@ -388,8 +358,7 @@ const TaskBoardView = {
                   :title="col.wipLimit ? 'WIP 上限 ' + col.wipLimit : '未设 WIP 上限'">{{ cardsOf(col.id).length }}<template v-if="col.wipLimit">/{{ col.wipLimit }}</template></span>
                 <button class="small-btn" title="WIP 上限" @click="setWip(col)">W</button>
                 <button class="small-btn" title="重命名列" @click="renameColumn(col)">✎</button>
-                <button v-if="col.id !== 'col_review'" class="small-btn" title="删除列" @click="deleteColumn(col)">🗑</button>
-                <span v-else style="font-size:10.5px;color:var(--muted)" title="内置审核列，不可删除">内置</span>
+                <span style="font-size:10.5px;color:var(--muted)" title="四态内置列，不可删除">内置</span>
               </div>
 
               <div v-if="cardsOf(col.id).length === 0" class="empty" style="padding:14px 0;font-size:12px">暂无卡片</div>

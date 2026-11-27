@@ -19,6 +19,15 @@ import MeView from './me.js'
 import Rail from './rail.js'
 import ProjectHead from './project-head.js'
 import { SECTION_DEFS, GLOBAL_ORDER, SYSTEM_ORDER, KNOWN_GROUPS, PRIMARY_COUNT, byOrder } from './ia.js'
+/* ── 2026-11-24 C 项家族合并：shell 子插件前端并入骨架（原 favorites/recent/settings/agent-console）──
+ * 四个模块各自 export { 组件 }，由本入口统一挂到对应 slot：
+ *   fav-view（收藏）/ user-area 追加（最近下拉）/ settings + admin-settings（设置弹窗）/
+ *   agent-view（智能体接入开发者平台）。
+ * 卸载即删文件，与原「卸载插件 = 前端一并消失」的契约等价（模块仍在骨架目录内）。 */
+import { FavView } from './favorites.js'
+import { RecentDropdown } from './recent.js'
+import { SettingsPanel } from './settings.js'
+import { AgentConsole } from './agent-console.js'
 
 const { api, AUTH, nav, barItems, badges, THEME, applyTheme, toast } = window.PrivHub
 
@@ -401,7 +410,30 @@ export default {
   id: 'privhub-shell',
   slots: {
     'project-tabs': ProjectTabs,
-    'user-area': TopbarUser,
+    /* user-area 槽 = 用户区 + 最近打开下拉（骨架 loader 只认「slot → 单组件」，
+     * 合并后用一个复合组件承载两者：mounted 里两条监听都起、渲染都在同一块顶栏区域）。 */
+    'user-area': {
+      name: 'shell-user-area',
+      data() { return { ...TopbarUser.data(), ...RecentDropdown.data() } },
+      computed: {
+        ...TopbarUser.computed,
+      },
+      methods: {
+        ...TopbarUser.methods,
+        ...RecentDropdown.methods,
+      },
+      mounted() {
+        TopbarUser.mounted && TopbarUser.mounted.call(this)
+        RecentDropdown.mounted && RecentDropdown.mounted.call(this)
+      },
+      beforeUnmount() {
+        TopbarUser.beforeUnmount && TopbarUser.beforeUnmount.call(this)
+        RecentDropdown.beforeUnmount && RecentDropdown.beforeUnmount.call(this)
+      },
+      /* 模板 = TopbarUser 模板 + RecentDropdown 模板并排（两者原本就渲染在同一块
+       * 顶栏右侧；用 display:contents 包裹不引入新的布局层）。 */
+      template: `<div style="display:contents">${TopbarUser.template}${RecentDropdown.template}</div>`,
+    },
     'app-iconbar': AppIconbar,
     welcome: WelcomeView,
     /* ---- 新层级导航（issue #3 的四层结构）----
@@ -417,5 +449,13 @@ export default {
     'app-rail': Rail,
     /* project-head：项目层头部（返回总览 + 项目名 + 当前节点 + 最近截止）。 */
     'project-head': ProjectHead,
+    /* ---- 2026-11-24 家族合并：原 favorites / settings / agent-console 三个插件的视图 ----
+     * fav-view：收藏列表（图标栏星标入口的落点）。
+     * settings / admin-settings：设置弹窗（个人入口 + 控制台入口，同一组件）。
+     * agent-view：智能体接入开发者平台（密钥签发 / 接入信息 / 接口文档）。 */
+    'fav-view': FavView,
+    settings: SettingsPanel,
+    'admin-settings': SettingsPanel,
+    'agent-view': AgentConsole,
   },
 }

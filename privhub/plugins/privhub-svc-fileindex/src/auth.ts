@@ -77,11 +77,27 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { existsSync } from 'node:fs'
 import { relative, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { json, tokenOf } from '../../privhub-core/src/index'
-import { parseSingleRange } from '../../privhub-core/src/http-range'
+import { json, tokenOf } from './http-util'
+import { parseSingleRange } from './http-range'
 import type { FileIndexService } from './index'
 import type { FileEntry } from './core'
 import { contentTypeOf, isSvgExt } from './mime'
+import type { Readable } from 'node:stream'
+
+/**
+ * 读路径用到的完整 storage 契约。
+ *
+ * 为什么需要本地形状：ctx.storage 的全局类型被 privhub-auth 的声明合并压成了只有
+ * readText/writeText 的最小 StorageLike（TS2339 基线 4 条）。本插件不能改那个插件，
+ * 因此在自己的读路径里显式收窄到真实服务的完整形状（svc-storage 确有这四个方法）。
+ */
+interface ReadPathStorage {
+  isEncrypted(file: string): Promise<boolean>
+  plainSize(file: string): Promise<number>
+  readRange(file: string, start: number, end: number): Promise<Buffer>
+  createReadStream(file: string): Promise<Readable>
+}
+const storageOf = (ctx: Context): ReadPathStorage => ctx.storage as unknown as ReadPathStorage
 
 /** 规范读路径。 */
 export const FILE_PATH = '/privhub/api/file'
@@ -153,6 +169,22 @@ function volumeRootOf(svc: FileIndexService, entry: FileEntry): string | null {
     return v && typeof v.root === 'string' ? v.root : null
   } catch {
     return null
+  }
+}
+
+/**
+ * 该条目所在卷的布局（规格书 v2）。默认卷 / 无卷服务 / 方法缺失 → 'flat'。
+ * 与 volumes.layoutOf 同一口径：非 tiered 即 flat，存量卷零迁移。
+ * （当前用于文档/调试；withinNativeRoot 已统一以卷根为基准，两种布局通吃。）
+ */
+function volumeLayoutOf(svc: FileIndexService, entry: FileEntry): 'flat' | 'tiered' {
+  if (entry.source !== 'pool' || !entry.volumeId) return 'flat'
+  const vols = volumesOf(svc) as { layoutOf?: (id: string | null | undefined) => string } | null
+  if (!vols || typeof vols.layoutOf !== 'function') return 'flat'
+  try {
+    return vols.layoutOf(entry.volumeId) === 'tiered' ? 'tiered' : 'flat'
+  } catch {
+    return 'flat'
   }
 }
 
@@ -337,7 +369,7 @@ async function send(
    *   · `isEncrypted=true` —— 盘上是 PHENC1 密文，直发出去是乱码。
    * 其余一律直发。 */
   const legacy = entry.source === 'legacy'
-  const encrypted = legacy ? true : await ctx.storage.isEncrypted(physical)
+  const encrypted = legacy ? true : await storageOf(ctx).isEncrypted(physical)
 
   /* 直读的前提是**前面真有 nginx**在消费 `X-Accel-Redirect`。没有它时该头
    * 会被直接丢弃，客户端拿到 204 + 0 字节 —— 文件"读不出来"却没有任何报错，
@@ -501,7 +533,7 @@ async function sendFromNode(
 
   let total: number
   try {
-    total = Math.max(0, await ctx.storage.plainSize(physical))
+    total = Math.max(0, await storageOf(ctx).plainSize(physical))
   } catch {
     /* 索引有行、盘上没字节（迁移中途/被外部删掉）：对外 404，不回原因。 */
     console.warn('[fileindex] 读路径找不到物理字节（id=' + entry.id + '）')
@@ -520,7 +552,7 @@ async function sendFromNode(
   if (parsed && parsed.ok) {
     let chunk: Buffer
     try {
-      chunk = await ctx.storage.readRange(physical, parsed.start, parsed.end)
+      chunk = await storageOf(ctx).readRange(physical, parsed.start, parsed.end)
     } catch {
       /* 区间在「明文长度」上合法却读不出来：文件在读取途中变了（或密文损坏）。
        * 不回半截数据，按 416 处理（浏览器会重发一次不带 Range 的请求，能自愈）。 */
@@ -544,7 +576,7 @@ async function sendFromNode(
     res.end()
     return
   }
-  const stream = await ctx.storage.createReadStream(physical)
+  const stream = await storageOf(ctx).createReadStream(physical)
   stream.on('error', () => {
     console.error('[fileindex] 降级读流中断（id=' + entry.id + '）')
     try { res.destroy() } catch { /* 已断开的连接，忽略 */ }
@@ -612,13 +644,23 @@ function withinNativeRoot(svc: FileIndexService, entry: FileEntry, physical: str
     const b = normPath(base)
     return p === b || p.startsWith(b + sep)
   }
-  /* 多卷：条目在哪个卷上，就以那个卷的池目录为根。
+  /* 多卷：条目在哪个卷上，就以那个卷的「布局根」为基准。
    *
    * 早期实现这里只认 `svc.poolDir`（默认卷），于是**其它卷上的文件全部被判越界
    * → 404**，而列表、上传、搬移全都正常 —— 症状是「文件明明在，就是打不开」，
-   * 极易被误判成索引坏了。 */
-  const pool = normPath(poolDirForEntry(svc, entry))
-  return normPath(physical).startsWith(pool + sep)
+   * 极易被误判成索引坏了。
+   *
+   * 规格书 v2 §一.1 + v2.1 §五：基准必须跟着布局走——
+   *   tiered 卷 → 卷根（`项目/年月/M….ext` 全在卷根下）；
+   *   flat 卷   → 卷根（v2.1：文件直接躺卷根 `M….ext`，.pool 取消）；
+   *   两者都以卷根为基准即可（.pool 也在卷根下——存量未迁移的字节一并覆盖）。
+   * 默认卷/无卷服务 → 池目录（单卷部署的 .pool 语义不变）。 */
+  const volRoot = volumeRootOf(svc, entry)
+  if (volRoot !== null && entry.volumeId) {
+    return normPath(physical).startsWith(normPath(volRoot) + sep)
+  }
+  const base = normPath(poolDirForEntry(svc, entry))
+  return normPath(physical).startsWith(base + sep)
 }
 
 /**

@@ -1,0 +1,8 @@
+{
+  "name": "privhub-g20-migration",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "G20 闲时渐进迁移 · 第一步：只读 dry-run 扫描（老命名未入库/PHENC1 加密/非平层路径三类候选），不迁移、不改名、不动索引",
+  "main": "src/index.ts"
+}

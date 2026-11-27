@@ -1,14 +1,13 @@
 /**
  * privhub-task-calendar · client — 任务日历（月 / 周 / 日 三视图，挂 calendar-view slot）
  *
- * 数据来源就是既有的任务看板：GET /privhub/api/taskboard?project=
- * —— 本插件**不改数据结构**，只按卡片的 dueDate（日粒度）把它铺到日历上。
- * 于是「看板」与「日历」永远是同一批任务的两种看法，不会各存一份、各改一份。
+ * 数据来源（G5 改造，蓝图 P0-4）：**不再每次全量拉看板**。
+ *   - 服务端（本插件 src/index.ts）订阅 I5 `task:due-changed` 自建本地截止日缓存；
+ *   - 浏览器首次打开项目：读一次 G4 快照接口 `/taskboard/due-snapshot` 建缓存（seed），
+ *     之后只经 SSE `/calendar/stream` 收增量，不再逐次拉整板；
+ *   - 拖动改期仍回写 G4 原接口 PATCH `/taskboard/cards` {project,id,dueDate}。
  *
- * 能做的写操作只有两种（都走既有接口）：
- *   · 拖动卡片到另一天 → PATCH /privhub/api/taskboard/cards { dueDate }
- *   · 在当天新建任务   → POST  /privhub/api/taskboard/cards { dueDate }
- * 列/卡片本身的增删改仍归任务看板，本插件不重复实现编辑器。
+ * 第一期只显示任务截止日，**没有独立日程**（快照里已过滤 status=done）。
  *
  * @module privhub-task-calendar/client
  */
@@ -23,9 +22,6 @@ const PRIORITY = {
   high: { label: '高', color: '#c07a2b' },
   urgent: { label: '紧急', color: '#d05a5a' },
 }
-
-/** 「已完成」列的判定：id 形如 col_done，或列名里带「完成 / done」。 */
-const DONE_RE = /(^|[_\s-])(col_)?done($|[_\s-])|完成/i
 
 const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日']
 
@@ -68,13 +64,31 @@ function fmtDayLabel(ms) {
   return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate())
 }
 
+/** G4 事件/快照条目 → 日历卡片形状（内部统一 camelCase）。 */
+function toCard(t) {
+  if (!t || !t.task_id) return null
+  const id = String(t.task_id)
+  const due = typeof t.due_date === 'number' && Number.isFinite(t.due_date) ? t.due_date : null
+  const status = String(t.status || 'todo')
+  return {
+    id,
+    title: String(t.title || '未命名任务'),
+    dueDate: due,
+    columnId: status === 'done' ? 'col_done' : 'col_' + status,
+    status,
+    priority: 'normal',
+    assignee: '',
+    desc: '',
+  }
+}
+
 const TaskCalendarView = {
   name: 'calendar-view',
   data() {
     return {
       projects: [],
       project: '',
-      board: null,
+      cards: [],                        // 本地缓存视图（由服务端快照 + SSE 增量维护）
       loading: false,
       error: '',
       mode: 'month',                    // month | week | day
@@ -83,19 +97,12 @@ const TaskCalendarView = {
       dragOver: '',                     // 悬停落点 key（日期 key 或 'undated'）
       selected: null,                   // 选中的卡片（详情面板）
       busy: false,
+      _es: null,                        // SSE 连接
+      _seeded: {},                      // 已 seed 的项目集合（本会话内）
+      _projectToken: '',                // 当前项目令牌（丢弃过期 SSE 事件用）
     }
   },
   computed: {
-    columns() {
-      return this.board ? [...this.board.columns].sort((a, b) => a.order - b.order) : []
-    },
-    /** 视为「已完成」的列 id 集合 */
-    doneIds() {
-      const s = {}
-      for (const c of this.columns) if (DONE_RE.test(c.title) || DONE_RE.test(c.id)) s[c.id] = true
-      return s
-    },
-    cards() { return this.board ? this.board.cards : [] },
     /** 某天的任务表：{ 'YYYY-MM-DD': Card[] } */
     byDay() {
       const m = {}
@@ -104,7 +111,6 @@ const TaskCalendarView = {
         const k = dayKey(c.dueDate)
         ;(m[k] || (m[k] = [])).push(c)
       }
-      for (const k in m) m[k].sort((a, b) => (a.order || 0) - (b.order || 0))
       return m
     },
     /** 未排期（没有截止日期）的任务 */
@@ -151,11 +157,13 @@ const TaskCalendarView = {
     weekdays() { return WEEKDAYS },
   },
   mounted() { this.ensureLoaded() },
+  beforeUnmount() { this.closeStream() },
   methods: {
     pri(p) { return PRIORITY[p] || PRIORITY.normal },
     fmtDayLabel,
-    isDone(c) { return !!this.doneIds[c.columnId] },
-    colTitle(id) { const c = this.columns.find((x) => x.id === id); return c ? c.title : '' },
+    /** 第一期只有截止日：status=done 的卡不显示（快照已过滤，事件侧也再挡一道）。 */
+    isDone(c) { return !!c.status && c.status === 'done' },
+    colTitle(id) { return String(id || '').replace(/^col_/, '') || '—' },
 
     async ensureLoaded() {
       let p = nav.project || ''
@@ -167,27 +175,82 @@ const TaskCalendarView = {
       const r = await api('/privhub/api/projects')
       if (r && r.ok) this.projects = r.projects || []
     },
+
+    /** 加载项目：只拉服务端本地缓存快照（不再全量拉看板）。 */
     async load(project) {
+      this.closeStream()
       this.project = project || ''
-      this.board = null
       this.error = ''
       this.selected = null
+      this.cards = []
       if (!this.project) return
       this.loading = true
+      const token = this._projectToken = this.project + '#' + Date.now()
       try {
-        const r = await api('/privhub/api/taskboard?project=' + encodeURIComponent(this.project))
-        if (r && r.ok && r.board) this.board = r.board
-        else this.error = (r && r.error) || '加载失败'
+        /* ① 每次进入项目（含刷新）：读 G4 快照一次并 seed 到服务端缓存。
+         * 之后本会话靠 SSE 增量维护，不再全量拉看板；刷新时重建一次是廉价且可靠的
+         * 对账手段（服务端重启/漏事件都能自愈）。权限链与直接调 G4 一致。 */
+        const snap = await api('/privhub/api/taskboard/due-snapshot?project=' + encodeURIComponent(this.project))
+        if (snap && snap.ok && Array.isArray(snap.tasks)) {
+          const seeded = await api('/privhub/api/calendar/seed', {
+            method: 'POST',
+            body: JSON.stringify({ project: this.project, tasks: snap.tasks }),
+          })
+          if (seeded && seeded.ok) this._seeded[this.project] = true
+        }
+        /* ② 从服务端本地缓存读快照（事件增量已并入）。 */
+        const r = await api('/privhub/api/calendar/dues?project=' + encodeURIComponent(this.project))
+        if (r && r.ok && Array.isArray(r.tasks)) {
+          this.cards = r.tasks.map(toCard).filter(Boolean)
+        } else {
+          this.error = (r && r.error) || '加载失败'
+        }
       } catch (e) {
         this.error = (e && e.message) || '加载失败'
-      } finally { this.loading = false }
+      } finally {
+        this.loading = false
+        if (this._projectToken === token) this.openStream(project, token)
+      }
     },
     async pick(p) {
       if (!p || p === this.project) return
       nav.openProject(p, { view: 'calendar' }) // 原地同步：日历跟着当前项目走
       await this.load(p)
     },
-    async refresh() { await this.load(this.project) },
+    async refresh() {
+      await this.load(this.project)
+    },
+
+    /* ---------- SSE 增量（I5 → 服务端缓存 → 浏览器） ---------- */
+    openStream(project, token) {
+      this.closeStream()
+      if (!project) return
+      try {
+        /* 同源 EventSource 自动带 HttpOnly 会话 Cookie（privhub_sid），无需把 token 放进 URL。 */
+        const es = new EventSource('/privhub/api/calendar/stream?project=' + encodeURIComponent(project))
+        this._es = es
+        es.addEventListener('due-changed', (ev) => {
+          if (this._projectToken !== token) return // 已切项目，丢弃旧连接的事件
+          let msg
+          try { msg = JSON.parse(ev.data) } catch { return }
+          if (!msg || msg.project !== project) return
+          if (msg.action === 'deleted' || !msg.task) {
+            const gone = String(msg.task_id || '')
+            this.cards = this.cards.filter((c) => c.id !== gone)
+            if (this.selected && this.selected.id === gone) this.selected = null
+            return
+          }
+          const card = toCard(msg.task)
+          if (!card) return
+          const i = this.cards.findIndex((c) => c.id === card.id)
+          if (i >= 0) this.cards.splice(i, 1, card)
+          else this.cards.push(card)
+        })
+      } catch { /* SSE 不可用：退化为手动刷新（首屏快照已加载） */ }
+    },
+    closeStream() {
+      if (this._es) { try { this._es.close() } catch { /* 忽略 */ }; this._es = null }
+    },
 
     /* ---------- 视图切换与翻页 ---------- */
     setMode(m) { this.mode = m },
@@ -204,7 +267,7 @@ const TaskCalendarView = {
     goToday() { this.cursor = startOfDay(Date.now()) },
     openDay(ms) { this.cursor = startOfDay(ms); this.mode = 'day' },
 
-    /* ---------- 拖动改期 ---------- */
+    /* ---------- 拖动改期（仍回写 G4 接口） ---------- */
     onDragStart(card, ev) {
       this.dragId = card.id
       if (ev && ev.dataTransfer) {
@@ -234,7 +297,10 @@ const TaskCalendarView = {
           body: JSON.stringify({ project: this.project, id: card.id, dueDate: ms }),
         })
         if (!r || !r.ok) { toast((r && r.error) || '改期失败', 'error'); return }
-        await this.load(this.project)
+        /* 写成功后立刻本地更新；服务端缓存再由 I5 事件同步（幂等）。 */
+        const i = this.cards.findIndex((c) => c.id === card.id)
+        if (ms === null && i >= 0) this.cards.splice(i, 1)
+        else if (i >= 0) this.cards.splice(i, 1, Object.assign({}, card, { dueDate: ms }))
         toast(ms ? '已改到 ' + fmtDayLabel(ms) : '已移出排期')
       } finally { this.busy = false }
     },
@@ -252,8 +318,7 @@ const TaskCalendarView = {
           body: JSON.stringify({ project: this.project, title: t, dueDate: dayMs ? startOfDay(dayMs) : null }),
         })
         if (!r || !r.ok) { toast((r && r.error) || '新建失败', 'error'); return }
-        await this.load(this.project)
-        toast('已新建任务')
+        toast('已新建任务，日历将自动更新')
       })
     },
     select(card) { this.selected = this.selected && this.selected.id === card.id ? null : card },
@@ -283,7 +348,7 @@ const TaskCalendarView = {
 
       <div v-if="!project" class="cal-empty">请先在顶部选择一个项目 —— 任务日历按项目显示。</div>
       <div v-else-if="error" class="cal-err">加载失败：{{ error }}</div>
-      <div v-else-if="loading && !board" class="cal-empty">加载中…</div>
+      <div v-else-if="loading && !cards" class="cal-empty">加载中…</div>
 
       <div v-else class="cal-body ph-scroll">
         <!-- ===== 月视图 ===== -->
@@ -383,8 +448,8 @@ const TaskCalendarView = {
       </div>
 
       <!-- 页脚钉在滚动视口之外（.cal-wrap 底部），内容再长也不随滚动消失 -->
-      <div v-if="project && !error && board" class="cal-foot">
-        任务是同一个看板的另一种看法：这里改期即刻反映到「任务看板」，反之亦然。
+      <div v-if="project && !error" class="cal-foot">
+        任务截止日来自任务看板：改期即时同步，无需手动刷新。
       </div>
     </div>
   `,

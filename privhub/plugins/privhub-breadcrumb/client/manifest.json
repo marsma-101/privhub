@@ -1,0 +1,7 @@
+{
+  "id": "privhub-breadcrumb",
+  "title": "路径导航",
+  "icon": "🧭",
+  "description": "G19 路径导航：四级面包屑「总览 > 项目 > 功能 > 文件夹」，注册到 F1-M 顶栏（layer-bar 槽），逐级可点击回退；只展示+导航不改数据。后端 GET /privhub/api/breadcrumb 返回 [{level,name,route}]。",
+  "slots": ["layer-bar"]
+}

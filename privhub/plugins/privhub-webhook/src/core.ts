@@ -52,6 +52,7 @@ export const EVENTS: EventSpec[] = [
   { name: 'task:changed', desc: '任务看板变更（卡片增删改、拖拽、列操作）' },
   { name: 'dashboard:changed', desc: '项目看板（纵向分区页）变更' },
   { name: 'roster:changed', desc: '智能体名册变更（人工登记 / 智能体自注册 / 编辑 / 删除）' },
+  { name: 'file:moved', desc: '物理迁移完成（文件字节换卷；虚拟路径与稳定 ID 不变，旧卷字节进入观察期）' },
 ]
 
 /** 事件名集合（校验订阅的 events 字段用）。 */

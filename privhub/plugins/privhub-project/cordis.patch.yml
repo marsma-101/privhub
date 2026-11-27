@@ -1,0 +1,5 @@
+# privhub-project bundle patch：项目域（J3）由 main.ts 的 L3 自动发现装配
+# 该文件保留给 bundle 场景；项目数据路径由 PRIVHUB_DATA_ROOT / PRIVHUB_DATA_FILES 决定，无需显式配置。
+- insert:
+    - id: privhub-project
+      name: privhub-project

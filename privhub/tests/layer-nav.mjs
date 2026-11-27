@@ -74,6 +74,9 @@ let dispatched = []
 globalThis.window = {
   PrivHub: {
     api: async () => ({ ok: true, totals: { visible: 0, projects: 0, blockers: 0, blockedProjects: 0, withTasks: 0, tasks: 0, done: 0, avgPercent: null, buckets: { todo: 0, doing: 0, review: 0, done: 0 } }, projects: [], mine: { total: 0, open: 0, project: null, tasks: [], partial: false }, personal: null, tasksDisabled: false }),
+    /* 家族合并后骨架 client 顶层 import favorites.js/recent.js —— 模块级 bus.on
+     * 需要 bus 桩（静态套件不连服务，监听挂上即弃）。 */
+    bus: { on() { return () => {} }, emit() {} },
     AUTH, nav, barItems: rail, badges: { trash: 3 },
     THEME: { theme: 'light' }, applyTheme() {}, toast() {},
     openBarItem(bi) { dispatched.push(bi.view || bi.slot); nav.activeView = bi.view || bi.slot },

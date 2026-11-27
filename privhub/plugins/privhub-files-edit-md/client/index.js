@@ -8,7 +8,7 @@
  * 能力：
  *   - frontmatter（--- title/tags/created ---）解析显示，保存后自动补齐 created
  *   - 双链 [[文件名]] 渲染为可点击链接，点击定位当前目录同名文件
- *   - 保存：PUT /api/doc（带 baseMtime 冲突检测，409 时确认覆盖后重试）
+ *   - 保存：PUT /api/doc（带 expectedUpdatedAt 乐观锁；409 人话提示「已被他人修改，请刷新」／「已在回收站」）
  *   - 版本历史：GET /api/doc/versions + POST /api/doc/restore（回滚）
  *   - 未保存修改关闭前提示；保存/回滚后 emit bus 'md:changed'（供列表刷新）
  *
@@ -241,8 +241,9 @@ const MdEditor = {
       path: '',      // 项目内相对路径（含文件名）
       name: '',
       doc: '',
-      baseMtime: 0,
+      baseMtime: 0,   // 物理 mtime（仅展示）
       savedMtime: 0,
+      expectedUpdatedAt: 0, // G2 乐观锁基准：打开时记的 version（J2 entry.at），保存回传
       dirty: false,
       saving: false,
       status: '',
@@ -352,6 +353,7 @@ const MdEditor = {
           const rr = await api('/privhub/api/doc?project=' + encodeURIComponent(this.project) + '&path=' + encodeURIComponent(rel))
           if (rr.ok) {
             this.doc = rr.doc; this.baseMtime = rr.mtime; this.savedMtime = rr.mtime
+            this.expectedUpdatedAt = Number(rr.version || 0)
             // 自己保存引发的重载不覆盖「✅ 已保存」提示
             if (!/^✅/.test(this.status)) this.status = '已刷新（Ctrl+S 保存）'
           }
@@ -425,6 +427,7 @@ const MdEditor = {
       this.doc = rawDoc
       this.baseMtime = this.isMd ? r.mtime : 0
       this.savedMtime = this.baseMtime
+      this.expectedUpdatedAt = this.isMd ? Number(r.version || 0) : 0
       this.dirty = false
       this.status = this.mode === 'inline' ? '' : '已打开 · ' + this.fmtTime(Date.now())
       this.open = true
@@ -791,6 +794,7 @@ const MdEditor = {
         dir: this.dir,
         isMd: this.isMd,
         baseMtime: this.baseMtime,
+        expectedUpdatedAt: this.expectedUpdatedAt, // G2 乐观锁基准随快照走（静默保存也带对）
         // 浮层形态（EasyMDE）的正文在 CodeMirror 里，必须当场取出来
         doc: this.mde ? this.mde.value() : this.doc,
         reason: reason || '',
@@ -879,11 +883,23 @@ const MdEditor = {
           const meta = { ...fm.meta, created: new Date().toISOString().slice(0, 10) }
           doc = buildFrontmatter(meta) + fm.body
         }
-        const r = await api('/privhub/api/doc', { method: 'PUT', body: JSON.stringify({ project: s.project, path: s.path, doc, baseMtime: s.baseMtime }) })
-        if (r.conflict && !force) {
-          if (confirm('该文档已被他人修改（' + this.fmtTime(r.mtime) + '）。\n覆盖保存将丢失他人的修改，是否继续？')) return this.save(true, s)
-          if (mine()) this.status = '已取消（保留他人修改，请重新打开查看）'
-          else this.reportSilentFailure(s, '该文档已被他人修改，为避免覆盖他人修改，本次未写入')
+        /* G2：PUT 走 J2.files.save，带打开时记下的乐观锁基准 expectedUpdatedAt。
+         * 不再自己写字节、不再有「确认覆盖后重试」——乐观锁冲突只能刷新重开，绝不覆盖他人修改。 */
+        const r = await api('/privhub/api/doc', { method: 'PUT', body: JSON.stringify({ project: s.project, path: s.path, doc, expectedUpdatedAt: s.expectedUpdatedAt }) })
+        /* 乐观锁冲突（J2 423 → HTTP 409）：人话提示，刷新重开后再决定，不静默覆盖。 */
+        if (!r.ok && (r.status === 409 && r.conflict || r.conflict || r.error === '文件已被他人修改，请刷新')) {
+          const msg = '文件已被他人修改，请刷新'
+          if (mine()) this.status = '⚠ ' + msg + '（未覆盖他人修改）'
+          else this.reportSilentFailure(s, msg + '（未覆盖他人修改）')
+          window.PrivHub.toast && window.PrivHub.toast(msg, 'warn')
+          return false
+        }
+        /* 删后保存（P2-13）：文件已在回收站，服务端拒绝，前端如实提示。 */
+        if (!r.ok && r.deleted) {
+          const msg = '该文件已在回收站'
+          if (mine()) this.status = '⚠ ' + msg + '，无法保存'
+          else this.reportSilentFailure(s, msg + '，无法保存')
+          window.PrivHub.toast && window.PrivHub.toast(msg, 'error')
           return false
         }
         if (r.ok) {
@@ -891,6 +907,7 @@ const MdEditor = {
             this.doc = doc
             this.baseMtime = r.mtime
             this.savedMtime = r.mtime
+            this.expectedUpdatedAt = Number(r.version || s.expectedUpdatedAt || 0)
             this.dirty = false
             this.status = '✅ 已保存 ' + this.fmtTime(r.mtime)
           }
@@ -927,7 +944,7 @@ const MdEditor = {
           this.status = '✅ 已回滚到 ' + this.fmtTime(v.at)
           await this.loadVersions()
           const re = await api('/privhub/api/doc?project=' + encodeURIComponent(this.project) + '&path=' + encodeURIComponent(this.path))
-          if (re.ok) { this.doc = re.doc; this.baseMtime = re.mtime; this.savedMtime = re.mtime; this.dirty = false; if (this.mde) this.mde.value(this.doc) }
+          if (re.ok) { this.doc = re.doc; this.baseMtime = re.mtime; this.savedMtime = re.mtime; this.expectedUpdatedAt = Number(re.version || 0); this.dirty = false; if (this.mde) this.mde.value(this.doc) }
           bus.emit('md:changed', { project: this.project, path: this.path })
         } else this.status = r.error || '回滚失败'
       } finally { this.restoring = false }

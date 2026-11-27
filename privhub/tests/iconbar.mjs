@@ -76,6 +76,9 @@ const nav = {
 globalThis.window = {
   PrivHub: {
     api: async () => ({ ok: false, error: '（静态套件不连服务）' }),
+    /* 家族合并后骨架 client 顶层 import favorites.js/recent.js —— 模块级 bus.on
+     * 需要 bus 桩（静态套件不连服务，监听挂上即弃）。 */
+    bus: { on() { return () => {} }, emit() {} },
     AUTH: { user: null },
     nav,
     barItems: RAIL,

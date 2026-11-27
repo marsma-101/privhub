@@ -1,4 +1,4 @@
-/**
+﻿/**
  * `.doc`「解析失败却报成功」的回归断言 + Office 扩展名族收敛的防漂移断言
  *
  * ## 这个文件治的是什么病
@@ -527,7 +527,7 @@ ok(fmCopyLines.length === 0,
   (fmCopyLines.length ? '（实测仍在 :' + fmCopyLines.map((x) => x[0]).join(',') + '）' : ''))
 
 /* ③ 前端两份：各自单点定义（浏览器取不到 core，硬约束逼出来的），取值由断言钉住 */
-const uiSrc = read('plugins/privhub-files-office-ui/client/index.js')
+const uiSrc = read('plugins/privhub-files-office/client/index.js')
 const uiCode = stripComments(uiSrc)
 const mUi = /const\s+OFFICE_EXTS\s*=\s*(\[[^\]]*\])/.exec(uiCode)
 const uiList = mUi ? mUi[1].replace(/'/g, '"') : null
@@ -555,7 +555,7 @@ ok(/const\s+OFFICE_KIND_EXTS\s*=\s*OFFICE_EXTS\.filter\(\(e\)\s*=>\s*e\s*!==\s*'
 /* `.xls`/`.ppt` 的最终口径：**两处界面清单都不含它们**（含了就是"点了没反应"那个悬空入口） */
 for (const [rel, arr, what] of [
   ['plugins/privhub-files-explorer-v3/client/utils.js', utilsArr, '前端 `EXT.OFFICE_EXTS`'],
-  ['plugins/privhub-files-office-ui/client/index.js', uiArr, '浮层的入口闸'],
+  ['plugins/privhub-files-office/client/index.js', uiArr, '浮层的入口闸'],
 ]) {
   ok(arr !== null && !arr.includes('xls') && !arr.includes('ppt'),
     `${what} 不含 \`xls\`/\`ppt\`（与后端读取链同源；它们是"Office 家族但不在读取链"，见 file-exts.ts 文件头）`)
@@ -588,7 +588,7 @@ function walk(dir) {
 const ALLOWED_OFFICE_SINGLE_POINTS = [
   'plugins/privhub-core/src/file-exts.ts',                    // 后端唯一出处（OFFICE_EXTS 唯一一处定义 + 家族派生）
   'plugins/privhub-files-explorer-v3/client/utils.js',         // 前端唯一出处（浏览器取不到 core，硬约束）
-  'plugins/privhub-files-office-ui/client/index.js',           // 该插件自己的单点定义（client 只许引用同目录文件）
+  'plugins/privhub-files-office/client/index.js',              // 该插件自己的单点定义（2026-11-24 家族合并后随插件并入；client 只许引用同目录文件）
 ]
 const officeOffenders = []
 for (const f of SCAN_DIRS.flatMap((d) => walk(join(ROOT, d)))) {
