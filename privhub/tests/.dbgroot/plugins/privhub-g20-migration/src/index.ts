@@ -218,7 +218,8 @@ function poolDirs(fi: FileIndexLike | null, vols: VolumesLike | null, roots: str
 function poolOf(abs: string, pools: string[]): string | null {
   for (const p of pools) {
     const rel = relative(p, abs)
-    if (rel === '' || rel.startsWith('..') || rel.includes('\0')) continue
+    /* rel === '' 表示目录本身就是池根（平层池），必须算在内。 */
+    if ((rel !== '' && rel.startsWith('..')) || rel.includes('\0')) continue
     return p
   }
   return null
