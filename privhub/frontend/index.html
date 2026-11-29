@@ -1252,14 +1252,6 @@
     }
 
     async function api(path, opts = {}) {
-      /* 已砍功能的前端残留调用统一在这里兜住（根因 5）：
-         /privhub/api/dashboard/overview 的服务端实现仍在 _deprecated-review
-         （privhub-project-dashboard，未装配）。overview.js / me.js / project-head.js
-         三个插件都还在调，逐个改会越过本次「只改前端骨架」的边界；在这里统一拦下，
-         不发请求 → 不再有 console 404，调用方拿到明确的「功能未安装」错误文案。 */
-      if (typeof path === 'string' && path.startsWith('/privhub/api/dashboard/overview')) {
-        return { ok: false, error: '项目总览功能未安装' }
-      }
       /* 旧页面写入手闸：切换后旧前端不可再发写请求（读请求仍放行，
        * 让用户能继续浏览直到刷新）。登录/注册必须豁免——否则旧页面无法
        * 重新登录会形成死锁；Agent 网关不带版本 Cookie，由 nginx 豁免。 */
