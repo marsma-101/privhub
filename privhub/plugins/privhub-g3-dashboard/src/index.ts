@@ -62,6 +62,9 @@ interface PrivhubLike {
   indexableProjects(user: UserLike): Promise<string[]>
   canAccess(user: UserLike, project: string): boolean
   personalDirOf(user: UserLike): string | null
+  /** F2-05/07 双保险：users.personalDir + retiredPersonalDirs 权威判定（core 已实现）。 */
+  isPersonalDir?(name: string): boolean
+  ownerOfPersonalDir?(name: string): string | null
   listFiles(project: string, subPath?: string): Promise<unknown[]>
   users?: Map<string, UserRecordLike>
 }
@@ -370,6 +373,12 @@ export function apply(ctx: Context): void {
     let all: string[]
     try { all = (await ph!.indexableProjects(u)).filter((p) => ph!.canAccess(u, p)) }
     catch (e) { return json(res, 500, { ok: false, error: '可见项目判定失败：' + (e instanceof Error ? e.message : String(e)) }) }
+    /* F2-05/07 双保险（蓝图 3-C §7.7）：即便 indexableProjects 的实现（兼容层/未来回归）
+     * 意外放出了个人空间，这里再按 users.personalDir / retiredPersonalDirs 权威过滤一层——
+     * 个人空间只有归属者本人可能拿到，但总览里【任何人都不显示】（含本人：个人空间走"我的"入口）。 */
+    if (typeof ph!.isPersonalDir === 'function') {
+      all = all.filter((p) => !ph!.isPersonalDir!(p))
+    }
 
     const q = String(new URL(req.url ?? '/', 'http://x').searchParams.get('q') ?? '').trim().toLowerCase()
     const scoped = all.slice(0, OVERVIEW_MAX_PROJECTS + 1) // 多取一个供 truncated 判定
