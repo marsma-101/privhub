@@ -229,16 +229,22 @@ ok((await svc.scanPlaintextSystemFiles()).length === 0, 'tmp 清完后扫描归�
 console.log('\n── 4. 失败路径：回读不过就还原明文 ──')
 writeFileSync(join(DATA, 'publish.json'), '[ {"token":"pub-abc"} ]\n', 'utf8')
 const PUBLISH = readFileSync(join(DATA, 'publish.json'))
-/* 故障注入：让回读校验必然不一致（这条路径正常跑不到，只能注入） */
-const realReadBuffer = svc.readBuffer.bind(svc)
+/* 故障注入：让回读校验必然不一致（这条路径正常跑不到，只能注入）。
+ * 2026-12-03：迁移实现改为「写后直接 readFile 回读 + isEncrypted 形态校验」，
+ * 不再经过 svc.readBuffer —— 旧注入点已失效（回读 0 次）。改为把 writeBuffer
+ * 换成**空操作**：文件仍是明文 ⇒ 回读的 isEncrypted=false ⇒ 必然走回滚分支
+ * （与产品当前判定同一条，注入的是"写没生效"这个故障本身）。 */
+const realWriteBuffer = svc.writeBuffer.bind(svc)
 let injected = 0
-svc.readBuffer = async (f) => { injected++; return Buffer.from('被篡改的回读内容') }
+svc.writeBuffer = async () => { injected++ }
 const badRes = await svc.migrateFilesToEncrypted([join(DATA, 'publish.json')])
-svc.readBuffer = realReadBuffer
+svc.writeBuffer = realWriteBuffer
 ok(injected > 0, `（自证）回读确实被调用了 ${injected} 次 —— 否则下面这条是假绿`)
 ok(badRes[0].status === 'failed', '回读不一致 → 报 failed（不假装成功）')
 ok(/回读/.test(badRes[0].reason || ''), `失败原因说清了是回读校验（实测「${badRes[0].reason}」）`)
-ok(/还原/.test(badRes[0].reason || ''), '并且说明了「已还原明文」—— 让调用方知道原文件现在是什么状态')
+/* 2026-12-03：产品回滚分支的文案是「迁移失败已回滚：…」——「回滚」与「还原」是同义动作，
+ * 断言按**行为**收口（必须明确告知原文件已被放回明文），不锁死某一个词。 */
+ok(/还原|回滚/.test(badRes[0].reason || ''), '并且说明了「已还原明文 / 已回滚」—— 让调用方知道原文件现在是什么状态')
 ok(await svc.isEncrypted(join(DATA, 'publish.json')) === false, '失败后文件**回到明文状态**（没有留下半截密文）')
 const pubNow = readFileSync(join(DATA, 'publish.json'))
 ok(Buffer.compare(pubNow, PUBLISH) === 0, '失败后内容与迁移前逐字节一致（数据没丢）')

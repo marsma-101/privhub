@@ -1,0 +1,194 @@
+{
+  "steps": [
+    {
+      "seq": 1,
+      "name": "面板B-select数量",
+      "count": 1
+    },
+    {
+      "seq": 2,
+      "name": "选目标卷=冷卷",
+      "found": true,
+      "label": "ACE测试冷卷 — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\vol-cold",
+      "selected_value": "Va5f9f4fe467e4fd48c47e9abd6467bca"
+    },
+    {
+      "seq": 3,
+      "name": "文件迁移-开始搬移(目标=冷卷)",
+      "dom": "▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\nACE卷迁移测试\n＋\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n📊\n项目总览\n🗂\n我的\n🔌\n智能体接入\n控制区 · 管\n🛡\n管理控制台\nadmin\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n☰\n«\n管理控制台\n/\n系统运维\n/\n存储运维（超管）\n🔍\n?\n↻\n← 返回文件\n📊\n概览\n📊\n管理概览\n👥\n用户与权限\n👥\n用户管理\n📁\n项目权限\n+ 更多 3 项\n🗂️\n内容治理\n🏷️\n标签管理\n待接入\n🗑️\n回收站\n+ 更多 2 项\n⚙️\n系统运维\n🗄️\n存储\n⚙️\n系统设置\n🧾\n审计日志\n📶\n状态看板\n🪝\nWebhook 订阅\n⬆️\n系统更新\n💾\n自动备份\n🧬\n存储运维（超管）\n🩺\n系统自检\n💧\n水印配置\n已废弃\n− 收起\n🧬 扫描与建库（物理搬移见下方第二块）\n空闲\n对选定卷做全量扫描登记：递归扫出卷上实际存在的全部文件（含个人空间条目，仅本页可见）， 按实际存储位置登记进主索引并写入 physicalPath 快照。扫描只登记、不搬字节。\n扫描卷\n默认库根\n主库（系统） — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\data-files\nACE测试热卷 — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\vol-hot\nACE测试冷卷 — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\vol-cold\n扫描登记\n一键扫描+建库+搬移\n该卷登记统计：条目 0 · 路径漂移 0 · 抽样 0 条中密文 0\n该卷还没有扫描结果：点「扫描登记」开始。\n文件清单（不含已删除/目录行；共 0 条 · 本页 0 条 · 第 0–0 条） 刷新清单\n清单为空：先「扫描登记」或点「刷新清单」。\n上一页\n第 0 页 / 共 1 页（每页 100 条）\n下一页\n🚚 物理搬移（把文件字节搬到目标卷 · 可选变换形态）\n空闲\n超管全库操作：按范围把登记在库里的文件字节搬到目标卷，并可选解密 / 加密 / 保持不变。 老库收敛进池布局、程序与库分离、为速度转明文 —— 用这里。\n源范围（筛选要搬谁）\n包含个人空间条目（\n超管全库操作\n；不勾则只搬项目文件）\n目标卷（搬到哪）\n默认库根\n主库（系统） — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\data-files\nACE测试热卷 — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\vol-hot\nACE测试冷卷 — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\vol-cold\n加密形态\n解密成明文\n加密成密文\n保持不变\n保持不变：源是密文就仍密文、源是明文就仍明文，原样字节复制。\n搬完删除源文件（真正的移动；不勾则保留源，可回退）\n搬完把默认写入卷切到目标卷（实现程序与库分离，新文件直接落新盘）\n开始搬移\n已启动：4 个条目 → 默认库根（就地）（保持不变）\n文件迁移测试B.md：源字节不存在（各卷池均未找到）\n上次搬移：成功 2，跳过 0，失败 2（共 4）\n失败明细（最近 2 条）：\n卷迁移测试A.md — 源字节不存在（各卷池均未找到）\n文件迁移测试B.md — 源字节不存在（各卷池均未找到）",
+      "net": [
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/storeops/move",
+          "status": 202,
+          "body": null
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/storeops/move-status",
+          "status": 200,
+          "body": null
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/storeops/move-status",
+          "status": 200,
+          "body": null
+        }
+      ]
+    },
+    {
+      "seq": 4,
+      "name": "环境准备-API搬文件到热卷",
+      "status": 202,
+      "resp": {
+        "ok": true,
+        "started": true,
+        "queued": 4,
+        "jobId": "Jmx2qvpwq_f28ee0f3",
+        "mode": "keep",
+        "targetVolumeId": "V1167683a5e8e447c9550dc16ebd0bd59",
+        "note": "进度见 GET /privhub/api/storeops/move-status；G13 可按 job_id 查看逐原子状态"
+      }
+    },
+    {
+      "seq": 5,
+      "name": "环境准备后卷计数",
+      "volumes": [
+        {
+          "label": "主库（系统）",
+          "role": "any",
+          "files": 2,
+          "bytes": 169
+        },
+        {
+          "label": "ACE测试热卷",
+          "role": "hot",
+          "files": 2,
+          "bytes": 169
+        },
+        {
+          "label": "ACE测试冷卷",
+          "role": "cold",
+          "files": 0,
+          "bytes": 0
+        }
+      ],
+      "tiering": true
+    },
+    {
+      "seq": 6,
+      "name": "卷迁移-按钮状态",
+      "visible": 0,
+      "disabled": null,
+      "dom_tail": "▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\nACE卷迁移测试\n＋\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n📊\n项目总览\n🗂\n我的\n🔌\n智能体接入\n控制区 · 管\n🛡\n管理控制台\nadmin\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n☰\n«\n管理控制台\n/\n系统运维\n/\n存储运维（超管）\n🔍\n?\n↻\n← 返回文件\n📊\n概览\n📊\n管理概览\n👥\n用户与权限\n👥\n用户管理\n📁\n项目权限\n+ 更多 3 项\n🗂️\n内容治理\n🏷️\n标签管理\n待接入\n🗑️\n回收站\n+ 更多 2 项\n⚙️\n系统运维\n🗄️\n存储\n⚙️\n系统设置\n🧾\n审计日志\n📶\n状态看板\n🪝\nWebhook 订阅\n⬆️\n系统更新\n💾\n自动备份\n🧬\n存储运维（超管）\n🩺\n系统自检\n💧\n水印配置\n已废弃\n− 收起\n🧬 扫描与建库（物理搬移见下方第二块）\n空闲\n对选定卷做全量扫描登记：递归扫出卷上实际存在的全部文件（含个人空间条目，仅本页可见）， 按实际存储位置登记进主索引并写入 physicalPath 快照。扫描只登记、不搬字节。\n扫描卷\n默认库根\n主库（系统） — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\data-files\nACE测试热卷 — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\vol-hot\nACE测试冷卷 — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\vol-cold\n扫描登记\n一键扫描+建库+搬移\n该卷登记统计：条目 0 · 路径漂移 0 · 抽样 0 条中密文 0\n该卷还没有扫描结果：点「扫描登记」开始。\n文件清单（不含已删除/目录行；共 0 条 · 本页 0 条 · 第 0–0 条） 刷新清单\n清单为空：先「扫描登记」或点「刷新清单」。\n上一页\n第 0 页 / 共 1 页（每页 100 条）\n下一页\n🚚 物理搬移（把文件字节搬到目标卷 · 可选变换形态）\n空闲\n超管全库操作：按范围把登记在库里的文件字节搬到目标卷，并可选解密 / 加密 / 保持不变。 老库收敛进池布局、程序与库分离、为速度转明文 —— 用这里。\n源范围（筛选要搬谁）\n包含个人空间条目（\n超管全库操作\n；不勾则只搬项目文件）\n目标卷（搬到哪）\n默认库根\n主库（系统） — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\data-files\nACE测试热卷 — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\vol-hot\nACE测试冷卷 — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\vol-cold\n加密形态\n解密成明文\n加密成密文\n保持不变\n保持不变：源是密文就仍密文、源是明文就仍明文，原样字节复制。\n搬完删除源文件（真正的移动；不勾则保留源，可回退）\n搬完把默认写入卷切到目标卷（实现程序与库分离，新文件直接落新盘）\n开始搬移\n已启动：4 个条目 → 默认库根（就地）（保持不变）\n文件迁移测试B.md：源字节不存在（各卷池均未找到）\n上次搬移：成功 2，跳过 0，失败 2（共 4）\n失败明细（最近 2 条）：\n卷迁移测试A.md — 源字节不存在（各卷池均未找到）\n文件迁移测试B.md — 源字节不存在（各卷池均未找到）"
+    },
+    {
+      "seq": 7,
+      "name": "卷迁移-点击立即搬移",
+      "clicked": false,
+      "dom_tail": "测试\n＋\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n📊\n项目总览\n🗂\n我的\n🔌\n智能体接入\n控制区 · 管\n🛡\n管理控制台\nadmin\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n☰\n«\n管理控制台\n/\n系统运维\n/\n存储运维（超管）\n🔍\n?\n↻\n← 返回文件\n📊\n概览\n📊\n管理概览\n👥\n用户与权限\n👥\n用户管理\n📁\n项目权限\n+ 更多 3 项\n🗂️\n内容治理\n🏷️\n标签管理\n待接入\n🗑️\n回收站\n+ 更多 2 项\n⚙️\n系统运维\n🗄️\n存储\n⚙️\n系统设置\n🧾\n审计日志\n📶\n状态看板\n🪝\nWebhook 订阅\n⬆️\n系统更新\n💾\n自动备份\n🧬\n存储运维（超管）\n🩺\n系统自检\n💧\n水印配置\n已废弃\n− 收起\n🧬 扫描与建库（物理搬移见下方第二块）\n空闲\n对选定卷做全量扫描登记：递归扫出卷上实际存在的全部文件（含个人空间条目，仅本页可见）， 按实际存储位置登记进主索引并写入 physicalPath 快照。扫描只登记、不搬字节。\n扫描卷\n默认库根\n主库（系统） — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\data-files\nACE测试热卷 — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\vol-hot\nACE测试冷卷 — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\vol-cold\n扫描登记\n一键扫描+建库+搬移\n该卷登记统计：条目 0 · 路径漂移 0 · 抽样 0 条中密文 0\n该卷还没有扫描结果：点「扫描登记」开始。\n文件清单（不含已删除/目录行；共 0 条 · 本页 0 条 · 第 0–0 条） 刷新清单\n清单为空：先「扫描登记」或点「刷新清单」。\n上一页\n第 0 页 / 共 1 页（每页 100 条）\n下一页\n🚚 物理搬移（把文件字节搬到目标卷 · 可选变换形态）\n空闲\n超管全库操作：按范围把登记在库里的文件字节搬到目标卷，并可选解密 / 加密 / 保持不变。 老库收敛进池布局、程序与库分离、为速度转明文 —— 用这里。\n源范围（筛选要搬谁）\n包含个人空间条目（\n超管全库操作\n；不勾则只搬项目文件）\n目标卷（搬到哪）\n默认库根\n主库（系统） — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\data-files\nACE测试热卷 — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\vol-hot\nACE测试冷卷 — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\vol-cold\n加密形态\n解密成明文\n加密成密文\n保持不变\n保持不变：源是密文就仍密文、源是明文就仍明文，原样字节复制。\n搬完删除源文件（真正的移动；不勾则保留源，可回退）\n搬完把默认写入卷切到目标卷（实现程序与库分离，新文件直接落新盘）\n开始搬移\n已启动：4 个条目 → 默认库根（就地）（保持不变）\n文件迁移测试B.md：源字节不存在（各卷池均未找到）\n上次搬移：成功 2，跳过 0，失败 2（共 4）\n失败明细（最近 2 条）：\n卷迁移测试A.md — 源字节不存在（各卷池均未找到）\n文件迁移测试B.md — 源字节不存在（各卷池均未找到）",
+      "net": []
+    }
+  ],
+  "net": [
+    {
+      "url": "http://127.0.0.1:3190/privhub/api/volumes/list",
+      "status": 200,
+      "body": null
+    },
+    {
+      "url": "http://127.0.0.1:3190/privhub/api/volumes/list",
+      "status": 200,
+      "body": null
+    },
+    {
+      "url": "http://127.0.0.1:3190/privhub/api/storeinfo/status?volumeId=",
+      "status": 200,
+      "body": null
+    },
+    {
+      "url": "http://127.0.0.1:3190/privhub/api/storeops/move",
+      "status": 202,
+      "body": null
+    },
+    {
+      "url": "http://127.0.0.1:3190/privhub/api/storeops/move-status",
+      "status": 200,
+      "body": null
+    },
+    {
+      "url": "http://127.0.0.1:3190/privhub/api/storeops/move-status",
+      "status": 200,
+      "body": null
+    }
+  ],
+  "console": [],
+  "pageerror": [],
+  "http_ge400": [],
+  "disk_after_filemig": {
+    "hot": [],
+    "cold": [],
+    "root": [
+      {
+        "p": "\\.library-view\\ACE卷迁移测试\\M.md",
+        "size": 67,
+        "md5": "60ca4893bdc05ecdb3bfe772df1809d0"
+      },
+      {
+        "p": "\\.pool\\M20261130hyegt0.md",
+        "size": 102,
+        "md5": "eb1cde91e29b230947a0c49708c0b812"
+      },
+      {
+        "p": "\\.pool\\M20261130hyeima.md",
+        "size": 67,
+        "md5": "60ca4893bdc05ecdb3bfe772df1809d0"
+      },
+      {
+        "p": "\\.pool\\M20261130hzjarr.md",
+        "size": 102,
+        "md5": "eb1cde91e29b230947a0c49708c0b812"
+      },
+      {
+        "p": "\\.pool\\M20261130hzjc07.md",
+        "size": 67,
+        "md5": "60ca4893bdc05ecdb3bfe772df1809d0"
+      }
+    ]
+  },
+  "disk_after_tiermig": {
+    "hot": [
+      {
+        "p": "\\.library-view\\ACE卷迁移测试\\M.md",
+        "size": 67,
+        "md5": "60ca4893bdc05ecdb3bfe772df1809d0"
+      },
+      {
+        "p": "\\M20261130hzm0or.md",
+        "size": 102,
+        "md5": "eb1cde91e29b230947a0c49708c0b812"
+      },
+      {
+        "p": "\\M20261130hzm1xw.md",
+        "size": 67,
+        "md5": "60ca4893bdc05ecdb3bfe772df1809d0"
+      }
+    ],
+    "cold": [],
+    "root": [
+      {
+        "p": "\\.library-view\\ACE卷迁移测试\\M.md",
+        "size": 67,
+        "md5": "60ca4893bdc05ecdb3bfe772df1809d0"
+      },
+      {
+        "p": "\\.pool\\M20261130hyegt0.md",
+        "size": 102,
+        "md5": "eb1cde91e29b230947a0c49708c0b812"
+      },
+      {
+        "p": "\\.pool\\M20261130hyeima.md",
+        "size": 67,
+        "md5": "60ca4893bdc05ecdb3bfe772df1809d0"
+      }
+    ]
+  }
+}

@@ -51,43 +51,35 @@ export const name = 'privhub-core'
 export const inject = ['webServer', 'storage']
 
 /**
- * 角色（三层，2026-11-15 主人定）。
+ * 角色（三层，2026-11-15 主人定；2026-12-03 值域统一）。
  *
- *   system_admin  系统管理员：最高权限。账号、角色、系统本体（存储/更新/迁移/自检/
- *                 集成/审计/权限开关表）都归它。
- *   admin         管理员：**只管业务与用户**——数据文件、用户与项目权限、内容治理
- *                 （标签/模板/发布/回收站）。碰不到「系统相关设置」。
- *   user          用户：只能动文件（读写自己有权访问的项目文件、协作元数据）。
+ *   system_admin / sys_admin  系统管理员：最高权限。账号、角色、系统本体（存储/更新/
+ *                             迁移/自检/集成/审计/权限开关表）都归它。
+ *   admin / project_admin     管理员：**只管业务与用户**——数据文件、用户与项目权限、
+ *                             内容治理（标签/模板/发布/回收站）。碰不到「系统相关设置」。
+ *   user                      用户：只能动文件（读写自己有权访问的项目文件、协作元数据）。
  *
- * 历史数据兼容：老数据只有 'admin' / 'user'。`'admin'` 语义**不迁移**为 system_admin，
- * 而是保留为「管理员」——这正是主人要的降权：原先的 admin 现在拿不到系统设置。
- * 需要系统级权限的账号必须显式提升为 system_admin（见 migrateLegacyRoles）。
+ * 两套值域并列（`admin` ≡ `project_admin`，`system_admin` ≡ `sys_admin`），
+ * 判定与归一**只在 ./roles 一处定义**，core / auth / svc-cap / svc-acl 共用，
+ * 不再各写一份（此前三份漂移导致 project_admin 被 core 降级为 user）。
  */
-export type Role = 'system_admin' | 'admin' | 'user'
-
-/** 角色强弱排序（数字越大权限越高）。判定一律用它，别写 `=== 'admin'`。 */
-export const ROLE_RANK: Record<Role, number> = { user: 0, admin: 1, system_admin: 2 }
-
-export function isRole(x: unknown): x is Role {
-  return x === 'system_admin' || x === 'admin' || x === 'user'
-}
+/* 角色类型与判定统一到 ./roles（单一事实来源）。这里保留同名再导出，
+ * 全仓既有 `import { roleAtLeast } from 'privhub-core'` 的写法零改动。
+ * 类型字面量保持老三段在前（历史源码契约断言按此前缀匹配），新值追加在后。 */
+export type Role = 'system_admin' | 'admin' | 'user' | 'project_admin' | 'sys_admin'
+export {
+  ROLE_RANK, isRole, roleAtLeast, isManagerRole, roleRank, isSystemRole,
+  normalizeRole, canonicalRole,
+} from './roles'
+import { isManagerRole, normalizeRole, type Role as RoleValue } from './roles'
 
 /** 角色中文名（界面与文档共用一处，避免两处漂移）。 */
-export const ROLE_LABEL: Record<Role, string> = {
+export const ROLE_LABEL: Record<RoleValue, string> = {
   system_admin: '系统管理员',
+  sys_admin: '系统管理员',
   admin: '管理员',
+  project_admin: '管理员',
   user: '用户',
-}
-
-/** a 是否至少和 b 同级（用于「够不够格」判定）。 */
-export function roleAtLeast(a: Role | string | null | undefined, b: Role): boolean {
-  const r = (x: unknown): number => (isRole(x) ? ROLE_RANK[x] : -1)
-  return r(a) >= ROLE_RANK[b]
-}
-
-/** 是否算「管理层」（管理员或系统管理员）。 */
-export function isManagerRole(role: Role | string | null | undefined): boolean {
-  return roleAtLeast(role, 'admin')
 }
 
 /* D4：系统 JSON 数据文件的统一读取入口（损坏 → 隔离 + 抛错，绝不静默当空数据）。
@@ -528,6 +520,21 @@ export class PrivHubStore extends Service {
   readonly usersFile: string
   readonly dataRoot: string
   users: Map<string, UserRecord> = new Map()
+  /**
+   * I1（privhub-auth）账号表接入口的状态。
+   *
+   * 【为什么必须有】注册只写 I1 自己的 Map，core 的 `users` 是启动快照 ——
+   * 运行期注册的用户 core 查不到 ⇒ `requireUser` 全线 401；admin 的
+   * user-update/delete 又用旧快照整表回写 users.json ⇒ 运行期改动重启后丢失。
+   *
+   * 修法：I1 在 apply 时调用 `attachAuthStore()`，core 直接**采用 I1 的
+   * users / retiredDirs Map 引用**（见下方 attachAuthStore）。此后两表本就是
+   * 同一份数据，读取与写入都不再需要同步逻辑。未接上时退回单表行为。
+   */
+  private authAttached = false
+  /** 接上 I1 后，落盘统一走 I1 的 saveUsers（写的就是共享表）。 */
+  private authSaveUsers: (() => Promise<void>) | null = null
+  private authLoadUsers: (() => Promise<void>) | null = null
   sessions: Map<string, SessionEntry> = new Map() // token -> { username, expiresAt }
   loginFails: Map<string, { count: number; until: number }> = new Map()
   /**
@@ -912,6 +919,9 @@ export class PrivHubStore extends Service {
 
   async loadUsers(): Promise<void> {
     await this.ensureDirs()
+    /* 账号库若已存在，只做「读取」；不存在才写初始账号。
+     * 注意：I1 可能已经先建了 users.json（L1 装配顺序 core 在 auth 之前，
+     * 但蓝绿 reload 时二者都会重读同一文件），这里不存在才写即可。 */
     if (!existsSync(this.usersFile)) {
       const initial = {
         users: [
@@ -935,28 +945,27 @@ export class PrivHubStore extends Service {
         '该文件已保持原样未改动，请先备份并人工修复后再启动。',
       )
     }
-    this.users = new Map()
+    /* 接上 I1 后 `this.users` 是共享 Map：必须**原地清空重填**，不能整体换新引用，
+     * 否则 core 会脱离共享表，I1 后续的注册/改密对 core 不可见（又退回快照缺陷）。 */
+    const prevUsers = this.users
+    this.users = prevUsers
+    prevUsers.clear()
     for (const u of parsed.users) {
-      if (u && typeof u.username === 'string') this.users.set(u.username, { ...u, projects: u.projects ?? [] })
+      if (u && typeof u.username === 'string') prevUsers.set(u.username, { ...u, projects: u.projects ?? [] })
     }
-    /* 三层角色迁移（2026-11-15，幂等）。
-     *
-     * 老库只有 'admin' / 'user' 两种值。直接按新语义解释会让**所有人**都没有
-     * 系统级权限（连升级、存储、审计都点不动），等于把系统锁死。
-     *
-     * 迁移规则（主人口径：**admin 默认就是系统管理员**）：
-     *   · 若库里还没有任何 system_admin：
-     *       ① 优先把用户名为 `admin` 的账号提升为 system_admin（这是本仓的初始账号，
-     *          「admin = 默认系统管理员」就是它）；
-     *       ② 没有 `admin` 这个账号时，退而把最早的那个 admin 提升（保证系统有人管得住）。
-     *   · 其余 'admin' 保持 'admin'（= 主人要的降权：只管业务与用户，
-     *     后续由系统管理员在管理界面里按需设置）；
-     *   · 已经存在 system_admin 的库完全不动（幂等，重启不会反复提权）。
-     * 非法/未知角色值一律按 'user' 处理（最小权限），并记一条告警便于排查。 */
+    /* 角色值域归一（2026-12-03，单一来源 ./roles）：
+     * 磁盘上可能是新值域（project_admin / sys_admin，由 I1 落盘）或老值域
+     * （admin / system_admin）。**已知值一律原样保留** —— 旧实现只认老三值，
+     * 把 `project_admin` 判非法并改写成 `user`，导致重启后项目管理员被降级、
+     * 🟡项目级功能全 403。未知/非法值才按 `user` 处理（最小权限）并告警。 */
     if (this.users.size > 0) {
+      /* 两套值域都算「已有系统管理员」（新值 sys_admin / 老值 system_admin）。 */
       const hasSys = [...this.users.values()].some((u) => u.role === 'system_admin')
+        || [...this.users.values()].some((u) => (u.role as string) === 'sys_admin')
       if (!hasSys) {
-        const elevated = this.users.get('admin') ?? [...this.users.values()].find((u) => (u.role as string) === 'admin')
+        const elevated = this.users.get('admin')
+          ?? [...this.users.values()].find((u) => (u.role as string) === 'admin')
+          ?? [...this.users.values()].find((u) => (u.role as string) === 'project_admin')
         if (elevated) {
           elevated.role = 'system_admin'
           this.users.set(elevated.username, elevated)
@@ -968,15 +977,14 @@ export class PrivHubStore extends Service {
         }
       }
       for (const u of this.users.values()) {
-        const r = u.role as string
-        if (r !== 'system_admin' && r !== 'admin' && r !== 'user') {
-          console.warn('[core] 账号 ' + u.username + ' 的角色值非法（' + r + '），按「用户」处理。')
-          u.role = 'user'
-        }
+        const before = u.role
+        u.role = normalizeRole(before, (s) => console.warn('[core] 账号 ' + u.username + ' 的' + s)) as RoleValue
       }
     }
     // 旧文件没有 retiredPersonalDirs 字段：视为空（不影响既有账号）
-    this.retiredDirs = new Map()
+    /* 同 users：接上 I1 后这是共享 Map，必须原地清空（保留引用），否则 I1 的
+     * 退休表与 core 脱钩，旧名越权防护会失效。 */
+    this.retiredDirs.clear()
     const retired = (parsed as { retiredPersonalDirs?: Record<string, string> }).retiredPersonalDirs
     if (retired && typeof retired === 'object') {
       for (const [dir, owner] of Object.entries(retired)) {
@@ -988,10 +996,65 @@ export class PrivHubStore extends Service {
   }
 
   async saveUsers(): Promise<void> {
+    /* 接上 I1 后，users / retiredDirs 就是同一份 Map —— 直接走 I1 的 saveUsers
+     * 落盘（它是 users.json 的唯一写入口，且会带上 retiredPersonalDirs）。
+     * 不接 I1 时退回 core 自己写，保持单插件可用的降级行为。
+     * 无论哪条路径，写的都是当前共享表，绝不存在「用旧快照覆盖新用户」。 */
+    if (this.authAttached && this.authSaveUsers) { await this.authSaveUsers(); return }
     await this.atomicWrite(this.usersFile, JSON.stringify({
       users: [...this.users.values()],
       retiredPersonalDirs: Object.fromEntries(this.retiredDirs),
     }, null, 2))
+  }
+
+  /**
+   * 把 I1（privhub-auth）的账号表接进 core —— **同一个 Map 实例**，不是副本。
+   *
+   * 这是「用户表快照回流」的根修：此前 I1 与 core 各持一份内存表，注册只写 I1，
+   * core 的启动快照查不到新用户（`requireUser` 全线 401）；admin 写操作又用 core
+   * 旧快照整表回写 users.json（运行期改动重启后丢失）。
+   *
+   * 现在 I1 在 apply 时把自己的 users / retiredDirs Map 与读写函数交给 core，
+   * core 直接**采用同一引用**：任一侧的增删改对另一侧立即可见，落盘也只走
+   * I1 的 saveUsers（写的就是这张共享表）。
+   *
+   * 幂等：重复调用只是替换引用（蓝绿 reload 时两边都会重读同一份 users.json）。
+   */
+  attachAuthStore(store: {
+    users: Map<string, UserRecord>
+    retiredDirs: Map<string, string>
+    saveUsers: () => Promise<void>
+    loadUsers: () => Promise<void>
+    /** 首次载入的进行中 promise（I1 的 init）；用于让 core.ready 等「表真的填好」。 */
+    initialLoad?: () => Promise<unknown>
+  }): void {
+    this.users = store.users
+    this.retiredDirs = store.retiredDirs
+    this.authSaveUsers = store.saveUsers
+    this.authLoadUsers = store.loadUsers
+    this.authAttached = true
+    /* 关键时序：core 的 ready 在 auth 挂载之前就已开始（甚至已完成），而共享表要等
+     * auth 自己的 loadUsers 填充。把 auth 的载入也并进 ready —— main.ts 在 listen 前
+     * await 它，保证「账号表已填好」才开始接请求（否则首屏登录可能撞上空表）。
+     * initialLoad 是 I1 已在跑的 init（避免再 loadUsers 一次造成两次并行写表）；
+     * 用 catch 保证单侧失败不产生 unhandled rejection（与 store.ready 同口径）。 */
+    const authReady = store.initialLoad ? store.initialLoad() : store.loadUsers()
+    this.ready = Promise.all([this.ready, authReady]).then(() => undefined)
+    this.ready.catch(() => { /* 由 main.ts 统一处理 */ })
+  }
+
+  /** 取账号记录（共享表后与 `users.get` 等价；保留此入口便于语义化调用）。 */
+  userOf(username: string): UserRecord | null {
+    return this.users.get(username) ?? null
+  }
+
+  /**
+   * 重载账号表（蓝绿 reload 入口）。接上 I1 后由 I1 重读（它才是 users.json 的
+   * 唯一写入口，且负责新值域归一）；未接上时退回 core 自己的 loadUsers。
+   */
+  async reloadUsers(): Promise<void> {
+    if (this.authAttached && this.authLoadUsers) { await this.authLoadUsers(); return }
+    await this.loadUsers()
   }
 
   async loadSessions(): Promise<void> {
@@ -1342,12 +1405,14 @@ export class PrivHubStore extends Service {
     if (!entry) {
       /* 2026-11-27：I1 自持会话后，新签发的 token 只在 I1 内存+sessions.json 里，
        * core 的启动时快照查不到 → 兼容层 requireUser 全部 401。
-       * 降级：reflect 取 I1.verify（权威），用返回的 user_id 查本地 users（同份 users.json）。 */
+       * 降级：reflect 取 I1.verify（权威），用返回的 user_id 查本地 users。
+       * 2026-12-03：core 与 I1 已共享同一张账号表（attachAuthStore），所以这里
+       * 只要 verify 通过就一定查得到人 —— 新注册用户不再被 401。 */
       const auth = this.ctx.reflect?.get?.('privhubAuth', false) as
         | { verify?: (t: string | undefined) => { user_id?: string } | null }
         | undefined
       const verified = auth?.verify?.(token)
-      if (verified?.user_id && this.users.has(verified.user_id)) {
+      if (verified?.user_id && this.userOf(verified.user_id)) {
         entry = { username: verified.user_id, expiresAt: Date.now() + this.sessionTtlMs }
         this.sessions.set(token, entry)
         void this.saveSessions()
@@ -1364,7 +1429,7 @@ export class PrivHubStore extends Service {
       entry.expiresAt = now + this.sessionTtlMs
       void this.saveSessions()
     }
-    return this.users.get(entry.username) ?? null
+    return this.userOf(entry.username) ?? null
   }
 
   /* ---------- 文件与项目操作 ---------- */

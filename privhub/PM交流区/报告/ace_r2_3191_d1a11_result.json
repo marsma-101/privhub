@@ -1,0 +1,125 @@
+{
+  "D1_status_api": [
+    [
+      200,
+      "api/status/drain",
+      "{\"ok\": true, \"drained\": false, \"pending\": 74, \"hint\": \"仍有 74 个未完成任务，请先等待完成或逐任务重试后再切换\"}"
+    ],
+    [
+      200,
+      "api/status/jobs?limit=20&offset=0",
+      "{\"ok\": true, \"jobs\": [{\"jobId\": \"Jmwygvd50_8e9c5154\", \"action\": \"file:create\", \"target\": \"验证项目/fixverify.md\", \"actor\": \"admin\", \"openedAt\": 1795752832068, \"status\": \"running\", \"total\": 2, \"ok\": 2, \"failed\": 0, \"error\": \"\"}, {\"jobId\": \"Jmwygvuuh_b2971bd0\", \"action\": \"file:create\", \"target\": \"公共/_smok"
+    ],
+    [
+      200,
+      "api/status/health",
+      "{\"ok\": true, \"healthy\": true, \"jobs\": {\"open\": 102, \"closed\": 28, \"incomplete\": 74, \"badBlocks\": 0}}"
+    ]
+  ],
+  "D1_assert": {
+    "cards": 5,
+    "jobs": 20,
+    "title": 1,
+    "progress_bars": 20,
+    "errbar": 0,
+    "pager": 1
+  },
+  "D1_type_errors": [],
+  "D1_board_text": "📶 状态看板\n任务进度来自 I4 日志账本（按 job_id 关联读取）；job_id 仅作关联键，不直接调用编排插件。\n更新 2026-12-02 17:44:43\n刷新\n正常\n账本健康\n74\n未完成任务\n20\n当前列表中进行中\n0\n失败任务\n未排空\n蓝绿切换排空\n仍有 74 个未完成任务，请先等待完成或逐任务重试后再切换\n进行中\nfile:create\nJmwygvd50_8e9c5154\n验证项目/fixverify.md\n2026-11-27 12:13:52\n2 / 2 原子 · 100%\n查看原子步骤\n重试\n进行中\nfile:create\nJmwygvuuh_b2971bd0\n公共/_smoke_dir/_smoke_a.txt\n2026-11-27 12:14:15\n2 / 2 原子 · 100%\n查看原子步骤\n重试\n进行中\nfile:create\nJmwygvv35_04251c3b\n_smoke_prod_/size.txt\n2026-11-27 12:14:15\n2 / 2 原子 · 100%\n查看原子步骤\n重试\n进行中\nfile:create\nJmwygvv4r_1ac6bbd1\n_smoke_prod_/bytes.txt\n2026-11-27 12:14:15\n2 / 2 原子 · 100%\n查看原子步骤\n重试\n进行中\nfile:create\nJmwygvv6f_a8156382\n_smoke_prod_/range.txt\n2026-11-27 12:14:15\n2 / 2 原子 · 100%\n查看原子步骤\n重试\n进行中\nfile:create\nJmwygvvbr_d9cd6b65\n_smoke_prod_/gone.txt\n2026-11-27 12:14:15\n2 / 2 原子 · 100%\n查看原子步骤\n重试\n进行中\nfile:create\nJmwygvvig_131a2409\n公共/_sec_pub.html\n2026-11-27 12:14:15\n2 / 2 原子 · 100%\n查看原子步骤\n重试\n进行中\nfile:create\nJmwygvvmv_8b2834f0\n公共/_hard_f0.txt\n2026-11-27 12:14:16\n2 / 2 原子 · 100%\n查看原子步骤\n重试\n进行中\nfile:create\nJmwygvvn5_7e2aff10\n公共/_hard_f1.txt\n2026-11-27 12:14:16\n2 / 2 原子 · 100%\n查看原子步骤\n重试\n进行中\nfile:create\nJmwygvvnh_11acba4a\n公共/_hard_f2.txt\n2026-11-27 12:14:16\n2 / 2 原子 · 100%\n查看原子步骤\n重试\n进行中\nfile:create\nJmwygvvnr_c67b3490\n公共/_hard_f3.txt\n2026-11-27 12:14:16\n2 / 2 原子 · 100%\n查看原子步骤\n重试\n进行中\nfile:create\nJmwygvvo4_b5d0da14\n公共/_hard_f4.txt\n2026-11-27 12:14:16\n2 / 2 原子 · 100%\n查看原子步骤\n重试\n进行中\nfile:create\nJmwygvvoh_00965386\n公共/_hard_f5.txt\n2026-11-27 12:14:16\n2 / 2 原子 · 100%\n查看原子步骤\n重试\n进行中\nfile:create\nJmwygvvos_3f6db534\n公共/_hard_f6.txt\n2026-11-27 12:14:16\n2 / 2 原子 · 100%\n查看原子步骤\n重试\n进行中\nfile:create\nJmwygvvp3_d4b24ad6\n公共/_hard_f7.txt\n2026-11-27 12:14:16\n2 / 2 原子 · 100%\n查看原子步骤\n重试\n进行中\nfile:create\nJmwygvvpf_30c98172\n公共/_hard_f8.txt\n2026-11-27 12:14:16\n2 / 2 原子 · 100%\n查看原子步骤\n重试\n进行中\nfile:create\nJmwygvvpu_da76b355\n公共/_hard_",
+  "A11_pagination": {
+    "before": "进行中\nfile:create\nJmwygvd50_8e9c5154\n验证项目/fixverify.md\n2026-11-27 12:13:52\n2 / 2 原",
+    "after": "进行中\nfile:create\nJmwygvvr7_99747d97\n公共/_hard_f13.txt\n2026-11-27 12:14:16\n2 / 2 原子",
+    "changed": true,
+    "pager": "上一页\n第 21–40 / 74 条\n下一页"
+  },
+  "A11_jobs_fail_independent": {
+    "cards": 5,
+    "健康卡显示": true,
+    "排空卡显示": true,
+    "jobs错误提示": true,
+    "hint_count": 2,
+    "片段": "📶 状态看板\n任务进度来自 I4 日志账本（按 job_id 关联读取）；job_id 仅作关联键，不直接调用编排插件。\n更新 2026-12-02 17:44:47\n刷新\n任务列表：模拟 jobs 服务不可用（下方账本健康 / 排空状态不受影响）\n正常\n账本健康\n74\n未完成任务\n0\n当前列表中进行中\n0\n失败任务\n未排空\n蓝绿切换排空\n仍有 74 个未完成任务，请先等待完成或逐任务重试后再切换\n任务列表暂不可用，上方账本健康与排空状态仍正常显示。\n上一页\n第 21–40 / 74 条\n下一页\n进度来自 I4.progress(job_id)；job_id 为编排任务关联键，仅供关联读取。本页 20/74 条（limit=20 offset=20）。"
+  },
+  "_LOGS": [
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-admin [admin]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-admin-acl [acl]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-admin-audit-panel [audit]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-admin-console [admin-console]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-auth [auth]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-breadcrumb [layer-bar]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-files-edit-md [md-editor]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-files-explorer-v3 [tree, panel, preview, user-area, upload, upload-queue, transform]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-files-office [office-editor]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-files-upload []"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-files-upload-queue []"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-shell [project-tabs, user-area, app-iconbar, welcome, layer-bar, project-nav, me-view, app-rail, project-head, fav-view, settings, admin-settings, agent-view]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-shell-home [home]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-store-ops [admin-storeops]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-task-board [taskboard-view]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-task-calendar [calendar-view]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-trash-ui [trash-view, admin-trash]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-update [admin-update]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-webhook [admin-webhook]"
+    ],
+    [
+      "error",
+      "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+    ]
+  ]
+}

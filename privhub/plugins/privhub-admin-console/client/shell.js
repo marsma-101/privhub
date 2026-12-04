@@ -83,10 +83,13 @@ const AdminShell = {
       if (!r || !r.builtin) return null
       return BUILTINS[r.builtin] || null
     },
+    /** 已停用的入口：点开给明确空态，不落回概览（也不显示「插件未装载」）。 */
+    deprecated() { return !!(this.route && this.route.deprecated) },
     /** 「未安装」只发生在插件未装载时（条目仍在侧栏，点进来给可见原因）。 */
     missing() {
       const r = this.route
       if (!r) return true
+      if (r.deprecated) return false // 停用态由专门空态处理，不误报「未安装」
       if (r.builtin) return !this.builtinComp
       return !this.hasView
     },
@@ -154,8 +157,15 @@ const AdminShell = {
         <main class="ad-content ph-scroll">
           <div class="ad-content-inner">
             <div class="ad-view">
+              <AdminEmptyState
+                v-if="deprecated"
+                icon="🚫"
+                :title="'「' + (route ? route.label : '该功能') + '」已停用'"
+                :desc="(route && route.deprecatedReason) || '该功能已停用，后续开放时间以系统内公告为准。'"
+              ></AdminEmptyState>
+
               <AdminErrorState
-                v-if="missing"
+                v-else-if="missing"
                 :message="'「' + (route ? route.label : '该页面') + '」暂不可用'"
                 detail="承载该页面的插件当前没有装载（或未声明对应的 admin-view slot）。侧栏位置会保留，插件恢复后即可使用。"
                 retry-text="重新检测"

@@ -1,0 +1,176 @@
+{
+  "steps": [
+    {
+      "k": "LOGIN",
+      "v": {
+        "ok": true,
+        "token_len": 48
+      }
+    },
+    {
+      "k": "PROJECT_CREATE",
+      "v": {
+        "status": 200,
+        "resp": {
+          "ok": true
+        },
+        "exists_ok": true
+      }
+    },
+    {
+      "k": "UPLOADS",
+      "v": [
+        {
+          "name": "WTEST01_sample_1.txt",
+          "status": 200,
+          "ok": true,
+          "bytes": 2440,
+          "md5": "64fbe175051ce4f79b35fcb36763988c",
+          "resp": {
+            "ok": true,
+            "size": 2440
+          }
+        },
+        {
+          "name": "WTEST01_sample_2.txt",
+          "status": 200,
+          "ok": true,
+          "bytes": 2440,
+          "md5": "9f5b8f676e17e48f3ccabe53bcdf2f7b",
+          "resp": {
+            "ok": true,
+            "size": 2440
+          }
+        },
+        {
+          "name": "WTEST01_sample_3.txt",
+          "status": 200,
+          "ok": true,
+          "bytes": 2440,
+          "md5": "c6540feefa635f3a75da74c8635db73a",
+          "resp": {
+            "ok": true,
+            "size": 2440
+          }
+        },
+        {
+          "name": "WTEST01_sample_4.txt",
+          "status": 200,
+          "ok": true,
+          "bytes": 2440,
+          "md5": "b9c1d7a8e6fa5ebd38f4c92c9ef95415",
+          "resp": {
+            "ok": true,
+            "size": 2440
+          }
+        }
+      ]
+    },
+    {
+      "k": "LIST_ENTRIES",
+      "v": {
+        "total": 8,
+        "sample_hits": 4,
+        "names": [
+          "WTEST01_sample_1.txt",
+          "WTEST01_sample_2.txt",
+          "WTEST01_sample_3.txt",
+          "WTEST01_sample_4.txt"
+        ]
+      }
+    },
+    {
+      "k": "VOLUME_ADD",
+      "v": {
+        "status": 200,
+        "resp": {
+          "ok": true,
+          "volume": {
+            "id": "Vf9d19e2789774223a5a55e2e2e76fb2b",
+            "label": "WTEST01冷卷",
+            "root": "G:\\program\\dsh-SQL\\privhub\\tests\\.wtest01_20261130_152654\\vol-cold",
+            "role": "cold",
+            "highWatermark": 10,
+            "enabled": true,
+            "createdAt": 1796024274262,
+            "note": "W-TEST-01 测试专用冷卷"
+          }
+        }
+      }
+    },
+    {
+      "k": "COLD_VOLUME",
+      "v": {
+        "id": "Vf9d19e2789774223a5a55e2e2e76fb2b",
+        "label": "WTEST01冷卷",
+        "root": "G:\\program\\dsh-SQL\\privhub\\tests\\.wtest01_20261130_152654\\vol-cold",
+        "role": "cold",
+        "highWatermark": 10,
+        "enabled": true,
+        "createdAt": 1796024274262,
+        "note": "W-TEST-01 测试专用冷卷",
+        "stat": {
+          "online": true,
+          "total": 4000769372160,
+          "free": 1181997690880,
+          "used": 2818771681280,
+          "usedPercent": 70.5
+        },
+        "files": 0,
+        "bytes": 0,
+        "writable": true,
+        "isSystemRoot": false
+      }
+    }
+  ],
+  "token": "973d2b9afc4fd19dfd6038d0e8ecbfbbada9a88d130fe305",
+  "project": "WTEST01项目",
+  "cold_volume_id": "Vf9d19e2789774223a5a55e2e2e76fb2b",
+  "cold_volume_label": "WTEST01冷卷",
+  "files": [
+    {
+      "name": "WTEST01_sample_1.txt",
+      "status": 200,
+      "ok": true,
+      "bytes": 2440,
+      "md5": "64fbe175051ce4f79b35fcb36763988c",
+      "resp": {
+        "ok": true,
+        "size": 2440
+      }
+    },
+    {
+      "name": "WTEST01_sample_2.txt",
+      "status": 200,
+      "ok": true,
+      "bytes": 2440,
+      "md5": "9f5b8f676e17e48f3ccabe53bcdf2f7b",
+      "resp": {
+        "ok": true,
+        "size": 2440
+      }
+    },
+    {
+      "name": "WTEST01_sample_3.txt",
+      "status": 200,
+      "ok": true,
+      "bytes": 2440,
+      "md5": "c6540feefa635f3a75da74c8635db73a",
+      "resp": {
+        "ok": true,
+        "size": 2440
+      }
+    },
+    {
+      "name": "WTEST01_sample_4.txt",
+      "status": 200,
+      "ok": true,
+      "bytes": 2440,
+      "md5": "b9c1d7a8e6fa5ebd38f4c92c9ef95415",
+      "resp": {
+        "ok": true,
+        "size": 2440
+      }
+    }
+  ]
+}

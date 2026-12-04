@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 库内目录镜像（visible mirror）—— 让文件在盘上按**原名原目录**可见。
  *
  * ## 为什么需要它（2026-11-17 主人实测反馈）
@@ -60,7 +60,8 @@ export interface MirrorResult {
  * @param mirrorRoot 镜像根（`<卷根>/.library-view`）
  */
 export async function linkIntoMirror(mirrorRoot: string, item: MirrorItem): Promise<{ ok: boolean; error?: string }> {
-  if (!existsSync(item.physicalPath)) return { ok: false, error: '源字节不存在' }
+  /* N10：镜像失败是软副作用，文案必须独立于搬移失败，不能混淆用户。 */
+  if (!existsSync(item.physicalPath)) return { ok: false, error: '镜像源字节不存在（不影响搬移）' }
   /* 目标路径做最小净化：去掉路径分隔符以外的危险片段。
    * 注意这里**不是**安全边界（物理层仍是 .pool + ID），只是别让镜像名里
    * 出现 `..` 之类把文件写到镜像根外面去。 */

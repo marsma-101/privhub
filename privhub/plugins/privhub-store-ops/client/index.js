@@ -6,10 +6,12 @@
  * 有一行指向本 slot 的路由条目（与 privhub-webhook / privhub-update 同一套接线：
  * 控制台路由表是静态表，不支持外部注册，新子页 = 那边加一行 + 这边声明 slot）。
  *
- * 两块面板：
- *   A 扫描与建库   POST /privhub/api/storeinfo/scan（202 轮询 status）
- *                  + 一键「扫描+建库+搬移」POST /privhub/api/storeops/scan+build
- *   B 物理搬移     POST /privhub/api/storeops/move（202 轮询 move-status）+ move-cancel
+ * 两块面板（W-SCAN-FE-01：扫描与搬移职责分离）：
+ *   A 扫描登记     POST /privhub/api/storeinfo/scan（202 轮询 status）
+ *                  + storeinfo/entries 分页清单（"这次扫到并登记了什么"）
+ *   B 物理搬移     GET /privhub/api/storeops/move-preview（预览候选，"要搬什么"）
+ *                  + POST /privhub/api/storeops/move（202 轮询 move-status）+ move-cancel
+ *   ※ scan+build 一键入口已从 UI 移除：先扫描登记、再单独发起搬移。
  *
  * 权限：后端全部路由仅 system_admin（普通管理员也 403）；前端入口由 manifest 的
  * capFeature=admin.storage（minRole=system_admin）过滤，组件挂载后再按
@@ -62,7 +64,6 @@ const StoreOpsPanel = {
       scanBusy: false,
       scanStatus: null,       // storeinfo/status：entries/pathDrift/sample*/run
       scanMsg: '',
-      buildBusy: false,       // 一键扫描+建库+搬移
       /* 面板 A：文件清单（entries 路由分页） */
       listEntries: [],
       listTotal: 0,
@@ -80,14 +81,33 @@ const StoreOpsPanel = {
       mvBusy: false,
       mvStatus: null,         // move-status
       mvMsg: '',
+      mvMismatch: '',         // B-06 结果核对：实际落点与所选不符的红色常驻告警
+      mvIntentTarget: undefined, // B-06 启动瞬间冻结的意图（apiTarget）；undefined=尚未启动/不核对
       mvConfirm: null,        // { title, message, resolve } 本地确认框
+      /* W-SCAN-FE-01 / I7：候选预览（move-preview） */
+      pvBusy: false,
+      pvCandidates: [],       // move-preview 的 candidates[]（逐条 P-RESOLVE 明细）
+      pvExcluded: null,       // excludedCounts {dangling, orphanFailure, unattributed}
+      pvCount: 0,             // candidateCount
+      pvFilter: 'all',        // all | movable | dangling | orphan-failure
+      pvMsg: '',
+      /* W-SCAN-FE-01：按项目 + 按条目勾选（不加批次号字段） */
+      mvChecked: {},          // { [id]: true } —— 用户勾选的条目，move/预览的 ids 来源
       _scanTimer: null,
       _mvTimer: null,
     }
   },
   computed: {
+    /* B-01 单一真源：默认库根 + 仅 enabled!==false 的卷；与提交参数同源。 */
     volumesAll() {
-      return [{ id: SO_DEFAULT, label: '默认库根', root: '' }].concat(this.volumes || [])
+      const enabled = (this.volumes || []).filter((v) => v && v.enabled !== false && v.id)
+      return [{ id: SO_DEFAULT, label: '默认库根', root: '' }].concat(enabled)
+    },
+    /* B-02 目标卷同源回显：从 mvTargetId 反查 volumesAll，与提交参数同源。 */
+    mvTargetLabel() {
+      if (this.mvTargetId === SO_DEFAULT) return '默认库根'
+      const v = (this.volumesAll || []).find((x) => x.id === this.mvTargetId)
+      return v ? (v.label || v.root || this.mvTargetId) : this.mvTargetId
     },
     scanVolumeLabel() {
       const v = (this.volumes || []).find((x) => x.id === this.scanVolumeId)
@@ -117,6 +137,19 @@ const StoreOpsPanel = {
     failedRecent() {
       const s = this.mvStatus
       return (s && Array.isArray(s.failedRecent)) ? s.failedRecent : []
+    },
+    mirrorFailed() {
+      const s = this.mvStatus
+      return (s && Array.isArray(s.mirrorFailed)) ? s.mirrorFailed : []
+    },
+    /* I7：按 status 过滤后的候选（用户看到的就是要搬的）。 */
+    pvShown() {
+      if (this.pvFilter === 'all') return this.pvCandidates
+      return (this.pvCandidates || []).filter((c) => c && c.status === this.pvFilter)
+    },
+    /* 勾选的条目 id 数组——预览与搬移共用，保证"看到的就是搬的"。 */
+    mvIds() {
+      return Object.keys(this.mvChecked || {}).filter((id) => this.mvChecked[id] === true)
     },
     scanRunning() { return !!(this.scanStatus && this.scanStatus.run && this.scanStatus.run.running) },
   },
@@ -219,38 +252,123 @@ const StoreOpsPanel = {
       if (!r.ok) { soToast(r.error || '取消失败', 'error'); return }
       soToast('已请求停止扫描', 'warn')
     },
-    /* ---------- 一键扫描+建库+搬移 ---------- */
+    /* ---------- 旧一键入口（W-SCAN-FE-01 / I9：职责已拆开） ----------
+     * 旧版「一键扫描+建库+搬移」（连做两步：扫描后自动 keep 搬全库）已废弃。
+     * 后端 scan+build 现只做扫描登记、随后停止，不再自动搬移（N8）。
+     * 本入口保留仅为兼容既有直调习惯，文案已改为「先扫描登记、再单独发起搬移」。 */
     async startScanBuild() {
       if (this.buildBusy || this.mvRunning) return
       const okGo = await this.soConfirm({
-        title: '一键扫描+建库+搬移「' + this.scanVolumeLabel + '」',
-        message: '将连做两步：\n'
-          + '① 扫描登记该卷全部文件（含个人空间）；\n'
-          + '② 扫描完成后自动搬移（保持形态、不删源、含个人空间、目标=同卷），把扫出的条目收敛进池布局。\n'
-          + '进度与搬移共用同一任务（页面下方「物理搬移」面板可见）。',
-        confirmText: '开始（两步连做）',
+        title: '扫描登记（旧一键入口）「' + this.scanVolumeLabel + '」',
+        message: '先扫描登记、再单独发起搬移：\n'
+          + '· 本入口现在只扫描登记该卷全部文件（含个人空间），扫描完成后即停止，不会自动搬移。\n'
+          + '· 旧版「连做两步、扫描后自动搬全库」的语义已废弃。\n'
+          + '· 要搬移请到下方「物理搬移」面板点「预览候选」、勾选条目后单独发起。',
+        confirmText: '开始扫描登记',
       })
       if (!okGo) return
       this.buildBusy = true; this.scanMsg = ''
       const vid = this.scanVolumeId === SO_DEFAULT ? '' : this.scanVolumeId
       const r = await vsend('/privhub/api/storeops/scan+build', { volumeId: vid })
       if (!r.ok) { this.buildBusy = false; soToast(r.error || '启动失败', 'error'); return }
-      soToast('扫描+建库+搬移已开始（后台执行，进度见「物理搬移」）')
+      soToast('扫描登记已启动（不会自动搬移；要搬移请在「物理搬移」单独发起）')
       this.pollScan()
-      this.pollMove()
+    },
+    /* ---------- 面板 B：候选预览（move-preview，只读） ---------- */
+    /* I7：调 move-preview 的 ids = 当前勾选条目；project 作辅助过滤。
+     * 返回 9 字段候选明细，表格展示，按 status 过滤。不启动搬移、不删字节。 */
+    async previewCandidates() {
+      if (this.pvBusy) return
+      /* ids = 当前勾选条目（若已勾选则只预览这些）；未勾选时按 project 预览该项目全部候选。
+       * 后端 ids 为空即走 project 过滤候选（与旧语义一致），前端不改后端。 */
+      const ids = this.mvIds
+      this.pvBusy = true; this.pvMsg = ''
+      let qs = ''
+      if (ids.length) qs += 'ids=' + encodeURIComponent(ids.join(','))
+      if (this.mvProject) qs += (qs ? '&' : '') + 'project=' + encodeURIComponent(this.mvProject)
+      if (this.mvIncludePersonal) qs += (qs ? '&' : '') + 'includePersonal=1'
+      if (!qs) qs = 'ids='
+      const r = await vget('/privhub/api/storeops/move-preview?' + qs)
+      this.pvBusy = false
+      if (!r.ok) { this.pvMsg = r.error || '读取候选失败'; soToast(this.pvMsg, 'error'); return }
+      const d = r.data || {}
+      this.pvCandidates = Array.isArray(d.candidates) ? d.candidates : []
+      this.pvExcluded = d.excludedCounts && typeof d.excludedCounts === 'object' ? d.excludedCounts : null
+      this.pvCount = Number(d.candidateCount) || this.pvCandidates.length
+      this.pvMsg = '候选 ' + this.pvCount + ' 条'
+        + (ids.length ? '（按已勾选 ' + ids.length + ' 条预览）' : '（按项目预览全部；请勾选要搬的条目）')
+        + '——下面表格就是候选明细，勾选后「开始搬移」只搬勾选的'
+    },
+    /* 勾选只能来自预览候选集合：保证"看到的就是搬的"。 */
+    toggleCandidate(id) {
+      const next = Object.assign({}, this.mvChecked || {})
+      if (next[id] === true) delete next[id]
+      else next[id] = true
+      this.mvChecked = next
+    },
+    selectAllMovable() {
+      const next = Object.assign({}, this.mvChecked || {})
+      for (const c of this.pvCandidates) if (c && c.status === 'movable') next[c.id] = true
+      this.mvChecked = next
+    },
+    clearChecked() { this.mvChecked = {} },
+    candStatusLabel(s) {
+      return s === 'movable' ? '可搬移' : s === 'dangling' ? '悬空（对账）' : s === 'orphan-failure' ? '孤儿失败' : (s || '未知')
+    },
+    candViaLabel(v) {
+      return v === 'resolvePhysical' ? '权威定位' : v === 'physicalPath-snapshot' ? '路径快照'
+        : v === 'pool-scan' ? '卷池扫描' : (v || '—')
+    },
+    phaseLabel(s) {
+      return s === 'phase-one' ? '阶段一·真实搬移' : s === 'phase-two' ? '阶段二·库内改写'
+        : s === 'phase-three' ? '阶段三·收尾' : (s || '—')
     },
     /* ---------- 面板 B：物理搬移 ---------- */
+    /* B-03 映射单点：SO_DEFAULT→null（后端归一 null/'' 均默认库根），其余原样。 */
+    toApiVolumeId(v) { return v === SO_DEFAULT ? null : v },
     async startMove() {
       if (this.mvBusy || this.mvRunning) return
-      const vol = (this.volumes || []).find((x) => x.id === this.mvTargetId)
-      const targetText = this.mvTargetId === SO_DEFAULT
-        ? '默认库根（就地）'
-        : (vol ? vol.label + '（' + vol.root + '）' : this.mvTargetId)
+      /* W-SCAN-FE-01 / I7：前端始终传 ids（勾选的条目 id 数组），只搬指定条目。
+       * ids 只能来自预览候选集合 → "看到的就是搬的"；不传 ids 的旧语义由后端兼容层保证，前端不改。 */
+      const ids = this.mvIds
+      if (!ids.length) {
+        this.mvMsg = '未选择要搬移的条目：请先在面板 B 点「预览候选」并勾选条目'
+        soToast(this.mvMsg, 'warn')
+        return
+      }
+      /* ---- B-03 提交前一致性预检（组包后、vsend 前；不一致绝不发请求） ----
+       * 意图 = mvTargetId；实发 = apiTarget；显示 = mvTargetLabel（同源反查）。
+       * 任何漂移都阻断，绝不静默降级为默认库根。 */
+      const apiTarget = this.toApiVolumeId(this.mvTargetId)
+      const shownLabel = this.mvTargetLabel
+      const expectedLabel = this.mvTargetId === SO_DEFAULT ? '默认库根' : (this.volumesAll.find((x) => x.id === this.mvTargetId) || {}).label
+      const precheckFail = (reason) => {
+        this.mvMismatch = '目标卷选择异常：' + reason + '，已取消搬移，请重新选择目标卷'
+        this.mvMsg = ''
+        soToast(this.mvMismatch, 'error')
+      }
+      // 1) 映射自洽（防未来改动 toApiVolumeId 时漂移）
+      if (apiTarget !== (this.mvTargetId === SO_DEFAULT ? null : this.mvTargetId)) {
+        precheckFail('界面意图与请求参数映射不一致')
+        return
+      }
+      // 2) 非默认目标必须是真实存在且启用的卷
+      if (this.mvTargetId !== SO_DEFAULT) {
+        const inEnabled = (this.volumesAll || []).find((x) => x.id === this.mvTargetId)
+        if (!this.mvTargetId || !inEnabled) { precheckFail('所选目标卷不存在或已停用'); return }
+      }
+      // 3) 显示与意图同源（回显 label 必须等于 volumesAll 反查结果）
+      if (shownLabel !== expectedLabel) { precheckFail('界面显示与目标卷不一致'); return }
+      /* 预检通过：冻结意图（startMove 瞬间的 apiTarget），供 pollMove 核对，不随运行中下拉变化。 */
+      this.mvIntentTarget = apiTarget
+      this.mvMismatch = ''
+
+      const targetText = this.mvTargetId === SO_DEFAULT ? '默认库根（就地）' : shownLabel
       const modeText = this.mvMode === 'decrypt' ? '解密成明文' : this.mvMode === 'encrypt' ? '加密成密文' : '保持不变'
       const okGo = await this.soConfirm({
         title: '开始物理搬移 → ' + targetText,
-        message: '· 范围：全库（扫描登记条目）'
-          + (this.mvIncludePersonal ? '，含个人空间（超管全库操作）' : '，不含个人空间') + '\n'
+        message: '· 范围：仅勾选的 ' + ids.length + ' 条候选（先扫描登记、再单独发起搬移）'
+          + (this.mvIncludePersonal ? '，含个人空间' : '，不含个人空间') + '\n'
           + '· 形态：' + modeText + '\n'
           + '· ' + (this.mvDeleteSource ? '搬完删除源文件（真正的移动）' : '源文件保留（可回退）') + '\n'
           + (this.mvTargetId !== SO_DEFAULT
@@ -261,7 +379,9 @@ const StoreOpsPanel = {
       if (!okGo) return
       this.mvBusy = true; this.mvMsg = ''
       const r = await vsend('/privhub/api/storeops/move', {
-        targetVolumeId: this.mvTargetId === SO_DEFAULT ? null : this.mvTargetId,
+        ids,                       // 前端始终传 ids：只搬勾选条目
+        targetVolumeId: this.mvTargetId === SO_DEFAULT ? null : apiTarget, // B-03 哨兵映射（apiTarget 已通过 toApiVolumeId 预检冻结）
+
         mode: this.mvMode,
         project: this.mvProject || undefined,
         includePersonal: this.mvIncludePersonal,
@@ -286,19 +406,49 @@ const StoreOpsPanel = {
       const r = await vget('/privhub/api/storeops/move-status')
       if (r.ok) this.mvStatus = r.data
     },
+    /* B-06 结果核对：用启动瞬间冻结的 mvIntentTarget 比对服务端回显，不重读当前下拉。 */
+    checkMoveIntent(s) {
+      // 只在已启动一次搬移后核对（mvIntentTarget===undefined 表示历史/旧一键入口未经本预检，跳过避免误报）
+      if (this.mvIntentTarget === undefined) return true
+      // 服务端 intentMatch 为硬契约；缺省时回退到本地 frozen === 实际目标（兼容旧后端）
+      const actual = s.targetVolumeId === undefined ? undefined : (s.targetVolumeId || null)
+      const match = (typeof s.intentMatch === 'boolean') ? s.intentMatch : (actual === this.mvIntentTarget)
+      if (!match || actual !== this.mvIntentTarget) {
+        const chosen = this.mvIntentTarget === null ? '默认库根（就地）' : this.soVolumeLabel(this.mvIntentTarget)
+        const real = s.targetLabel || (actual === null ? '默认库根（就地）' : (actual || '未知'))
+        this.mvMismatch = '搬移异常：实际落点与所选目标不符（所选 ' + chosen + ' / 实际 ' + real + '），文件未搬到所选卷，请核对位置'
+        return false
+      }
+      return true
+    },
+    /* B-06 完成文案：来自服务端回显字段，不用本地 targetText。 */
+    moveResultText(s) {
+      const nums = '成功 ' + (s.moved || 0) + '，跳过 ' + (s.skipped || 0) + '，失败 ' + (s.failed || 0)
+      if (s.targetVolumeId === null || s.targetVolumeId === undefined || s.targetVolumeId === '') {
+        return '搬移完成 → 默认库根（就地，未换盘）：' + nums
+      }
+      return '搬移完成 → ' + (s.targetLabel || this.soVolumeLabel(s.targetVolumeId))
+        + (s.targetRoot ? '（' + s.targetRoot + '）' : '') + '：' + nums
+    },
     pollMove() {
       this.stopMovePoll()
       this._mvTimer = setInterval(async () => {
         const r = await vget('/privhub/api/storeops/move-status')
         if (!r.ok) return
         this.mvStatus = r.data
-        if (!r.data.running) {
+        const s = r.data
+        // 每次轮询都核对；不一致立即红色常驻告警，并且绝不把"成功 N"当结论
+        const consistent = this.checkMoveIntent(s)
+        if (!consistent) soToast(this.mvMismatch, 'error')
+        if (!s.running) {
           this.stopMovePoll()
           this.buildBusy = false
           this.mvBusy = false
-          const s = r.data
-          if (s.lastError) soToast('搬移异常/部分失败：' + s.lastError, 'error')
-          else soToast('搬移结束：成功 ' + s.moved + '，跳过 ' + s.skipped + '，失败 ' + s.failed)
+          if (s.lastError) { soToast('搬移异常/部分失败：' + s.lastError, 'error'); return }
+          if (!consistent) return // 已发红色告警，禁止只报"成功 N"
+          const text = this.moveResultText(s)
+          this.mvMsg = text
+          soToast(text)
         }
       }, 1000)
     },
@@ -365,7 +515,7 @@ const StoreOpsPanel = {
           <!-- ═══ 面板 A：扫描与建库 ═══ -->
           <div class="ad-section-card">
             <div class="ad-section-card-head">
-              <span class="ad-section-card-title">🧬 扫描与建库（物理搬移见下方第二块）</span>
+              <span class="ad-section-card-title">🧬 面板 A · 扫描登记（数据源：storeinfo/entries + status；只登记不搬字节）</span>
               <span class="ad-chip" :class="scanRunning ? 'on' : 'off'">{{ scanRunning ? '扫描中' : '空闲' }}</span>
             </div>
             <div class="ad-dim" style="line-height:1.7;margin-bottom:10px">
@@ -374,8 +524,8 @@ const StoreOpsPanel = {
             </div>
 
             <div class="ad-field">
-              <label class="ad-label">扫描卷</label>
-              <select class="ad-input" v-model="scanVolumeId" style="width:340px">
+              <label class="ad-label" for="so-scan-volume">扫描卷</label>
+              <select id="so-scan-volume" data-role="scan" class="ad-input" v-model="scanVolumeId" style="width:340px">
                 <option v-for="v in volumesAll" :key="v.id" :value="v.id">
                   {{ v.label }}{{ v.root ? ' — ' + v.root : '' }}
                 </option>
@@ -385,8 +535,12 @@ const StoreOpsPanel = {
             <div class="ad-actions">
               <button class="ad-btn ad-btn-primary ad-btn-sm" :disabled="scanBusy || scanRunning || buildBusy || mvRunning" @click="startScan">扫描登记</button>
               <button class="ad-btn ad-btn-sm" v-if="scanRunning" @click="cancelScan">停止扫描</button>
-              <button class="ad-btn ad-btn-sm" :disabled="scanBusy || scanRunning || buildBusy || mvRunning" @click="startScanBuild">一键扫描+建库+搬移</button>
-              <span v-if="buildBusy || mvRunning" class="ad-dim">（一键任务进行中，进度见下方「物理搬移」）</span>
+              <button class="ad-btn ad-btn-sm" :disabled="scanBusy || scanRunning || buildBusy || mvRunning" @click="startScanBuild" title="先扫描登记、再单独发起搬移（旧入口，只扫描不搬）">一键扫描+建库+搬移（旧入口·只扫描）</button>
+              <span v-if="buildBusy || mvRunning" class="ad-dim">（扫描登记进行中；要搬移请在下方「物理搬移」单独发起）</span>
+            </div>
+            <div class="ad-dim" style="margin-top:8px;line-height:1.6;color:var(--ad-primary)">
+              ✅ 先扫描登记、再单独发起搬移：本面板只做登记（"扫到并登记了什么"见下方 entries 清单）；
+              要搬哪些请到下方「物理搬移」点「预览候选」核对。
             </div>
 
             <div v-if="scanStatus" style="margin-top:12px">
@@ -406,6 +560,10 @@ const StoreOpsPanel = {
               </div>
               <!-- 文件清单 / 开放对象列：GET /storeinfo/entries 分页只读清单。 -->
               <div class="so-list" style="margin-top:12px">
+                <div class="ad-dim" style="margin-bottom:6px;color:var(--ad-primary)">
+                  口径：这里是「这次扫到并登记了什么」（status.scanned 只数文件、created+updated 含目录行，两者不等）；
+                  与下方搬移候选不是同一个集合，请勿混用（190/213/444/642 各有口径）。
+                </div>
                 <div class="ad-dim" style="margin-bottom:6px">
                   文件清单（不含已删除/目录行；共 <strong>{{ listTotal }}</strong> 条
                   · 本页 {{ listEntries.length }} 条 · 第 {{ listTotal === 0 ? 0 : listOffset + 1 }}–{{ listOffset + listEntries.length }} 条）
@@ -453,28 +611,31 @@ const StoreOpsPanel = {
           <!-- ═══ 面板 B：物理搬移 ═══ -->
           <div class="ad-section-card">
             <div class="ad-section-card-head">
-              <span class="ad-section-card-title">🚚 物理搬移（把文件字节搬到目标卷 · 可选变换形态）</span>
+              <span class="ad-section-card-title">🚚 面板 B · 物理搬移（数据源：move-preview 候选 + move/move-status；只搬勾选条目）</span>
               <span class="ad-chip" :class="mvRunning ? 'on' : 'off'">{{ mvRunning ? mvPhase : '空闲' }}</span>
             </div>
             <div class="ad-dim" style="line-height:1.7;margin-bottom:10px">
-              <strong>超管全库操作</strong>：按范围把登记在库里的文件字节搬到目标卷，并可选解密 / 加密 / 保持不变。
-              老库收敛进池布局、程序与库分离、为速度转明文 —— 用这里。
+              超管操作：先「预览候选」核对要搬什么，再勾选条目单独发起搬移（<strong>先扫描登记、再单独发起搬移</strong>）。
+              前端始终传 ids = 勾选条目，只搬勾选的，不搬全库；可选解密 / 加密 / 保持不变。
             </div>
 
             <div class="ad-field">
               <label class="ad-label">源范围（筛选要搬谁）</label>
-              <label class="ad-check">
+              <label class="ad-dim" style="display:block;margin-bottom:4px">按项目 + 按条目勾选（先预览候选再勾选；不加批次号字段）</label>
+              <input class="ad-input" v-model="mvProject" placeholder="项目名（留空=全部项目）" data-role="move-project" style="width:340px" />
+              <label class="ad-check" style="margin-top:6px">
                 <input type="checkbox" v-model="mvIncludePersonal" />
-                包含个人空间条目（<strong>超管全库操作</strong>；不勾则只搬项目文件）
+                包含个人空间条目（超管全库操作语义保留；不勾则只搬项目文件）
               </label>
             </div>
 
             <div class="ad-field">
-              <label class="ad-label">目标卷（搬到哪）</label>
-              <select class="ad-input" v-model="mvTargetId" style="width:340px">
-                <option :value="SO_DEFAULT_SENTINEL" disabled hidden></option>
-                <option v-for="v in volumesAll" :key="v.id" :value="v.id" :disabled="v.enabled === false">
-                  {{ v.label }}{{ v.root ? ' — ' + v.root : '' }}{{ v.enabled === false ? '（已停用）' : '' }}
+              <label class="ad-label" for="so-move-target">目标卷（搬到哪里）—— 物理搬移的目标</label>
+              <div class="ad-dim" style="margin-bottom:4px">当前选择：<strong>{{ mvTargetLabel }}</strong></div>
+              <select id="so-move-target" data-role="move-target" class="ad-input" v-model="mvTargetId" style="width:340px">
+                <option :value="SO_DEFAULT" disabled hidden></option>
+                <option v-for="v in volumesAll" :key="v.id" :value="v.id">
+                  {{ v.label }}{{ v.root ? ' — ' + v.root : '' }}
                 </option>
               </select>
             </div>
@@ -504,11 +665,64 @@ const StoreOpsPanel = {
               搬完把默认写入卷切到目标卷（实现程序与库分离，新文件直接落新盘）
             </label>
 
+            <!-- I7：候选明细预览（GET move-preview）——"用户看到的就是要搬的" -->
+            <div class="so-preview" data-role="preview-block" style="margin-top:12px;border:1px solid var(--admin-border);border-radius:8px;padding:10px">
+              <div class="ad-dim" style="margin-bottom:6px;color:var(--ad-primary)">
+                口径：这里是「要搬什么」（GET /storeops/move-preview 的候选明细，P-RESOLVE 逐条定位），
+                与面板 A 的 entries 清单不是同一集合；候选可含 movable / dangling / orphan-failure，排除项单列。
+              </div>
+              <div class="ad-actions">
+                <button class="ad-btn ad-btn-sm" :disabled="pvBusy || mvBusy || mvRunning" @click="previewCandidates" data-role="preview-btn">预览候选</button>
+                <button class="ad-btn ad-btn-sm" :disabled="!pvCandidates.length" @click="selectAllMovable">全选可搬移</button>
+                <button class="ad-btn ad-btn-sm" :disabled="!mvIds.length" @click="clearChecked">清空勾选</button>
+                <span class="ad-dim">已勾选 <strong>{{ mvIds.length }}</strong> 条</span>
+              </div>
+              <div v-if="pvMsg" class="ad-dim" style="margin-top:6px" data-role="preview-msg">{{ pvMsg }}</div>
+              <div v-if="pvExcluded" class="ad-dim" style="margin-top:4px">
+                排除项：悬空 {{ pvExcluded.dangling || 0 }} · 孤儿失败 {{ pvExcluded.orphanFailure || 0 }} · 未归属 {{ pvExcluded.unattributed || 0 }}
+              </div>
+              <div v-if="pvCandidates.length" style="margin-top:8px">
+                <div class="ad-actions" style="margin-bottom:6px">
+                  <label class="ad-dim" style="margin-right:8px">按状态过滤：</label>
+                  <select class="ad-input" v-model="pvFilter" data-role="preview-filter" style="width:180px">
+                    <option value="all">全部（{{ pvCount }}）</option>
+                    <option value="movable">可搬移</option>
+                    <option value="dangling">悬空（对账）</option>
+                    <option value="orphan-failure">孤儿失败</option>
+                  </select>
+                </div>
+                <div class="so-table-wrap">
+                  <table class="so-table" data-role="preview-table">
+                    <thead>
+                      <tr>
+                        <th>勾选</th><th>显示路径</th><th>项目</th><th>大小</th><th>加密</th>
+                        <th>源位置</th><th>定位方式</th><th>状态</th><th>原因</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="c in pvShown" :key="c.id">
+                        <td><input type="checkbox" :checked="mvChecked[c.id] === true" :disabled="c.status !== 'movable'" @change="toggleCandidate(c.id)" data-role="cand-check" /></td>
+                        <td class="so-td-path" :title="c.virtualPath">{{ c.virtualPath }}</td>
+                        <td>{{ c.project || '—' }}</td>
+                        <td>{{ soSize(c.size) }}</td>
+                        <td>{{ c.isEncrypted ? '密文' : '明文' }}</td>
+                        <td class="so-td-path" :title="c.sourcePath"><code>{{ c.sourcePath || '未找到' }}</code></td>
+                        <td>{{ candViaLabel(c.via) }}</td>
+                        <td><span class="ad-chip" :class="c.status === 'movable' ? 'on' : 'off'">{{ candStatusLabel(c.status) }}</span></td>
+                        <td class="so-td-path" :title="c.reason">{{ c.reason || '—' }}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
             <div class="ad-actions" style="margin-top:10px">
-              <button class="ad-btn ad-btn-primary ad-btn-sm" :disabled="mvBusy || mvRunning || scanRunning || buildBusy" @click="startMove">开始搬移</button>
+              <button class="ad-btn ad-btn-primary ad-btn-sm" :disabled="mvBusy || mvRunning || scanRunning || buildBusy || !mvIds.length" @click="startMove">开始搬移（仅勾选 {{ mvIds.length }} 条）</button>
               <button class="ad-btn ad-btn-sm" v-if="mvRunning" @click="cancelMove">停止</button>
             </div>
 
+            <div v-if="mvMismatch" class="ad-warn-block" style="margin-top:8px;line-height:1.6;color:#d1332e;border:1px solid #d1332e;font-weight:600" role="alert" data-role="mismatch-alert">⚠ {{ mvMismatch }}</div>
             <div v-if="mvMsg" class="ad-dim" style="margin-top:8px;line-height:1.6">{{ mvMsg }}</div>
             <div v-if="mvStatus && mvStatus.lastError" class="ad-warn-block" style="margin-top:8px;line-height:1.6">{{ mvStatus.lastError }}</div>
 
@@ -525,18 +739,44 @@ const StoreOpsPanel = {
               <div v-if="mvStatus.personalTotal" class="ad-dim" style="margin-top:4px">
                 个人空间：本轮包含 {{ mvStatus.personalIncluded || 0 }} / 候选共 {{ mvStatus.personalTotal }} 条
               </div>
+              <div v-if="mvStatus.candidateCount != null" class="ad-dim" style="margin-top:4px">
+                本批候选 <strong>{{ mvStatus.candidateCount }}</strong> 条
+                <span v-if="mvStatus.excludedCounts">（排除：悬空 {{ mvStatus.excludedCounts.dangling || 0 }} · 孤儿失败 {{ mvStatus.excludedCounts.orphanFailure || 0 }} · 未归属 {{ mvStatus.excludedCounts.unattributed || 0 }}）</span>
+                <span v-if="mvStatus.stagePhase"> · 阶段：<strong>{{ phaseLabel(mvStatus.stagePhase) }}</strong></span>
+              </div>
               <div v-if="mvStatus.dangling" class="ad-warn-block" style="margin-top:8px;line-height:1.7">
                 检测到 <strong>{{ mvStatus.dangling }}</strong> 个条目的字节不在索引记录的位置（中断所致）。
-                <strong>再点一次「开始搬移」即可自动修复</strong>（程序会按 ID 找回真实字节并修正索引）。
+                这些条目<strong>不会自动跳过或修复</strong>，请到上方「预览候选」按 status=dangling 核对，并到 G10 对账页逐条人工确认（找回字节或删索引）。
               </div>
             </div>
             <div v-else-if="mvStatus" class="ad-dim" style="margin-top:10px">
-              待搬到该卷的条目：{{ mvStatus.poolPending != null ? mvStatus.poolPending : '—' }} 个（池内共 {{ mvStatus.poolTotal != null ? mvStatus.poolTotal : '—' }} 个）
+              本批候选：{{ mvStatus.candidateCount != null ? mvStatus.candidateCount : '—' }} 条（池内共 {{ mvStatus.poolTotal != null ? mvStatus.poolTotal : '—' }} 个；池内计数与候选口径不同，勿混用）
             </div>
 
-            <div v-if="failedRecent.length" style="margin-top:10px">
+            <!-- I8：失败明细四列展开（sourcePath/via/phase/reason） -->
+            <div v-if="failedRecent.length" style="margin-top:10px" data-role="failed-block">
               <div class="ad-dim" style="margin-bottom:4px">失败明细（最近 {{ failedRecent.length }} 条）：</div>
-              <div v-for="(f, i) in failedRecent" :key="i" class="so-fail">
+              <div class="so-table-wrap">
+                <table class="so-table" data-role="failed-table">
+                  <thead>
+                    <tr><th>源位置 sourcePath</th><th>定位方式 via</th><th>阶段 phase</th><th>原因 reason</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="(f, i) in failedRecent" :key="i">
+                      <td class="so-td-path" :title="f.sourcePath || f.path"><code>{{ f.sourcePath || f.path || '未找到' }}</code></td>
+                      <td>{{ candViaLabel(f.via) }}</td>
+                      <td>{{ phaseLabel(f.phase) }}</td>
+                      <td class="so-td-path" :title="f.reason || f.error">{{ f.reason || f.error || '—' }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- I8/N10：镜像失败单列，文案明确"不影响搬移" -->
+            <div v-if="mirrorFailed.length" style="margin-top:10px" data-role="mirror-failed-block">
+              <div class="ad-dim" style="margin-bottom:4px;color:var(--ad-warn)">可见镜像建立失败（不影响搬移，最近 {{ mirrorFailed.length }} 条）：</div>
+              <div v-for="(f, i) in mirrorFailed" :key="i" class="so-fail">
                 <code>{{ f.path }}</code> — {{ f.error }}
               </div>
             </div>

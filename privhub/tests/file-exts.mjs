@@ -339,10 +339,21 @@ const ALLOWED_LITERAL_SOURCES = [
   'plugins/privhub-files-agent/src/index.ts',
 ]
 
-/** 扫描面：源码（排除 vendor / node_modules / 已退役插件 / 测试与文档）。 */
+/* 2026-12-03：files-agent 已移入 plugins/_deprecated-review/（智能体随 12-01 定案搁置）。
+ * 备案表只对**产品树里真实存在的**出处生效：归档出处的条目在扫描时不会被命中，
+ * 若仍要求「5 个都还在」就会变成一条恒红的假失败。这里保留条目原文（移回即自动恢复），
+ * 仅在计算「是否都还在」时过滤掉已归档的那几条。 */
+const allowedActive = ALLOWED_LITERAL_SOURCES.filter((rel) => existsSync(join(ROOT, rel)))
+const allowedArchived = ALLOWED_LITERAL_SOURCES.filter((rel) => !existsSync(join(ROOT, rel)))
+if (allowedArchived.length) console.log('     [归档] 备案出处已归档、不计入覆盖：' + allowedArchived.join(', '))
+
+/** 扫描面：源码（排除 vendor / node_modules / 已退役/已归档插件 / 测试与文档）。 */
 const SCAN_DIRS = ['src', 'plugins', 'frontend']
 const SCAN_EXT = /\.(ts|mts|js|mjs|html)$/
-const SCAN_SKIP = /(^|[\\/])(node_modules|_retired-v2|vendor|dist)([\\/]|$)/
+/* 2026-12-03：`_deprecated-review`（本轮归档区）与 `_retired-v2` 同样不参与扫描 ——
+ * 归档插件不在产品树里、不会被装配，它们的历史清单不该再参与「一处定义」的防漂移比对。
+ * 不排除的话，归档区里的旧副本会被当成「新的越界」，逼人去改归档件（那才是真危险）。 */
+const SCAN_SKIP = /(^|[\\/])(node_modules|_retired-v2|_deprecated-review|vendor|dist)([\\/]|$)/
 /** 预构建产物（Vue 运行时等）不参与扫描：它们不是本仓的源码。 */
 const SCAN_SKIP_FILE = /\.(min|prod)\.js$/
 
@@ -369,6 +380,14 @@ const NON_EXT_TOKENS = new Set([
   //   恰好像扩展名，不排掉就会误报（files/search/trash/admin 等早在本表里，故只有知识段被命中）。
   'wiki', 'kg', 'tags', 'template', 'refcheck', 'taskboard', 'dashboard', 'calendar', 'rag', 'home', 'agent',
   'favorites', 'settings', 'panel',
+  // 任务看板 / 项目看板 / 迁移器的**状态枚举**（枚举值，不是扩展名）——2026-12-03 实测误报：
+  //   `['todo','doing','review','done']`（TaskStatus / Bucket）与
+  //   `['pending','prepared','written','done','failed']`（迁移状态）都是 100% 像扩展名的短词，
+  //   但它们描述的是状态机，不是文件类型。与上面视图 id 同理：不排掉就会误报，
+  //   而误报的代价是「有人干脆把断言关掉」（那才是真的失守）。
+  'todo', 'doing', 'review', 'done', 'pending', 'prepared', 'written', 'failed',
+  // 优先级枚举（TaskStatus 同文件里的 PRIORITIES）——同样是状态机取值，不是文件类型。
+  'low', 'normal', 'high', 'urgent',
 ])
 
 /**
@@ -452,12 +471,12 @@ for (const f of allFiles) {
   if (ALLOWED_LITERAL_SOURCES.includes(rel)) { allowedSeen.add(rel); continue }
   offenders.push(rel + ':' + hits.map((h) => h.line).join(',') + ' → ' + hits[0].tokens.slice(0, 6).join(','))
 }
-console.log(`     [实测] 扫描 ${allFiles.length} 个源码文件；有备案的出处命中 ${allowedSeen.size}/${ALLOWED_LITERAL_SOURCES.length}`)
+console.log(`     [实测] 扫描 ${allFiles.length} 个源码文件；有备案的出处命中 ${allowedSeen.size}/${allowedActive.length}`)
 for (const o of offenders) console.log('     [越界] ' + o)
 ok(offenders.length === 0,
   `全仓源码里没有备案外的手写扩展名字面量数组（越界 ${offenders.length} 处）`)
-ok(allowedSeen.size === ALLOWED_LITERAL_SOURCES.length,
-  `${ALLOWED_LITERAL_SOURCES.length} 个有备案的出处都还在（${[...allowedSeen].map((s) => s.split('/').pop()).join(' / ')}）`)
+ok(allowedSeen.size === allowedActive.length,
+  `${allowedActive.length} 个有备案的出处都还在（${[...allowedSeen].map((s) => s.split('/').pop()).join(' / ')}）`)
 
 /* 消费方必须真的从共享处取，而不是"新增了共享文件、旧数组还留着" */
 console.log('\n     ── 消费方确实改用了派生（不是留着旧数组）──')
@@ -477,6 +496,12 @@ const derivedUsers = [
   ['plugins/privhub-files-office/src/index.ts', 'union(', '提取链的清单是算出来的，不是写出来的'],
 ]
 for (const [rel, needle, what] of derivedUsers) {
+  /* 2026-12-03：消费方若已归档（fulltext / versions / svc-rag / files-agent），其派生接线
+   * 不再可验 —— 跳过并标注，不再 ENOENT 打断整批（file-exts 是静态批里的核心脚本）。 */
+  if (!existsSync(join(ROOT, rel))) {
+    console.log('     ⏭️  跳过：' + what + '（' + rel + ' 已归档）')
+    continue
+  }
   const src = readFileSync(join(ROOT, rel), 'utf8')
   ok(src.includes(needle), `${what}（${rel.split('/').pop()} 引用了 ${needle}）`)
 }
@@ -489,6 +514,11 @@ const officeCopyGone = [
   ['plugins/privhub-files-office/src/extract.mjs', /(?:export\s+)?const\s+OFFICE_EXTS\s*=\s*(?:new\s+Set\()?\s*\[/, '`extract.mjs` 里的同值副本'],
 ]
 for (const [rel, re, what] of officeCopyGone) {
+  /* 2026-12-03：svc-office 已归档；files-office 的两个源文件仍在产品树，照常验。 */
+  if (!existsSync(join(ROOT, rel))) {
+    console.log('     ⏭️  跳过：' + what + '（' + rel + ' 已归档）')
+    continue
+  }
   const code = readFileSync(join(ROOT, rel), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').split('\n').map((l) => l.replace(/\/\/.*$/, '')).join('\n')
   ok(!re.test(code), `${what} 已删除（迁前的 4 处副本 ⇒ 现在只剩 core 一处定义 + 前端两份单点定义）`)
 }

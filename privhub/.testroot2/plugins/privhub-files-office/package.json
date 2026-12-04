@@ -1,0 +1,19 @@
+{
+  "name": "privhub-files-office",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "description": "Office 文档全家桶：Markdown 提取预览（docx/xlsx/pptx→md）+ 人工编辑（office/read|write|convert-doc）+ AI 接口（ai/office/*，API Key）+ 原生观感预览（office2/*，docx-preview/Univer）",
+  "dependencies": {
+    "docx-preview": "^0.4.0",
+    "html-to-docx": "^1.8.0",
+    "@univerjs/presets": "^0.25.1",
+    "@univerjs/core": "^0.25.0",
+    "@univerjs/sheets": "^0.25.0",
+    "@univerjs/ui": "^0.25.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

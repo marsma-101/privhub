@@ -27,7 +27,8 @@
  *   - J1 字节：ctx.store.write/read/delete（经 reflect 取；未就绪时结构化错误）
  *   - I3 索引：ctx.fileindex.api.*（10 API）+ ctx.fileindex.get/listDirItems（读辅助）
  *   - I4 记账：ctx.ledger.entry / jobOpen / jobAtom（P2-21 插件轨）
- *   - I5 事件：ctx.eventBus.publish('file:written|file:saved|file:deleted')（服务名 eventBus）
+ *   - I5 事件：ctx.eventBus.publish('file:written|file:deleted')（服务名 eventBus）；
+ *     file:saved 由上层编辑面（edit-md / office）在拿到正文后发布
  *   - I6 哈希：ctx.crypto.md5（md5 双保险）
  *   零相对 import；所有 id/路径走 I3 解析。
  *
@@ -180,6 +181,10 @@ interface PrivHubLike {
   uploadSessionDir: string
   requireUser(req: IncomingMessage, res: ServerResponse): PrivHubUser | null
   canAccess(user: PrivHubUser, project: string): boolean
+  /** 该顶层文件夹是否是某人的个人空间（仅本人可读写，管理员也不行）。 */
+  isPersonalDir?(name: string): boolean
+  /** 个人空间归属者用户名；不是个人空间返回 null。 */
+  ownerOfPersonalDir?(name: string): string | null
   isValidName(name: string): boolean
   isValidProjectName(name: string): boolean
   resolveReal(project: string, path: string): Promise<string | null>
@@ -327,7 +332,7 @@ export class FileService {
     if (!ledger?.jobOpen) return null
     try { return await ledger.jobOpen({ actor, action, target }) } catch { return null }
   }
-  /** I5 事件发布（file:written/saved/deleted；publish 同步返回不阻塞）。 */
+  /** I5 事件发布（file:written/deleted/moved/uploaded；publish 同步返回不阻塞）。 */
   private emit(type: string, payload: unknown): void {
     const bus = this.bus()
     if (!bus) return
@@ -476,8 +481,12 @@ export class FileService {
       /* ⑤ I4 记账：action=file:saved（含新旧物理名）。 */
       await this.ledgerEntry(input.actor ?? 'system', 'file:saved', id,
         JSON.stringify({ oldName, newName: w.physicalName, md5, size: bytes.length }))
-      /* ⑥ I5 事件：file:saved。 */
-      this.emit('file:saved', { snowflake_id: id, old_name: oldName, new_name: w.physicalName, project_id: project })
+      /* ⑥ I5 事件：落盘完成。**发 file:written 而不是 file:saved** ——
+       * `file:saved` 的权威契约是 `{project, path, doc}`（带正文，见 core/events.ts），
+       * 由上层编辑面（edit-md / office）在拿到 doc 后发；J2 是字节层、拿不到正文，
+       * 这里再发一条同名事件只会造成「一次保存两条投递、且第一条不合契约」。
+       * file:written 正是 J2 自己的词汇（「写入/落盘完成」），观测面不丢。 */
+      this.emit('file:written', { snowflake_id: id, old_name: oldName, new_name: w.physicalName, project_id: project })
       return { ok: true, value: { snowflake_id: id, physicalName: w.physicalName } }
     } catch (e) {
       await this.jobAtom(jobId, 'file:save', id, '', 'fail', String(e))
@@ -775,19 +784,27 @@ export function apply(ctx: Context): void {
   const store = getSvc<StorageLike>(ctx, 'storage')
   const ledger = getSvc<LedgerLike>(ctx, 'ledger') ?? getSvc<LedgerLike>(ctx, 'audit')
 
-  /* E1 事件声明（注册表）：J2 发布 file:written/saved/deleted + 审计广播。 */
+  /* E1 事件声明（注册表）：J2 发布 file:written/deleted + 审计广播。
+   * file:saved 不在 J2 声明：它的权威载荷带 `doc` 正文，由上层编辑面
+   * （privhub-files-edit-md / office）在拿到正文后发布；J2 只发 file:written。 */
   bus?.declareEmit?.('file:written', 'privhub-files', 'J2 写入/恢复完成 → 索引/图谱增量维护')
-  bus?.declareEmit?.('file:saved', 'privhub-files', 'J2 在线编辑保存（六步链完成）')
   bus?.declareEmit?.('file:deleted', 'privhub-files', 'J2 删除（软删/硬删）')
   bus?.declareEmit?.('audit:logged', 'privhub-files', '写操作成功审计广播（S1 闭环）')
   bus?.declareEmit?.('file:changed', 'privhub-files', '文件系统变更专用事件 → fulltext 索引维护')
 
-  /* 审计埋点（F13 契约）：成功后写审计并广播；失败静默不影响主流程。 */
+  /* 审计埋点（F13 契约）：成功后写审计并广播；失败静默不影响主流程。
+   * P0-3：action 一律写**裸名**（`mkdir`/`upload`/...），与全仓其它插件（task-board /
+   * edit-md / auth）以及本函数广播出去的 payload 同一口径。此前这里多加了 `audit:`
+   * 前缀，导致管理面板按裸名筛选查不到、审计统计 `action==='mkdir'` 恒为 0。
+   * 历史盘上已写入的 `audit:*` 记录由 svc-audit 的查询侧归一兼容（见 query()）。
+   *
+   * 不再额外 `bus.publish('audit:logged')`：`ledger.entry()` 内部已经 `ctx.emit`
+   * 过同一条记录（S1 闭环），而 svc-events.publish 现在会转发到 ctx.emit —— 再发一次
+   * 会让每个文件写操作向 Webhook 投递两条一模一样的审计事件。 */
   const audit = async (u: PrivHubUser, action: string, target: string, detail?: string): Promise<void> => {
     if (!ledger) return
     try {
-      await ledger.entry({ actor: u.username, action: 'audit:' + action, target, detail: detail ?? '', source: 'plugin' })
-      bus?.publish?.('audit:logged', { user: u.username, action, target, detail }, 'privhub-files')
+      await ledger.entry({ actor: u.username, action, target, detail: detail ?? '', source: 'plugin' })
     } catch { /* 审计不阻断业务 */ }
   }
   /* file:changed 广播（老消费方 fulltext/kg 仍监听；payload 带 fileId 可选）。 */
@@ -818,6 +835,34 @@ export function apply(ctx: Context): void {
     try { return JSON.parse(await readBody(req)) as Record<string, unknown> } catch { return {} }
   }
 
+  /**
+   * 按文件 id 判权（P0-1）：`/api/files/{save,read,delete,...}` 只有 requireUser，
+   * 任意登录用户可读写删任意文件（含他人个人空间）。这里补齐与 `/f/<id>` 同口径的
+   * 判定链（参考 svc-fileindex/src/auth.ts:266-310）：
+   *   ① 索引查行（不存在 → 404，不泄露"存在但无权"）；
+   *   ② 项目级 canAccess；
+   *   ③ 个人空间归属（另一条规则：管理员也不行，靠 ownerOfPersonalDir 覆盖退休旧名）。
+   * 返回 `{ ok: false, status }` 时调用方应直接响应；`{ ok: true }` 才继续业务。
+   * 索引未就绪时**放行**（与 `/f/<id>` 一致：索引是派生数据，故障不应让文件功能停摆），
+   * 由 J2 自身的 I3.resolve 再返回结构化错误。
+   */
+  const authorizeById = (
+    res: ServerResponse, u: PrivHubUser, id: string,
+  ): { ok: true } | { ok: false } => {
+    const fi = getSvc<FileIndexLike>(ctx, 'fileindex')
+    if (!fi || typeof fi.get !== 'function') return { ok: true }
+    const entry = fi.get(String(id ?? ''))
+    if (!entry) { json(res, 404, { ok: false, error: '文件不存在' }); return { ok: false } }
+    const project = String(entry.project ?? '')
+    if (!privhub!.canAccess(u, project)) { json(res, 403, { ok: false, error: '无权限' }); return { ok: false } }
+    const isPersonal = typeof privhub!.isPersonalDir === 'function' && privhub!.isPersonalDir(project)
+    if (isPersonal) {
+      const owner = typeof privhub!.ownerOfPersonalDir === 'function' ? privhub!.ownerOfPersonalDir(project) : null
+      if (owner !== u.username) { json(res, 403, { ok: false, error: '无权限' }); return { ok: false } }
+    }
+    return { ok: true }
+  }
+
   svcRoute(ctx, privhub, '/privhub/api/files/create', async (req, res) => {
     if (!privhub) return json(res, 503, { ok: false, error: '底座服务未就绪' })
     const u = privhub.requireUser(req, res); if (!u) return
@@ -831,6 +876,9 @@ export function apply(ctx: Context): void {
     if (!privhub) return json(res, 503, { ok: false, error: '底座服务未就绪' })
     const u = privhub.requireUser(req, res); if (!u) return
     const b = await bodyOf(req)
+    /* P0-1：按 id 判权（读行 → canAccess → 个人空间归属）。无权的文件不进入 save 链。 */
+    const gate = authorizeById(res, u, String(b.id ?? ''))
+    if (!gate.ok) return
     const r = await svc.save({
       id: String(b.id ?? ''), bytes: Buffer.from(String(b.bytesBase64 ?? ''), 'base64'),
       expectedUpdatedAt: b.expectedUpdatedAt === undefined ? undefined : Number(b.expectedUpdatedAt), actor: u.username,
@@ -841,6 +889,9 @@ export function apply(ctx: Context): void {
     if (!privhub) return json(res, 503, { ok: false, error: '底座服务未就绪' })
     const u = privhub.requireUser(req, res); if (!u) return
     const url = new URL(req.url ?? '/', 'http://x')
+    /* P0-1：读字节同样必须判权（否则任意登录用户可读他人个人空间/无权项目的文件）。 */
+    const gate = authorizeById(res, u, url.searchParams.get('id') ?? '')
+    if (!gate.ok) return
     const r = await svc.read(url.searchParams.get('id') ?? '')
     if (!r.ok || !r.value) return okOrErr(res, r)
     res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': r.value.length, 'x-content-type-options': 'nosniff' })
@@ -850,36 +901,48 @@ export function apply(ctx: Context): void {
     if (!privhub) return json(res, 503, { ok: false, error: '底座服务未就绪' })
     const u = privhub.requireUser(req, res); if (!u) return
     const b = await bodyOf(req)
+    const gate = authorizeById(res, u, String(b.id ?? ''))
+    if (!gate.ok) return
     okOrErr(res, await svc.delete(String(b.id ?? ''), u.username))
   }, 'files-delete')
   svcRoute(ctx, privhub, '/privhub/api/files/soft-delete', async (req, res) => {
     if (!privhub) return json(res, 503, { ok: false, error: '底座服务未就绪' })
     const u = privhub.requireUser(req, res); if (!u) return
     const b = await bodyOf(req)
+    const gate = authorizeById(res, u, String(b.id ?? ''))
+    if (!gate.ok) return
     okOrErr(res, await svc.softDelete(String(b.id ?? ''), u.username))
   }, 'files-soft-delete')
   svcRoute(ctx, privhub, '/privhub/api/files/restore', async (req, res) => {
     if (!privhub) return json(res, 503, { ok: false, error: '底座服务未就绪' })
     const u = privhub.requireUser(req, res); if (!u) return
     const b = await bodyOf(req)
+    const gate = authorizeById(res, u, String(b.id ?? ''))
+    if (!gate.ok) return
     okOrErr(res, await svc.restore(String(b.id ?? ''), u.username))
   }, 'files-restore')
   svcRoute(ctx, privhub, '/privhub/api/files/hard-delete', async (req, res) => {
     if (!privhub) return json(res, 503, { ok: false, error: '底座服务未就绪' })
     const u = privhub.requireUser(req, res); if (!u) return
     const b = await bodyOf(req)
+    const gate = authorizeById(res, u, String(b.id ?? ''))
+    if (!gate.ok) return
     okOrErr(res, await svc.hardDelete(String(b.id ?? ''), u.username))
   }, 'files-hard-delete')
   svcRoute(ctx, privhub, '/privhub/api/files/repoint', async (req, res) => {
     if (!privhub) return json(res, 503, { ok: false, error: '底座服务未就绪' })
     const u = privhub.requireUser(req, res); if (!u) return
     const b = await bodyOf(req)
+    const gate = authorizeById(res, u, String(b.id ?? ''))
+    if (!gate.ok) return
     okOrErr(res, await svc.repoint(String(b.id ?? ''), String(b.volumeId ?? ''), String(b.physicalName ?? ''), u.username))
   }, 'files-repoint')
   svcRoute(ctx, privhub, '/privhub/api/files/rename', async (req, res) => {
     if (!privhub) return json(res, 503, { ok: false, error: '底座服务未就绪' })
     const u = privhub.requireUser(req, res); if (!u) return
     const b = await bodyOf(req)
+    const gate = authorizeById(res, u, String(b.id ?? ''))
+    if (!gate.ok) return
     okOrErr(res, await svc.rename(String(b.id ?? ''), String(b.newName ?? ''), u.username))
   }, 'files-rename')
   svcRoute(ctx, privhub, '/privhub/api/files/tree', async (req, res) => {
@@ -965,7 +1028,7 @@ export function apply(ctx: Context): void {
     const project = url.searchParams.get('project') ?? '', path = url.searchParams.get('path') ?? ''
     if (!privhub.canAccess(u, project)) return json(res, 403, { ok: false, error: '无权限' })
     const r = await privhub.readFileForPreview(project, path)
-    if (!r) return json(res, 404, { ok: false, error: '无法预览' })
+    if (!r) return json(res, 404, { ok: false, error: '文件不存在、已丢失或被移走，无法预览' })
     const body: { ok: true; type: string; data: string; size?: number; limit?: number } = { ok: true, type: r.type, data: r.data }
     if (typeof r.size === 'number') body.size = r.size
     if (typeof r.limit === 'number') body.limit = r.limit

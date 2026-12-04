@@ -18,10 +18,21 @@
  * @module tests/kg-layout
  */
 
+import { existsSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+
 const MODULE_URL = new URL('../plugins/privhub-files-kg/client/index.js', import.meta.url).href
 const PAD = 46
 const W = 900
 const H = 560
+
+/* 2026-12-03：privhub-files-kg 已移入 plugins/_deprecated-review/（知识图谱随 12-01 定案搁置）。
+ * 真身不在产品树里时整批跳过并明确标注，不让 ERR_MODULE_NOT_FOUND 打断整轮回归。
+ * 文件保留，功能复活时移回目录即恢复。 */
+if (!existsSync(fileURLToPath(MODULE_URL))) {
+  console.log('  ⏭️  跳过：privhub-files-kg 已归档（' + fileURLToPath(MODULE_URL) + ' 不存在）')
+  process.exit(0)
+}
 
 let pass = 0
 let fail = 0

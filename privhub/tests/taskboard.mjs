@@ -128,6 +128,13 @@ export function build() {
     eq(r.status, 404, '目标列不存在应 404')
   })
 
+  s.test('移动缺目标列 → 400（参数缺失与资源不存在分开）', async () => {
+    const r = await POST('/privhub/api/taskboard/cards/move', {
+      token: admin, body: { project: PROJECT, id: cardId, order: 0 },
+    })
+    eq(r.status, 400, '缺 toColumnId 应 400')
+  })
+
   /* ---------- 审核流（R9）---------- */
 
   s.test('审核流：非法 action → 400', async () => {

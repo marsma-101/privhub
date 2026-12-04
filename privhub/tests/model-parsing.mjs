@@ -31,6 +31,16 @@ const ROOT = join(HERE, '..')
 const TESTROOT = join(HERE, '.testroot-model')
 const PORT = Number(process.env.PRIVHUB_MODELTEST_PORT || 3197)
 
+/* 2026-12-03：svc-model 随主人 12-01 定案移入 plugins/_deprecated-review/（L3 装配器跳过
+ * 下划线目录），本套件要驱动的真身已不在产品树里。缺文件时整批跳过并**明确标注**，
+ * 不再让 ERR_MODULE_NOT_FOUND 打断整轮回归（与 run-all.mjs 对 migrator-verify 的处理同款）。
+ * 保留文件本身：功能若在 v4 复活，把目录移回来即可原样恢复。 */
+const MODEL_SRC = join(ROOT, 'plugins', 'privhub-svc-model', 'src', 'index.ts')
+if (!existsSync(MODEL_SRC)) {
+  console.log('  ⏭️  跳过：privhub-svc-model 已归档（' + MODEL_SRC + ' 不存在）')
+  process.exit(0)
+}
+
 let pass = 0
 let fail = 0
 const failures = []

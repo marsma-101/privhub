@@ -20,7 +20,7 @@
 
 import { join, resolve as resolvePath } from 'node:path'
 import { existsSync, readFileSync } from 'node:fs'
-import { readdir, writeFile, rename } from 'node:fs/promises'
+import { readdir, writeFile, rename, unlink } from 'node:fs/promises'
 import type { Context } from '@deepseek-ai/cordis'
 import type { EventBusLike, FileIndexEntryLike, StoreOpsDeps, TransformMode, UserLike } from './deps'
 import type { SourceSnapshot } from './types'
@@ -31,9 +31,12 @@ import {
   type MoveSpec, type Allocated, type Transformed,
 } from './pipeline'
 import { linkIntoMirror, MIRROR_DIRNAME, type MirrorItem } from './mirror'
+import { resolvePhysicalSource, toCandidateView, isOrphanFailure, type CandidateView } from './resolve'
 
 const msgOf = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 const sleep = (ms: number): Promise<void> => new Promise((r) => { const t = setTimeout(r, ms); t.unref?.() })
+/** 阶段二补偿日志（结构化前缀，便于对账检索）。 */
+const selfLog = (s: string): void => { console.warn('[g7-compensate] ' + s) }
 
 /** 系统数据根（写 G7 任务规格 sidecar 用；与 I4 账本同根）。 */
 const SYS_DATA_ROOT = process.env.PRIVHUB_DATA_ROOT?.trim() || process.env.PRIVHUB_ROOT?.trim() || process.cwd()
@@ -51,6 +54,8 @@ export interface MoveInput {
   actor: string
   /** 仅处理指定 id（就地换形态 / 单文件重试用）。 */
   onlyIds?: string[]
+  /** 显式候选 id（W-SCAN-BE-01 / I3）：非空时只搬这些条目；不传保持旧语义兼容直调方。 */
+  ids?: string[]
   /** 续跑时从中读取已完成原子的原始 jobId（原子写到新 job，避免 I4 拒绝终态任务）。 */
   originJobId?: string
 }
@@ -70,9 +75,23 @@ export interface RunState {
   cancelRequested: boolean
   lastPath: string
   lastError: string
+  /** 受理瞬间冻结的「用户所选目标卷」意图（归一后的 targetVolumeId），与实际落点分开存。 */
+  requestedTargetVolumeId: string | null
+  /** 实际落点卷（流水线真正写入的卷）。intentMatch = 意图 === 实际。 */
   targetVolumeId: string | null
   mode: TransformMode | null
-  failedRecent: Array<{ id: string; path: string; error: string }>
+  /** W-SCAN-BE-01：三阶段子阶段（phase-one/phase-two/phase-three）；附加字段，旧 phase 不变。 */
+  stagePhase: 'phase-one' | 'phase-two' | 'phase-three' | null
+  /** 本批候选数（显式 ids 或旧语义的候选总数）。 */
+  candidateCount: number
+  /** P-RESOLVE 预检排除项计数（dangling/orphan-failure/unattributed）。 */
+  excludedCounts: { dangling: number; orphanFailure: number; unattributed: number }
+  failedRecent: Array<{
+    id: string; path: string; error: string
+    sourcePath?: string; via?: string; phase?: string; reason?: string
+  }>
+  /** 镜像失败单列（N10：不报「源字节不存在」混淆搬移结果）。 */
+  mirrorFailed: Array<{ path: string; error: string }>
   /** 本轮镜像链接数 / 包含的个人条目数（G13/前端面板展示）。 */
   mirrored: number
   personalIncluded: number
@@ -84,7 +103,10 @@ function emptyRun(): RunState {
   return {
     running: false, phase: null, jobId: null, startedAt: 0, finishedAt: 0, target: 0,
     done: 0, moved: 0, skipped: 0, failedCount: 0, cancelRequested: false,
-    lastPath: '', lastError: '', targetVolumeId: null, mode: null, failedRecent: [],
+    lastPath: '', lastError: '', requestedTargetVolumeId: null, targetVolumeId: null, mode: null,
+    stagePhase: null, candidateCount: 0,
+    excludedCounts: { dangling: 0, orphanFailure: 0, unattributed: 0 },
+    failedRecent: [], mirrorFailed: [],
     mirrored: 0, personalIncluded: 0, scanResult: null,
   }
 }
@@ -110,6 +132,8 @@ export class StoreOpsOrchestrator {
   private busy = false
   private readonly jobs = new Map<string, JobSpec>()
   private offEvents: Array<() => void> = []
+  /** 本批 P-RESOLVE 预检缓存（id → 判定），moveOne 复用真值与 via。 */
+  private resolveCache = new Map<string, Awaited<ReturnType<typeof resolvePhysicalSource>>>()
 
   constructor(private readonly ctx: Context, private readonly resolveDeps: () => StoreOpsDeps | null) {}
 
@@ -149,15 +173,86 @@ export class StoreOpsOrchestrator {
 
   /* ==================== 批次入口 ==================== */
 
-  /** 候选筛选（v2 口径：全部非目录条目，按 project/includePersonal 过滤）。 */
+  /**
+   * 候选筛选。W-SCAN-BE-01 / I3：
+   *   ids 非空 → 只取这些 id 的条目（仍过 project/includePersonal 过滤）；
+   *   ids 未传 → 完全走旧 candidates() 语义，直调方零回归。
+   */
   private candidates(deps: StoreOpsDeps, input: MoveInput): FileIndexEntryLike[] {
-    return deps.fileindex.all().filter((e) => !e.isDir && e.source !== undefined
+    const base = deps.fileindex.all().filter((e) => !e.isDir && e.source !== undefined
       && (input.project === undefined || e.project === input.project)
       && (input.includePersonal || !(e as unknown as { personal?: boolean }).personal))
+    if (input.ids && input.ids.length > 0) {
+      const wanted = new Set(input.ids)
+      return base.filter((e) => wanted.has(e.id))
+    }
+    return base
+  }
+
+  /**
+   * 候选预览（只读）：按 ids 显式候选集跑 P-RESOLVE 预检，返回逐条明细 + 排除计数。
+   * 契约字段逐字对齐工单 §6 / ARCH §3.3。
+   */
+  async preview(deps: StoreOpsDeps, input: MoveInput & { ids: string[] }): Promise<{
+    candidates: CandidateView[]
+    excludedCounts: { dangling: number; orphanFailure: number; unattributed: number }
+    candidateCount: number
+  }> {
+    const queue = this.candidates(deps, input)
+    /* A7（性能）：P-RESOLVE 每条要 isEncrypted + stat + plainSize 三次磁盘读，原先在
+     * 一个 for 循环里 await 串行跑，634 条按 40ms/条就是 >25s，首屏被拖住。
+     * 这里改成固定上限 16 的并发（最多 16 条同时在飞）：
+     *   · 每条候选的判定与顺序完全不变（结果按下标回填，不 push 乱序）；
+     *   · 并发上限避免一次打开上千个文件句柄 / 把线程池打满；
+     *   · 只改这一处读路径，startMove 的预检与 moveOne 的快照链路一字未动。 */
+    const LIMIT = 16
+    const slots = new Array<Promise<void>>(Math.min(LIMIT, queue.length))
+    const results: Array<{ view: CandidateView; dangling: boolean; unattributed: boolean } | null> = new Array(queue.length)
+    let cursor = 0
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        const i = cursor++
+        if (i >= queue.length) return
+        const e = queue[i]
+        if (isOrphanFailure(deps, e.id)) {
+          results[i] = {
+            view: {
+              id: e.id, project: e.project, virtualPath: e.virtualPath,
+              size: Number((e as unknown as { size?: number }).size ?? 0), isEncrypted: false,
+              sourcePath: '', via: 'none', status: 'orphan-failure',
+              reason: '失败清单记录无对应索引条目（fileindex.get(id)===null）',
+            },
+            dangling: false, unattributed: false,
+          }
+          continue
+        }
+        const r = await resolvePhysicalSource(deps, e)
+        results[i] = {
+          view: toCandidateView(e, r),
+          dangling: r.kind === 'dangling',
+          unattributed: !(e.project || '').trim(),
+        }
+      }
+    }
+    for (let i = 0; i < slots.length; i++) slots[i] = worker()
+    await Promise.all(slots)
+
+    const candidates: CandidateView[] = []
+    const excludedCounts = { dangling: 0, orphanFailure: 0, unattributed: 0 }
+    for (const r of results) {
+      if (!r) continue
+      if (r.dangling) excludedCounts.dangling++
+      if (r.unattributed) excludedCounts.unattributed++
+      candidates.push(r.view)
+    }
+    return { candidates, excludedCounts, candidateCount: candidates.length }
   }
 
   /** 受理一次搬移。返回 null = 依赖未就绪（调用方回 503）。 */
-  async startMove(input: MoveInput): Promise<{ started: boolean; queued: number; jobId?: string } | null> {
+  async startMove(input: MoveInput): Promise<{
+    started: boolean; queued: number; jobId?: string
+    candidateCount?: number; excludedCounts?: RunState['excludedCounts']
+  } | null> {
     const deps = this.resolveDeps()
     if (!deps) return null
     if (this.busy) return { started: false, queued: 0 }
@@ -166,18 +261,41 @@ export class StoreOpsOrchestrator {
     if (input.onlyIds && input.onlyIds.length > 0) {
       const ids = new Set(input.onlyIds)
       queue = queue.filter((e) => ids.has(e.id))
-    } else if (input.mode === 'keep' && input.targetVolumeId !== null) {
-      /* keep + 指定卷：池内且已在该卷的条目无需搬（收敛 legacy 用），保持既有语义。 */
+    } else if (input.mode === 'keep' && input.targetVolumeId !== null && !(input.ids && input.ids.length > 0)) {
+      /* keep + 指定卷：池内且已在该卷的条目无需搬（收敛 legacy 用）。
+       * 显式 ids 时跳过此收敛过滤 —— 用户点名要搬的必须照办（I3）。 */
       queue = queue.filter((e) => !(e.source === 'pool' && (e.volumeId ?? null) === input.targetVolumeId))
     }
-    if (queue.length === 0) return { started: false, queued: 0 }
+    const candidateCount = queue.length
+    if (candidateCount === 0) return { started: false, queued: 0 }
+
+    /* P-RESOLVE 预检：dangling/orphan 不进搬移队列（N6/I6），进对账人工确认。
+     * 预检结果缓存进 resolveCache，moveOne 复用，避免重复探测。 */
+    const resolveCache = new Map<string, Awaited<ReturnType<typeof resolvePhysicalSource>>>()
+    const excluded = { dangling: 0, orphanFailure: 0, unattributed: 0 }
+    const movable: FileIndexEntryLike[] = []
+    for (const e of queue) {
+      if (isOrphanFailure(deps, e.id)) { excluded.orphanFailure++; continue }
+      const r = await resolvePhysicalSource(deps, e)
+      resolveCache.set(e.id, r)
+      if (r.kind === 'dangling') { excluded.dangling++; continue }
+      if (!(e.project || '').trim()) excluded.unattributed++
+      movable.push(e)
+    }
+    queue = movable
+    if (queue.length === 0) return { started: false, queued: 0, candidateCount, excludedCounts: excluded }
 
     const jobId = await this.openJob(deps, input, queue.map((e) => e.id))
     this.run = {
       ...emptyRun(), running: true, phase: 'move', jobId, startedAt: Date.now(),
-      target: queue.length, targetVolumeId: input.targetVolumeId, mode: input.mode,
+      target: queue.length,
+      /* B-05/B-07：受理瞬间冻结意图，与实际落点分列，供 move-status 做 intentMatch 比对。 */
+      requestedTargetVolumeId: input.targetVolumeId,
+      targetVolumeId: input.targetVolumeId, mode: input.mode,
+      stagePhase: 'phase-one', candidateCount, excludedCounts: excluded,
       personalIncluded: queue.filter((e) => (e as unknown as { personal?: boolean }).personal === true).length,
     }
+    this.resolveCache = resolveCache
     this.busy = true
     void this.executeBatch(deps, jobId, queue, input).finally(() => {
       this.busy = false
@@ -212,7 +330,12 @@ export class StoreOpsOrchestrator {
         this.run.failedCount++
         this.run.lastError = entry.virtualPath + '：' + (r.reason ?? '未知错误')
         if (this.run.failedRecent.length < 200) {
-          this.run.failedRecent.push({ id: entry.id, path: entry.virtualPath, error: r.reason ?? '未知错误' })
+          this.run.failedRecent.push({
+            id: entry.id, path: entry.virtualPath, error: r.reason ?? '未知错误',
+            /* I8/N13：失败四列（sourcePath/via/phase/reason）——附加字段，旧 path/error 不动。 */
+            sourcePath: r.sourcePath || '未找到', via: r.via || 'none',
+            phase: r.phase || 'phase-one', reason: r.reason ?? '未知错误',
+          })
         }
       }
       this.run.done++
@@ -221,7 +344,10 @@ export class StoreOpsOrchestrator {
 
     /* 索引落盘收敛为单一路径：每条目落位后已在 moveOne 内 commit 一次；
      * 这里只镜像（软副作用，失败只 warn）。 */
-    this.run.mirrored = await this.buildMirror(deps, input.targetVolumeId, queue)
+    this.run.stagePhase = 'phase-three'
+    const mirror = await this.buildMirror(deps, input.targetVolumeId, queue)
+    this.run.mirrored = mirror.linked
+    this.run.mirrorFailed = mirror.failed
     if (input.setDefault && input.targetVolumeId !== null && deps.volumes.setDefault) {
       const r = await deps.volumes.setDefault(input.targetVolumeId)
       if (!r.ok && deps.ledger) {
@@ -294,47 +420,42 @@ export class StoreOpsOrchestrator {
     }
   }
 
-  /** 自愈：索引说的源路径不在盘上时，按 physicalId+ext 到各卷池里找真实字节。 */
-  private locateInPools(deps: StoreOpsDeps, e: FileIndexEntryLike): string | null {
-    const pid = e.physicalId
-    if (!pid) return null
-    const names = [pid, pid + (e.ext ? '.' + e.ext : '')]
-    const dirs = [deps.volumes.poolDirOf(null), ...deps.volumes.list().map((v) => deps.volumes.poolDirOf(v.id))]
-    const seen = new Set<string>()
-    for (const d of dirs) {
-      if (seen.has(d)) continue
-      seen.add(d)
-      for (const n of names) {
-        const p = join(d, n)
-        if (existsSync(p)) return p
-      }
+  /**
+   * 组装源快照（冻结）。W-SCAN-BE-01 / I4：
+   *   sourcePath/via/sourceEncrypted/plainSize 全部来自 P-RESOLVE 真值探测，
+   *   不再写死 sourceEncrypted=false / plainSize=0，也不再拼名 existsSync 当唯一判据。
+   */
+  private async snapshot(deps: StoreOpsDeps, e: FileIndexEntryLike): Promise<{
+    snap: SourceSnapshot | null
+    via: string
+    reason: string
+  }> {
+    const r = this.resolveCache.get(e.id) ?? await resolvePhysicalSource(deps, e)
+    if (r.kind !== 'found' || !r.path) {
+      return { snap: null, via: r.via, reason: r.reason ?? '源字节不存在' }
     }
-    return null
-  }
-
-  /** 组装源快照（冻结，避免流水线读可变索引条目）。 */
-  private snapshot(deps: StoreOpsDeps, e: FileIndexEntryLike, volumeId: string | null): SourceSnapshot | null {
-    let sourcePath = deps.fileindex.resolvePhysical(e)
-    if (!sourcePath || !existsSync(sourcePath)) sourcePath = this.locateInPools(deps, e) ?? sourcePath
-    if (!sourcePath || !existsSync(sourcePath)) return null
     return {
-      id: e.id,
-      snowflakeId: e.snowflake_id ?? e.id,
-      project: e.project,
-      virtualPath: e.virtualPath,
-      ext: e.ext ?? '',
-      physicalId: e.physicalId,
-      source: e.source,
-      volumeId: e.volumeId ?? null,
-      mtime: e.mtime ?? Date.now(),
-      sourcePath,
-      sourceEncrypted: false, // 由调用方异步探测后覆盖（store.read 透明解密，形态探测只影响 keep）
-      plainSize: 0,
+      snap: {
+        id: e.id,
+        snowflakeId: e.snowflake_id ?? e.id,
+        project: e.project,
+        virtualPath: e.virtualPath,
+        ext: e.ext ?? '',
+        physicalId: e.physicalId,
+        source: e.source,
+        volumeId: e.volumeId ?? null,
+        mtime: e.mtime ?? Date.now(),
+        sourcePath: r.path,
+        sourceEncrypted: r.encrypted === true,
+        plainSize: r.plainSize,
+      },
+      via: r.via,
+      reason: '',
     }
   }
 
-  /** 单文件六原子链。失败只返回结构化结果，不抛出（批次需要继续）。 */
-  private async moveOne(deps: StoreOpsDeps, jobId: string, entry: FileIndexEntryLike, input: MoveInput): Promise<FileResult> {
+  /** 单文件三阶段事务搬移（六原子链重组，ARCH §3.2.3）。失败只返回结构化结果。 */
+  private async moveOne(deps: StoreOpsDeps, jobId: string, entry: FileIndexEntryLike, input: MoveInput): Promise<FileResult & { sourcePath?: string; via?: string; phase?: string }> {
     const targetVolumeId = input.targetVolumeId
     /* 续跑读取原始 job 的原子；新原子写到当前（新开的）job。 */
     const resume = await this.resumeInfo(deps, input.originJobId ?? jobId, entry.id)
@@ -347,10 +468,13 @@ export class StoreOpsOrchestrator {
       ? (resume.targetPath ? resume.targetPath.slice(0, resume.targetPath.lastIndexOf(/[\\/]/.test(resume.targetPath) ? (resume.targetPath.includes('\\') ? '\\' : '/') : '/')) : this.dirOfVolume(deps, targetVolumeId, entry))
       : this.dirOfVolume(deps, targetVolumeId, entry)
 
-    const snap = this.snapshot(deps, entry, targetVolumeId)
+    const { snap, via, reason } = await this.snapshot(deps, entry)
     /* 源字节可能已被上一轮删掉（续跑点 ≥ 删源）——用原子记录里的 sourcePath 兜底。 */
     const sourcePath = snap?.sourcePath ?? resume.sourcePath ?? ''
-    if (resume.from <= 3 && !sourcePath) return { ok: false, reason: '源字节不存在（各卷池均未找到）' }
+    const srcInfo = { sourcePath, via: via || (resume.sourcePath ? 'resume-atom' : 'none') }
+    if (resume.from <= 3 && !sourcePath) {
+      return { ok: false, reason: '源字节不存在（P-RESOLVE 三路均未找到）：' + reason, ...srcInfo, phase: 'phase-one' }
+    }
 
     const spec: MoveSpec = {
       id: entry.id,
@@ -363,15 +487,13 @@ export class StoreOpsOrchestrator {
       volumeId: entry.volumeId ?? null,
       mtime: entry.mtime ?? Date.now(),
       sourcePath,
-      sourceEncrypted: false,
-      plainSize: 0,
+      /* I4 真值注入：不再写死 false/0。 */
+      sourceEncrypted: snap?.sourceEncrypted ?? false,
+      plainSize: snap?.plainSize ?? 0,
       targetVolumeId, mode: input.mode, actor: input.actor, jobId, targetDir,
     }
-    if (sourcePath && resume.from <= 1) {
-      spec.sourceEncrypted = await deps.storage.isEncrypted(sourcePath).catch(() => false)
-    }
     const resolved = sourcePath ? resolveSource(spec, targetVolumeId, deps) : { ok: true as const, targetDir }
-    if (!resolved.ok) return { ok: false, reason: resolved.reason }
+    if (!resolved.ok) return { ok: false, reason: resolved.reason, ...srcInfo, phase: 'phase-one' }
 
     const atom = async (action: string, target: string, status: 'ok' | 'fail', detail?: string, error?: string): Promise<void> => {
       if (!deps.ledger) return
@@ -387,11 +509,13 @@ export class StoreOpsOrchestrator {
     }
 
     let allocated: Allocated | null = null
+    let stagedBytes: Buffer | null = null
     try {
+      /* ============ 阶段一：真实搬移（读源→形态→领名→写目标+读回校验→删源），不碰索引 ============ */
+      this.run.stagePhase = 'phase-one'
       let t: Transformed
 
       if (resume.from <= 1) {
-        /* 需要源字节：读源 + 形态转换。 */
         const plain = await readSource(spec, deps)
         await atom(ATOMS.read, entry.id, 'ok', JSON.stringify({ sourcePath, bytes: plain.length }))
         t = await transform(plain, input.mode, spec.sourceEncrypted, deps)
@@ -402,9 +526,9 @@ export class StoreOpsOrchestrator {
         const priorName = resume.physicalName ?? ''
         const priorPath = resume.targetPath ?? (priorName ? join(targetDir, priorName) : '')
         const disk = priorPath ? await readFileSafe(priorPath) : null
-        if (!disk) return { ok: false, reason: '续跑时已写目标字节不存在，需重新发起搬移' }
+        if (!disk) return { ok: false, reason: '续跑时已写目标字节不存在，需重新发起搬移', ...srcInfo, phase: 'phase-one' }
         if (priorMd5 && deps.crypto.md5(disk) !== priorMd5) {
-          return { ok: false, reason: '续跑时已写目标字节 MD5 不符，需重新发起搬移' }
+          return { ok: false, reason: '续跑时已写目标字节 MD5 不符，需重新发起搬移', ...srcInfo, phase: 'phase-one' }
         }
         t = { bytes: disk, encrypted: /\.enc$/i.test(priorName), plainSize: disk.length, md5: priorMd5 || deps.crypto.md5(disk) }
       }
@@ -414,7 +538,7 @@ export class StoreOpsOrchestrator {
         await atom(ATOMS.alloc, entry.id, 'ok', JSON.stringify({ physicalName: allocated.physicalName, targetPath: allocated.targetPath }))
       } else {
         const name = resume.physicalName ?? ''
-        if (!name) return { ok: false, reason: '续跑缺少已领物理名（原子账本不完整）' }
+        if (!name) return { ok: false, reason: '续跑缺少已领物理名（原子账本不完整）', ...srcInfo, phase: 'phase-one' }
         const p = resume.targetPath ?? join(targetDir, name)
         allocated = { physicalName: name, targetPath: p, tmpPath: p + '.g7tmp' }
       }
@@ -423,6 +547,7 @@ export class StoreOpsOrchestrator {
         const w = await writeTarget(allocated, t)
         const v = await verifyTarget(w, t)
         if (!v.ok) throw new Error(v.reason ?? '写目标校验失败')
+        stagedBytes = t.bytes
         await atom(ATOMS.write, entry.id, 'ok', JSON.stringify({ physicalName: w.physicalName, targetPath: w.targetPath, md5: t.md5 }))
       }
 
@@ -441,21 +566,55 @@ export class StoreOpsOrchestrator {
         await atom(ATOMS.delete, entry.id, 'ok', JSON.stringify({ skipped: true, reason: 'deleteSource=false 保留源' }))
       }
 
-      /* ⑥ 改指向（J2.repoint，唯一入口）。 */
-      if (resume.from <= 5) {
-        await repoint(spec, allocated.physicalName, deps)
-        await atom(ATOMS.repoint, entry.id, 'ok', JSON.stringify({ physicalName: allocated.physicalName, volumeId: targetVolumeId }))
+      /* ============ 阶段二：库内状态改写（事务）——verify 成功后才执行 ============ */
+      this.run.stagePhase = 'phase-two'
+      /* 事务快照：失败时把内存索引恢复原状（磁盘未 commit，内存也不能留部分提交）。 */
+      const before = deps.fileindex.get(entry.id)
+      const prior = before ? { ...before } : null
+      try {
+        if (resume.from <= 5) {
+          await repoint(spec, allocated.physicalName, deps)
+          /* 阶段二事务的一部分：I3.repoint 只改 physical_name/volumeId，不翻 source。
+           * 用 bridgeMutate 在同一逻辑事务内翻 source=pool + 写形态真值，
+           * 与 repoint 一起只在最后的 commit() 一次落盘。 */
+          if (typeof deps.fileindex.bridgeMutate === 'function') {
+            const targetPath = allocated.targetPath
+            deps.fileindex.bridgeMutate(entry.id, (x) => {
+              const extra = x as FileIndexEntryLike & { encrypted?: boolean; physicalPath?: string; legacyPath?: string; size?: number }
+              extra.source = 'pool'
+              delete extra.legacyPath
+              extra.encrypted = t.encrypted
+              extra.size = t.plainSize
+              extra.physicalPath = targetPath
+            })
+          }
+          await atom(ATOMS.repoint, entry.id, 'ok', JSON.stringify({ physicalName: allocated.physicalName, volumeId: targetVolumeId, encrypted: t.encrypted, plainSize: t.plainSize }))
+        }
+        /* 索引落盘收敛唯一路径：阶段二事务内一次原子 commit。 */
+        await deps.fileindex.commit()
+      } catch (e2) {
+        /* 阶段二失败 → 补偿：内存索引回滚 + 删掉刚写目标字节，索引保持旧态（绝不部分提交）。 */
+        if (prior && typeof deps.fileindex.bridgeMutate === 'function') {
+          deps.fileindex.bridgeMutate(entry.id, (x) => { Object.assign(x, prior) })
+        }
+        void stagedBytes
+        try { await unlink(allocated.targetPath) } catch { /* 目标可能已不存在 */ }
+        await cleanupTmp(allocated)
+        await atom(ATOMS.repoint, entry.id, 'fail', JSON.stringify({ compensated: true, targetPath: allocated.targetPath }), '阶段二失败已补偿删目标字节：' + msgOf(e2))
+        selfLog('阶段二补偿：删目标字节 ' + allocated.targetPath + '（索引未变，dangling 进对账）')
+        return { ok: false, reason: '阶段二事务失败已补偿（索引未变）：' + msgOf(e2), ...srcInfo, phase: 'phase-two' }
       }
 
-      /* 索引落盘收敛唯一路径：每条目落位后一次原子 commit。 */
-      await deps.fileindex.commit()
+      /* ============ 阶段三：收尾（镜像/账本/对账由 executeBatch 统一做） ============ */
+      this.run.stagePhase = 'phase-three'
       this.run.moved++
-      return { ok: true, physicalName: allocated.physicalName, targetPath: allocated.targetPath }
+      return { ok: true, physicalName: allocated.physicalName, targetPath: allocated.targetPath, ...srcInfo, phase: 'phase-three' }
     } catch (e) {
+      /* 阶段一失败：索引从未改动，只清 tmp。 */
       await cleanupTmp(allocated)
       const reason = msgOf(e)
       await atom(this.failedAtomAt(resume.from), entry.id, 'fail', undefined, reason)
-      return { ok: false, reason }
+      return { ok: false, reason, ...srcInfo, phase: 'phase-one' }
     }
   }
 
@@ -520,7 +679,8 @@ export class StoreOpsOrchestrator {
     const newJobId = await this.openJob(deps, { ...input, actor: 'g7:retry' }, ids.size ? [...ids] : spec.ids)
     this.run = {
       ...emptyRun(), running: true, phase: 'move', jobId: newJobId, startedAt: Date.now(),
-      target: queue.length, targetVolumeId: input.targetVolumeId, mode: input.mode,
+      target: queue.length, requestedTargetVolumeId: input.targetVolumeId,
+      targetVolumeId: input.targetVolumeId, mode: input.mode,
     }
     this.busy = true
     void this.executeBatch(deps, newJobId, queue, input).finally(() => {
@@ -532,10 +692,11 @@ export class StoreOpsOrchestrator {
 
   /* ==================== 辅助 ==================== */
 
-  /** 原名可见镜像（软副作用：硬链接同盘零空间，失败不阻断）。 */
-  private async buildMirror(deps: StoreOpsDeps, volumeId: string | null, queue: FileIndexEntryLike[]): Promise<number> {
+  /** 原名可见镜像（软副作用：失败只记 mirrorFailed，不报「源字节不存在」混淆搬移结果）。 */
+  private async buildMirror(deps: StoreOpsDeps, volumeId: string | null, queue: FileIndexEntryLike[]): Promise<{ linked: number; failed: Array<{ path: string; error: string }> }> {
+    const empty = { linked: 0, failed: [] as Array<{ path: string; error: string }> }
     const root = volumeId === null ? deps.volumes.defaultRoot : (deps.volumes.get?.(volumeId)?.root ?? null)
-    if (!root) return 0
+    if (!root) return empty
     const mirrorRoot = join(resolvePath(root), MIRROR_DIRNAME)
     const items: MirrorItem[] = []
     const ids = new Set(queue.map((e) => e.id))
@@ -545,9 +706,13 @@ export class StoreOpsOrchestrator {
       if (physical) items.push({ project: e.project, virtualPath: e.virtualPath, physicalPath: physical })
     }
     let n = 0
-    for (const it of items) if ((await linkIntoMirror(mirrorRoot, it)).ok) n++
+    for (const it of items) {
+      const r = await linkIntoMirror(mirrorRoot, it)
+      if (r.ok) n++
+      else empty.failed.push({ path: it.virtualPath, error: '可见镜像建立失败（不影响搬移）：' + (r.error ?? '未知错误') })
+    }
     if (items.length > 0) console.log('[g7] 原名可见镜像：' + n + '/' + items.length + ' 条已建立（' + mirrorRoot + '）')
-    return n
+    return { linked: n, failed: empty.failed }
   }
 
   /** 对账兜底快照：重复态（目标已写+源未删）与悬空计数，写一条 I4 entry。 */
@@ -579,7 +744,7 @@ export class StoreOpsOrchestrator {
     const deps = this.resolveDeps()
     if (!deps?.storeinfo) return null
     if (this.busy) return 'busy'
-    this.run = { ...emptyRun(), running: true, phase: 'scan', startedAt: Date.now(), targetVolumeId: volumeId, mode: 'keep' }
+    this.run = { ...emptyRun(), running: true, phase: 'scan', startedAt: Date.now(), requestedTargetVolumeId: volumeId, targetVolumeId: volumeId, mode: 'keep' }
     this.busy = true
     void (async () => {
       try {
@@ -588,12 +753,9 @@ export class StoreOpsOrchestrator {
         })
         this.run.scanResult = { scanned: r.scanned, created: r.created, updated: r.updated, failed: r.failed.length }
         await deps.ledger?.entry({ actor, action: 'g7:scan-build', target: volumeId ?? '默认库根', detail: JSON.stringify(this.run.scanResult) })
-        if (!this.run.cancelRequested) {
-          const queue = deps.fileindex.all().filter((e) => !e.isDir && !(e.source === 'pool' && (e.volumeId ?? null) === volumeId))
-          const jobId = await this.openJob(deps, { targetVolumeId: volumeId, mode: 'keep', includePersonal: true, gapMs: 20, actor }, queue.map((e) => e.id))
-          this.run = { ...this.run, phase: 'move', jobId, target: queue.length }
-          await this.executeBatch(deps, jobId, queue, { targetVolumeId: volumeId, mode: 'keep', includePersonal: true, gapMs: 20, actor })
-        }
+        /* N8 / 主人定义：扫描只登记、不搬字节。scan+build 保留兼容路由但停止在扫描段，
+         * 不再自动 keep 搬移全库；搬移须用户显式选候选后单独发起（POST /storeops/move）。 */
+        this.run.lastError = '扫描登记完成（scanned=' + r.scanned + '）；请单独发起搬移并显式选择候选'
       } catch (e) {
         this.run.lastError = '扫描建库异常：' + msgOf(e)
       } finally {

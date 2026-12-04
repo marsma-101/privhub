@@ -54,7 +54,10 @@ const AuditPanel = {
     pages() { return Math.max(1, Math.ceil(this.total / this.pageSize)) },
   },
   methods: {
-    actionLabel(a) { return ACTION_LABELS[a] || a },
+    /* P0-3：历史记录 action 可能带 `audit:` 前缀（旧版 privhub-files 的写法）。
+     * 服务端查询已归一，但列表行是原样回显的，这里同样剥掉前缀再查标签，
+     * 否则同一条 mkdir 在新旧记录里会显示成两种样子。 */
+    actionLabel(a) { const k = String(a == null ? '' : a).replace(/^audit:/, ''); return ACTION_LABELS[k] || k },
     fmtTime(at) {
       const d = new Date(at)
       const p = (n) => String(n).padStart(2, '0')

@@ -43,7 +43,9 @@ const AgentConsole = {
     myKeys() { return (this.info && this.info.myKeys) || [] },
     allKeys() { return (this.info && this.info.allKeys) || [] },
   },
-  async mounted() { await this.load() },
+  /* 智能体网关已下线（整目录隔离），该组件挂的 agent-view 槽同时服务侧栏与控制台「智能体密钥」。
+   * 两处统一给「后续开放」空态：不发 /agent/v1/* 请求，避免「接口路径不存在 / 正在加载」。 */
+  async mounted() { /* 已下线：不再 load()，保持空态 */ },
   methods: {
     statusText(s) {
       return ({ active: '正常', suspended: '已挂起', revoked: '已吊销', expired: '已过期' })[s] || s
@@ -182,9 +184,8 @@ const AgentConsole = {
     <div class="view-page">
       <div class="view-inner">
         <h2>🔌 智能体接入</h2>
-        <div v-if="loading" class="ac-loading">正在加载…</div>
-        <div v-else-if="err" class="ac-loading">{{ err }}</div>
-        <template v-else>
+        <div class="ac-loading">智能体接入功能后续开放，当前暂不可用。</div>
+        <template v-if="false">
           <div class="modal-body">
 
             <!-- 接入信息 -->

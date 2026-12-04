@@ -313,26 +313,35 @@ console.log('\n── 工作台：AI 连接状态与 svc-model 同源 ──')
  * 或反过来误报。统一先归一化再匹配。 */
 const asLF = (p) => readFileSync(join(ROOT, p), 'utf8').replace(/\r\n/g, '\n')
 const homeSrc = asLF('plugins/privhub-shell-home/client/index.js')
-const modelSrc = asLF('plugins/privhub-svc-model/src/index.ts')
 
-/* 联合类型的边界是「下一个顶层 export」，不是空行 —— 空行只是排版，随时会挪 */
-const healthBlock = (/export type ModelHealth =([\s\S]*?)\nexport /.exec(modelSrc) || [, ''])[1]
-const healthStatuses = [...healthBlock.matchAll(/status:\s*'([\w-]+)'/g)].map((m) => m[1])
+/* 2026-12-03：svc-model 已移入 plugins/_deprecated-review/（AI 相关随 12-01 定案 deferred v4）。
+ * 「工作台 AI 状态与 svc-model 同源」这一组要读 svc-model 真源；真源不在时**跳过并明确标注**，
+ * 不让 ENOENT 打断整个前端模板套件（其余组照常跑）。功能复活时移回目录即自动恢复。 */
+const MODEL_SRC_REL = 'plugins/privhub-svc-model/src/index.ts'
+if (!existsSync(join(ROOT, MODEL_SRC_REL))) {
+  console.log('  ⏭️  跳过「工作台 AI 状态与 svc-model 同源」：' + MODEL_SRC_REL + ' 已归档')
+} else {
+  const modelSrc = asLF(MODEL_SRC_REL)
 
-const blockOf = (name) => (new RegExp('const ' + name + ' = \\{([\\s\\S]*?)\\n\\}').exec(homeSrc) || [, ''])[1]
-const textKeys = [...blockOf('STATUS_TEXT').matchAll(/'?([\w-]+)'?\s*:/g)].map((m) => m[1])
-const dotKeys = [...blockOf('STATUS_DOT').matchAll(/'?([\w-]+)'?\s*:/g)].map((m) => m[1])
-const dotVals = [...blockOf('STATUS_DOT').matchAll(/:\s*'([\w-]+)'/g)].map((m) => m[1])
+  /* 联合类型的边界是「下一个顶层 export」，不是空行 —— 空行只是排版，随时会挪 */
+  const healthBlock = (/export type ModelHealth =([\s\S]*?)\nexport /.exec(modelSrc) || [, ''])[1]
+  const healthStatuses = [...healthBlock.matchAll(/status:\s*'([\w-]+)'/g)].map((m) => m[1])
 
-ok(healthStatuses.length === 7, `从 svc-model 真源解析出 7 种模型状态（${healthStatuses.join(', ')}）`)
-const missText = healthStatuses.filter((s) => !textKeys.includes(s))
-ok(missText.length === 0, `工作台 STATUS_TEXT 覆盖全部模型状态${missText.length ? '，缺：' + missText.join(', ') : ''}`)
-const missDot = healthStatuses.filter((s) => !dotKeys.includes(s))
-ok(missDot.length === 0, `工作台 STATUS_DOT 覆盖全部模型状态${missDot.length ? '，缺：' + missDot.join(', ') : ''}`)
-const extra = textKeys.filter((s) => !healthStatuses.includes(s))
-ok(extra.length === 0, `工作台没有 svc-model 不认识的状态键${extra.length ? '，多出：' + extra.join(', ') : ''}`)
-ok(dotVals.length > 0 && dotVals.every((v) => ['ok', 'warn', 'bad'].includes(v)),
-  `状态灯只用 ok/warn/bad 三个类（实测 ${[...new Set(dotVals)].join(', ')}）`)
+  const blockOf = (name) => (new RegExp('const ' + name + ' = \\{([\\s\\S]*?)\\n\\}').exec(homeSrc) || [, ''])[1]
+  const textKeys = [...blockOf('STATUS_TEXT').matchAll(/'?([\w-]+)'?\s*:/g)].map((m) => m[1])
+  const dotKeys = [...blockOf('STATUS_DOT').matchAll(/'?([\w-]+)'?\s*:/g)].map((m) => m[1])
+  const dotVals = [...blockOf('STATUS_DOT').matchAll(/:\s*'([\w-]+)'/g)].map((m) => m[1])
+
+  ok(healthStatuses.length === 7, `从 svc-model 真源解析出 7 种模型状态（${healthStatuses.join(', ')}）`)
+  const missText = healthStatuses.filter((s) => !textKeys.includes(s))
+  ok(missText.length === 0, `工作台 STATUS_TEXT 覆盖全部模型状态${missText.length ? '，缺：' + missText.join(', ') : ''}`)
+  const missDot = healthStatuses.filter((s) => !dotKeys.includes(s))
+  ok(missDot.length === 0, `工作台 STATUS_DOT 覆盖全部模型状态${missDot.length ? '，缺：' + missDot.join(', ') : ''}`)
+  const extra = textKeys.filter((s) => !healthStatuses.includes(s))
+  ok(extra.length === 0, `工作台没有 svc-model 不认识的状态键${extra.length ? '，多出：' + extra.join(', ') : ''}`)
+  ok(dotVals.length > 0 && dotVals.every((v) => ['ok', 'warn', 'bad'].includes(v)),
+    `状态灯只用 ok/warn/bad 三个类（实测 ${[...new Set(dotVals)].join(', ')}）`)
+}
 
 /* 非管理员点开工作台不该去碰 admin-only 的模型接口：那会白白产生一个必然 403 的请求 */
 const loadModelBody = (/async loadModel\([\s\S]*?\n    \},/.exec(homeSrc) || [''])[0]
@@ -462,9 +471,16 @@ ok(/\.abar-more\s*\{[^}]*visibility:\s*hidden/.test(skelForMore.replace(/\r\n/g,
 
 /* ---- 4. 已知显示 bug 的回归断言 ---- */
 console.log('\n── 已知显示 bug 回归 ──')
-const tplSrc = readFileSync(join(ROOT, 'plugins', 'privhub-files-template', 'client', 'index.js'), 'utf8')
-ok(/<label v-pre>\s*内容（\{\{date\}\} 会被替换为当天日期）/.test(tplSrc),
-  '模板编辑面板 {{date}} 用 v-pre 字面展示（否则渲染成空白）')
+/* 2026-12-03：files-template 已移入 _deprecated-review（模板管理 UI 随 12-01 定案搁置），
+ * 真源缺席时跳过并标注，不让 ENOENT 打断本套件。 */
+const TPL_CLIENT_REL = 'plugins/privhub-files-template/client/index.js'
+if (!existsSync(join(ROOT, TPL_CLIENT_REL))) {
+  console.log('  ⏭️  跳过「模板编辑面板 {{date}} v-pre」：' + TPL_CLIENT_REL + ' 已归档')
+} else {
+  const tplSrc = readFileSync(join(ROOT, TPL_CLIENT_REL), 'utf8')
+  ok(/<label v-pre>\s*内容（\{\{date\}\} 会被替换为当天日期）/.test(tplSrc),
+    '模板编辑面板 {{date}} 用 v-pre 字面展示（否则渲染成空白）')
+}
 
 const skeletonSrc = readFileSync(join(ROOT, 'frontend', 'index.html'), 'utf8')
 
@@ -526,18 +542,24 @@ ok(/reLogin\(\)\s*\{[\s\S]{0,300}?logout/.test(skeletonSrc) && /@click="reLogin"
 
 /* 查重面板的删除操作栏必须常驻（位于滚动容器【之外】）。
  * 修复前它在列表末尾、随内容滚动，重复组一多就被推出屏幕，
- * 用户反馈「查重之后找不到删除按钮」——按钮其实渲染了，只是看不见。 */
-const ragSrc = readFileSync(join(ROOT, 'plugins', 'privhub-svc-rag', 'client', 'index.js'), 'utf8')
-const iDupPanel = ragSrc.indexOf('🔁 项目查重')
-const iAction = ragSrc.indexOf('btnDangerPrimary', iDupPanel)
-const iElseEnd = ragSrc.indexOf('</template>', iDupPanel)
-const iHelp = ragSrc.indexOf('HelpTip v-if="helpKey"', iElseEnd)
-ok(iAction > 0, '查重面板保留删除按钮样式定义（btnDangerPrimary）')
-ok(iAction > iElseEnd && iAction > 0,
-  '删除操作栏位于滚动容器【之外】（在 </template> 之后）——否则会随列表滚动被推出屏幕')
-ok(iHelp > iAction && iAction > 0, '删除操作栏位于面板底部、HelpTip 之前')
-ok(/groupCount > 0/.test(ragSrc.slice(Math.max(0, iAction - 800), iAction)),
-  '操作栏只要扫描出重复就常驻（不依赖是否已勾选）')
+ * 用户反馈「查重之后找不到删除按钮」——按钮其实渲染了，只是看不见。
+ * 2026-12-03：svc-rag（RAG 问答/查重面板）已移入 _deprecated-review，真源缺席时跳过并标注。 */
+const RAG_CLIENT_REL = 'plugins/privhub-svc-rag/client/index.js'
+if (!existsSync(join(ROOT, RAG_CLIENT_REL))) {
+  console.log('  ⏭️  跳过「查重面板删除操作栏」：' + RAG_CLIENT_REL + ' 已归档')
+} else {
+  const ragSrc = readFileSync(join(ROOT, RAG_CLIENT_REL), 'utf8')
+  const iDupPanel = ragSrc.indexOf('🔁 项目查重')
+  const iAction = ragSrc.indexOf('btnDangerPrimary', iDupPanel)
+  const iElseEnd = ragSrc.indexOf('</template>', iDupPanel)
+  const iHelp = ragSrc.indexOf('HelpTip v-if="helpKey"', iElseEnd)
+  ok(iAction > 0, '查重面板保留删除按钮样式定义（btnDangerPrimary）')
+  ok(iAction > iElseEnd && iAction > 0,
+    '删除操作栏位于滚动容器【之外】（在 </template> 之后）——否则会随列表滚动被推出屏幕')
+  ok(iHelp > iAction && iAction > 0, '删除操作栏位于面板底部、HelpTip 之前')
+  ok(/groupCount > 0/.test(ragSrc.slice(Math.max(0, iAction - 800), iAction)),
+    '操作栏只要扫描出重复就常驻（不依赖是否已勾选）')
+}
 
 /* ---- 4c. 限宽居中的页面根：必须自带滚动容器 ----
  * 骨架 .main 是 `flex:1; overflow:hidden`。直接挂在它下面的视图，根元素自己不滚就等于

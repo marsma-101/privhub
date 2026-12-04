@@ -417,9 +417,14 @@ export function apply(ctx: Context): void {
     if (aclDenied(u, 'edit', project)) return json(res, 403, { ok: false, error: 'ACL 拒绝访问' })
     if (!svc.canAccess(u, project)) return json(res, 403, { ok: false, error: '无权限' })
     const id = str(body.id || body.task_id, 64)
+    /* P0-6：目标列**不存在**是「资源不存在」→ 404；缺参数/格式不对才是 400。
+     * 此前一律 400「目标列无效」，与「缺 id / 非法 json」等请求语法错误混为一谈，
+     * 契约漂移（tests/taskboard.mjs 明确期望 404，语义上也更准确：列是资源）。
+     * 空值/非 col_ 形状仍按参数错误 400 处理，避免把「没传」也报成「不存在」。 */
     const toColumnId = str(body.toColumnId, 64)
+    if (toColumnId === '') return json(res, 400, { ok: false, error: '缺少目标列' })
     const toStatus = statusOfColumn(toColumnId)
-    if (!toStatus) return json(res, 400, { ok: false, error: '目标列无效' })
+    if (!toStatus) return json(res, 404, { ok: false, error: '目标列不存在' })
     let failed = ''
     let movedFrom = ''
     let changedRow: TaskRow | null = null

@@ -295,6 +295,108 @@ export function build() {
     }
   })
 
+  /* ---- P0-7 越级防呆：项目管理员不得删除/重置系统管理员 ---- */
+  s.test('P0-7 项目管理员不得重置/删除系统管理员账号（越级提权防护）', async () => {
+    /* 造一个 project_admin 账号：临时开注册 → 提为 project_admin → 用它去动 admin。 */
+    const uname = PFX + 'pa' + Math.random().toString(36).slice(2, 7)
+    const pdir = 'PA测试' + uname.slice(PFX.length)
+    const before = await GET('/privhub/api/settings', { token: admin })
+    const origReg = before.json?.settings?.allowSelfRegister
+    let created = false
+    try {
+      await POST('/privhub/api/settings', { token: admin, body: { allowSelfRegister: true } })
+      const mk = await POST('/privhub/api/register', { body: { username: uname, password: 'test123456', displayName: pdir } })
+      created = !!(mk.json && mk.json.ok)
+      if (created) {
+        const up = await POST('/privhub/api/admin/user-update', { token: admin, body: { username: uname, role: 'project_admin' } })
+        ok(up.json && up.json.ok, '提权为 project_admin 应成功：' + up.text.slice(0, 120))
+      }
+    } finally {
+      await POST('/privhub/api/settings', {
+        token: admin,
+        body: { allowSelfRegister: typeof origReg === 'boolean' ? origReg : false },
+      }).catch(() => null)
+    }
+    if (!created) { ok(false, '未能创建 project_admin 测试账号'); cleanupPersonalDir(pdir); return }
+
+    try {
+      const tok = await loginOk(uname, 'test123456')
+      /* ① 重置系统管理员密码 → 必须 403（否则项目管理员可重置后直接登录为超管） */
+      const rp = await POST('/privhub/api/admin/user-reset-password', {
+        token: tok, body: { username: 'admin', newPassword: 'hacked123' },
+      })
+      eq(rp.status, 403, `project_admin 重置超管密码应 403（实际 ${rp.status}）`)
+      /* ② 删除系统管理员 → 必须 403 */
+      const rd = await POST('/privhub/api/admin/user-delete', { token: tok, body: { username: 'admin' } })
+      eq(rd.status, 403, `project_admin 删除超管应 403（实际 ${rd.status}）`)
+      /* ③ 超管密码未被改动：仍能用原密码登录 */
+      const stillOk = await loginOk('admin', 'admin123')
+      ok(stillOk, '超管原密码仍可登录（未被越级重置）')
+    } finally {
+      await POST('/privhub/api/admin/user-delete', { token: admin, body: { username: uname } }).catch(() => null)
+      cleanupPersonalDir(pdir)
+    }
+  })
+
+  /* ---- P0-4：管理员建号接口 /admin/users/create（🟡项目级） ---- */
+  s.test('P0-4 管理员可创建用户（不走自助注册开关），普通用户被拒', async () => {
+    const uname = PFX + 'mk' + Math.random().toString(36).slice(2, 7)
+    const pdir = 'MK测试' + uname.slice(PFX.length)
+    let created = false
+    try {
+      /* ① 普通用户不得建号（🟡项目级：员工不可） */
+      const denied = await POST('/privhub/api/admin/users/create', {
+        token: user1,
+        body: { username: uname, password: 'test123456', displayName: pdir },
+      })
+      eq(denied.status, 403, `普通用户建号应 403（实际 ${denied.status}）`)
+
+      /* ② 管理员建号成功，且返回个人空间目录名 */
+      const mk = await POST('/privhub/api/admin/users/create', {
+        token: admin,
+        body: { username: uname, password: 'test123456', displayName: pdir, role: 'user', projects: [PROJECT] },
+      })
+      ok(mk.json && mk.json.ok, '管理员建号应成功：' + mk.text.slice(0, 140))
+      created = !!(mk.json && mk.json.ok)
+      eq(mk.json?.personalDir, pdir, '返回个人空间目录名（= 真实姓名）')
+
+      /* ③ 新账号能立刻登录（共享 users Map + saveUsers，无需重启/reload） */
+      const tok = await loginOk(uname, 'test123456')
+      ok(tok, '新账号可立即登录')
+
+      /* ④ 重名 → 409 */
+      const dup = await POST('/privhub/api/admin/users/create', {
+        token: admin,
+        body: { username: uname, password: 'test123456', displayName: pdir + 'x' },
+      })
+      eq(dup.status, 409, `重复用户名应 409（实际 ${dup.status}）`)
+
+      /* ⑤ 项目管理员不得创建「系统管理员」账号（防自我提权） */
+      const paName = PFX + 'pamk' + Math.random().toString(36).slice(2, 7)
+      const paDir = 'PAMK' + paName.slice(PFX.length)
+      const paCreate = await POST('/privhub/api/admin/users/create', {
+        token: admin,
+        body: { username: paName, password: 'test123456', displayName: paDir, role: 'project_admin' },
+      })
+      ok(paCreate.json && paCreate.json.ok, '管理员可创建项目管理员账号：' + paCreate.text.slice(0, 120))
+      if (paCreate.json && paCreate.json.ok) {
+        const paTok = await loginOk(paName, 'test123456')
+        const escalate = await POST('/privhub/api/admin/users/create', {
+          token: paTok,
+          body: { username: PFX + 'sysmk' + Math.random().toString(36).slice(2, 7), password: 'test123456', displayName: 'SYSMK' + Math.random().toString(36).slice(2, 6), role: 'sys_admin' },
+        })
+        eq(escalate.status, 403, `项目管理员创建系统管理员应 403（实际 ${escalate.status}）`)
+        await POST('/privhub/api/admin/user-delete', { token: admin, body: { username: paName } }).catch(() => null)
+        cleanupPersonalDir(paDir)
+      }
+    } finally {
+      if (created) {
+        await POST('/privhub/api/admin/user-delete', { token: admin, body: { username: uname } }).catch(() => null)
+      }
+      cleanupPersonalDir(pdir)
+    }
+  })
+
   return s
 }
 

@@ -1,0 +1,7 @@
+{
+  "id": "privhub-files-office",
+  "title": "Office",
+  "icon": "📄",
+  "description": "Office 文档全家桶（2026-11-24 家族合并）：Markdown 提取预览 + 人工编辑浮层 + 原生观感预览（docx/xlsx 保真渲染、独占编辑锁）+ AI 读写接口（API Key 鉴权）",
+  "slots": ["office-editor"]
+}

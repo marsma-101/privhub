@@ -165,7 +165,16 @@ const gates = [
   ['plugins/privhub-files-agent/src/m2.ts', /standby\(\)/, '文件 Agent 配额/限速落盘'],
   ['plugins/privhub-svc-audit/src/index.ts', /runtime:activated/, '审计清理定时器'],
 ]
-for (const [rel, re, label] of gates) ok(re.test(read(rel)), `${label}在待命期间不运行（${rel}）`)
+for (const [rel, re, label] of gates) {
+  /* 2026-12-03：svc-rag / files-fulltext / files-agent 已移入 plugins/_deprecated-review/
+   * （知识图谱/全文/智能体随 12-01 定案搁置）。归档插件不参与装配，也就没有「待命期间不运行」
+   * 这条契约可守 —— 跳过并标注，不再报恒红的假失败。文件移回即自动恢复。 */
+  if (!existsSync(join(ROOT, rel))) {
+    console.log('  ⏭️  跳过：' + label + '（' + rel + ' 已归档）')
+    continue
+  }
+  ok(re.test(read(rel)), `${label}在待命期间不运行（${rel}）`)
+}
 
 console.log('\n── 状态重读清单（src/main.ts） ──')
 const main = read('src/main.ts')

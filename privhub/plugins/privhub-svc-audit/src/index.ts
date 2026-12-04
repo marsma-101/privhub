@@ -36,7 +36,8 @@
  *  D2 保留策略失效：按【写入计数】触发清理 + 定时器兜底双通道（原墙钟取模命中率 0.5%）。
  *  D3 非原子写：整文件重写统一 writeFile(tmp) + rename，替换前保留 .bak。
  *
- * 调用纪律：无对 privhub-core / 其他插件的相对 import；核身走 I1（ctx.privhubAuth），
+ * 调用纪律：除叶子模块 `privhub-core/src/roles`（角色判定单一来源，零 IO）外，
+ * 无对 privhub-core / 其他插件的相对 import；核身走 I1（ctx.privhubAuth），
  * 加密块走底座 storage（结构化最小契约，运行期注入、编译期形状断言）。
  *
  * @module privhub-svc-audit
@@ -176,12 +177,8 @@ const dataRootDir = process.env.PRIVHUB_DATA_ROOT?.trim() || process.env.PRIVHUB
 /** 加密块魔数：'PHAUD1' + 2 个 NUL，共 8 字节（与 svc-storage 写入格式一致）。 */
 const MAGIC = Buffer.from('PHAUD1\u0000\u0000', 'latin1')
 
-/** role 三档 rank（与 I1 privhub-auth 值域一致；判定就地实现，不 import）。 */
-const ROLE_RANK: Record<string, number> = { user: 0, project_admin: 1, sys_admin: 2 }
-
-function roleAtLeast(role: string | null | undefined, min: 'project_admin' | 'sys_admin'): boolean {
-  return (ROLE_RANK[role ?? ''] ?? -1) >= (ROLE_RANK[min] ?? 99)
-}
+/** role 三档 rank（取 core 单一来源；叶子模块，零 IO）。 */
+import { roleAtLeast } from '../../privhub-core/src/roles'
 
 /** 本地 JSON 响应（原 privhub-core 版的安全响应头口径照抄，不 import）。 */
 function json(res: ServerResponse, status: number, body: unknown): void {
@@ -589,10 +586,17 @@ export class LedgerService extends Service {
   async query(filter: AuditFilter = {}): Promise<AuditEntry[]> {
     const { records, unreadable } = await this.readStore<AuditEntry>(this.entriesFile)
     if (unreadable) return []
+    /* P0-3 兼容：历史版本 privhub-files 写入的 action 带 `audit:` 前缀（`audit:mkdir`），
+     * 而面板/查询接口一律用裸名（`mkdir`）。筛选两侧都归一后再比，避免「老记录查不到」；
+     * 同时接受调用方传带前缀的值（等价裸名），不强迫上游改调用点。 */
+    const wantAction = filter.action === undefined
+      ? undefined
+      : String(filter.action).replace(/^audit:/, '')
+    const actionOf = (a: unknown): string => String(a ?? '').replace(/^audit:/, '')
     const entries = records.filter((e) => e && typeof e.at === 'number' && !Number.isNaN(e.at))
     const out = entries.filter((e) => {
       if (filter.user !== undefined && e.user !== filter.user) return false
-      if (filter.action !== undefined && e.action !== filter.action) return false
+      if (wantAction !== undefined && actionOf(e.action) !== wantAction) return false
       if (filter.from !== undefined && e.at < filter.from) return false
       if (filter.to !== undefined && e.at > filter.to) return false
       return true
@@ -755,11 +759,15 @@ export function apply(ctx: Context, config: Config): void {
   const auth = (ctx as unknown as { privhubAuth: AuthLike }).privhubAuth
   const webServer = (ctx as unknown as { webServer: WebServerLike }).webServer
 
-  /** 管理员准入（I1 核身 + role 三档判定；审计查询面是只读界面，project_admin 及以上可读）。 */
+  /** 系统管理员准入（I1 核身 + role 三档判定）。
+   *
+   * 2026-12-03（三级权限映射表）：审计日志查询/导出/最近属 🔴系统级，**仅超管**。
+   * 此前门槛写成 project_admin（管理员也能读），与「系统参数/日志/数据只归超管」
+   * 的定稿口径冲突，属越级可见，已收紧为 sys_admin。 */
   const adminOnly = (req: IncomingMessage, res: ServerResponse): { username: string } | null => {
     const u = auth.requireUser(req, res)
     if (!u) return null
-    if (!roleAtLeast(u.role, 'project_admin')) { json(res, 403, { ok: false, error: '仅管理员' }); return null }
+    if (!roleAtLeast(u.role, 'sys_admin')) { json(res, 403, { ok: false, error: '仅系统管理员' }); return null }
     return u
   }
 

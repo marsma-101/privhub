@@ -9,7 +9,7 @@
  *   · job_id = G7/G1 等编排任务产生的关联键，**本插件只把它当 key 查 I4，
  *     绝不直接调用任何 G7/G1/G* 编排插件**（蓝图 P1-5 明令）。
  *
- * HTTP 面（全部 adminOnly，与 I4 审计面同一门槛：project_admin 及以上）：
+ * HTTP 面（全部 adminOnly，三级权限映射：状态看板属 🔴系统级，仅超管 sys_admin）：
  *   GET /privhub/api/status/jobs            未完成/失败任务列表（来源 listIncomplete + progress）
  *   GET /privhub/api/status/progress?job_id= 单个任务进度（来源 progress）
  *   GET /privhub/api/status/replay?job_id=   失败任务重放计划（来源 replayPlan）
@@ -23,7 +23,8 @@
  *       ② emit 'job:retry-requested' 事件（job_id 仅作载荷关联键），由真正的编排方订阅执行
  *   · 前端调用前先取 replayPlan，界面展示将从第几个原子续跑；replayable=false 时按钮禁用。
  *
- * 零相对 import：只 node:* 与 @deepseek-ai/cordis（I4 用 ctx.reflect 最小面探测，不 import 插件实现）。
+ * 相对 import 只取 **叶子模块** `privhub-core/src/roles`（角色判定单一来源，零 IO）；
+ * I4 账本用 ctx.reflect 最小面探测，不 import 插件实现。
  *
  * @module privhub-status-board
  */
@@ -82,10 +83,8 @@ function json(res: ServerResponse, status: number, body: unknown): void {
   res.end(payload)
 }
 
-const ROLE_RANK: Record<string, number> = { user: 0, project_admin: 1, sys_admin: 2 }
-function roleAtLeast(role: string | null | undefined, min: 'project_admin' | 'sys_admin'): boolean {
-  return (ROLE_RANK[role ?? ''] ?? -1) >= (ROLE_RANK[min] ?? 99)
-}
+/* 角色强弱取 core 单一来源（两套值域并列兼容）；就地 import 叶子模块，不引 Service。 */
+import { roleAtLeast } from '../../privhub-core/src/roles'
 
 /** 从 ctx.reflect 探测 I4（与 svc-crypto 同款口径：拿不到就是不可用，不报装配错）。 */
 function ledgerOf(ctx: Context): LedgerLike | null {
@@ -110,11 +109,13 @@ export function apply(ctx: Context): void {
    * job_id 只是关联键 —— 本插件 emit 后不等待任何编排结果，进度仍回读 I4。 */
   eventBus?.declareEmit?.('job:retry-requested', 'privhub-status-board', 'G13 状态看板逐任务重试请求（job_id 关联键）')
 
+  /** 系统管理员准入（2026-12-03 三级权限映射表：状态看板属 🔴系统级，仅超管）。
+   * 此前门槛是 project_admin（管理员也能进），与「系统相关功能只归超管」冲突。 */
   const adminOnly = (req: IncomingMessage, res: ServerResponse): { username: string } | null => {
     const u = auth.requireUser(req, res)
     if (!u) return null
-    if (!roleAtLeast(u.role, 'project_admin')) {
-      json(res, 403, { ok: false, error: '仅管理员' })
+    if (!roleAtLeast(u.role, 'sys_admin')) {
+      json(res, 403, { ok: false, error: '仅系统管理员' })
       return null
     }
     return u
@@ -144,13 +145,24 @@ export function apply(ctx: Context): void {
     if (!ledger) return noLedger(res)
     try {
       const incomplete = await ledger.listIncomplete()
+      /* A11（性能）：progress(jobId) 每次都把整本 I4 原子账本（实测 3845 条）读一遍再过滤，
+       * 原先对 100 个未完成任务逐个 await ⇒ 100 次全量读 ⇒ >60s 超时。这里做两件事：
+       *   ① 分页：默认只取前 20 条（最多 200），total 回带未完成总数，前端不拿到的可翻页/点单条进度；
+       *   ② 页内并发：Promise.all 让这 20 次读并行，而不是串行累加。
+       * incomplete（未完成总数）与 jobs[] 的 9 个字段口径一字不变；ctx.ledger 本体与
+       * /status/drain、/status/retry 都没碰。 */
+      const url = new URL(req.url ?? '/', 'http://x')
+      const rawLimit = Number(url.searchParams.get('limit') ?? '20')
+      const rawOffset = Number(url.searchParams.get('offset') ?? '0')
+      const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(200, Math.trunc(rawLimit))) : 20
+      const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.trunc(rawOffset)) : 0
+      const page = incomplete.slice(offset, offset + limit)
       const jobs: Array<{
         jobId: string; action: string; target: string; actor: string; openedAt: number
         status: string; total: number; ok: number; failed: number; error: string
-      }> = []
-      for (const it of incomplete) {
+      }> = await Promise.all(page.map(async (it) => {
         const p = await ledger.progress(it.jobId)
-        jobs.push({
+        return {
           jobId: it.jobId,
           // job_id 仅是关联键：action/target 直接来自 I4 的开记录，不调 G7/G1
           action: it.action,
@@ -162,13 +174,16 @@ export function apply(ctx: Context): void {
           ok: p ? p.ok : 0,
           failed: p ? p.failed : 0,
           error: p?.error ?? '',
-        })
-      }
+        }
+      }))
       json(res, 200, {
         ok: true,
         jobs,
         incomplete: incomplete.length,
-        note: '进度来自 I4.progress(job_id)；job_id 为编排任务关联键，仅供关联读取。',
+        total: incomplete.length,
+        limit,
+        offset,
+        note: '进度来自 I4.progress(job_id)；job_id 为编排任务关联键，仅供关联读取。本页 ' + jobs.length + '/' + incomplete.length + ' 条（limit=' + limit + ' offset=' + offset + '）。',
       })
     } catch (e) {
       json(res, 500, { ok: false, error: e instanceof Error ? e.message : '读取任务列表失败' })

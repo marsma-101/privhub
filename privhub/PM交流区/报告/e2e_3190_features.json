@@ -1,0 +1,53 @@
+{
+  "智能体接入": {
+    "entry": "智能体接入",
+    "present": true,
+    "tail": "▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\nA项目\nB项目\n公共\n＋\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n📊\n项目总览\n🗂\n我的\n🔌\n智能体接入\n控制区 · 管\n🛡\n管理控制台\nadmin\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n📊\n总览\n›\n智能体接入\n总览\n🔌 智能体接入\n智能体接入功能后续开放，当前暂不可用。\n关 闭"
+  },
+  "🔌\n智能体接入": {
+    "entry": "🔌\n智能体接入",
+    "present": true,
+    "tail": "▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\nA项目\nB项目\n公共\n＋\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n📊\n项目总览\n🗂\n我的\n🔌\n智能体接入\n控制区 · 管\n🛡\n管理控制台\nadmin\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n📊\n总览\n›\n智能体接入\n总览\n🔌 智能体接入\n智能体接入功能后续开放，当前暂不可用。\n关 闭"
+  },
+  "知识图谱": {
+    "entry": "知识图谱",
+    "present": false
+  },
+  "全文检索": {
+    "entry": "全文检索",
+    "present": false
+  },
+  "搜索": {
+    "entry": "搜索",
+    "present": false
+  },
+  "批注": {
+    "entry": "批注",
+    "present": false
+  },
+  "模型": {
+    "entry": "模型",
+    "present": false
+  },
+  "RAG": {
+    "entry": "RAG",
+    "present": false
+  },
+  "总览台": {
+    "entry": "总览台",
+    "present": false
+  },
+  "项目驾驶舱": {
+    "entry": "项目驾驶舱",
+    "present": false
+  },
+  "工作台": {
+    "entry": "工作台",
+    "present": false
+  },
+  "admin_menu_has_智能体密钥": true,
+  "admin_menu_has_功能权限": true,
+  "admin_menu_has_水印配置": true,
+  "admin_menu_has_标签管理": true,
+  "admin_menu_has_模板管理": true
+}

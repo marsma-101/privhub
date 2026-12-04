@@ -1,0 +1,11 @@
+安全回归（security） :: S3 搜索片段转义：用户内容不得原样进入 HTML  (1ms)
+安全回归（security） :: S3 搜索片段转义：高亮标记本身保留  (0ms)
+安全回归（security） :: S4 语料 badge 转义：type 注入不得形成标签  (0ms)
+E 通行契约：项目下拉的 value 必须是真实文件夹名 :: comments 的节点（mark 锚点）不带归属标记 → 宿主的清理不会碰它
+E 通行契约：项目下拉的 value 必须是真实文件夹名 :: 新写入的审计记录齐全（期望 ≥18，实际 0）
+⑦ 本批补齐的扩展名：逐个走真接口验"现在能打开" :: 全仓源码里没有备案外的手写扩展名字面量数组（越界 4 处）
+⑦ 本批补齐的扩展名：逐个走真接口验"现在能打开" :: 5 个有备案的出处都还在（index.js / utils.js / index.js / file-exts.ts）
+416 与边界 :: 加载 KG 客户端模块失败：Cannot find module 'G:\program\dsh-SQL\privhub\plugins\privhub-files-kg\client\index.js' imported from G:\program\dsh-SQL\privhub\tests\kg-layout.mjs
+待命槽延后的后台写任务 :: RAG 重建在待命期间不运行（plugins/privhub-svc-rag/src/index.ts）
+待命槽延后的后台写任务 :: 全文索引全量构建在待命期间不运行（plugins/privhub-files-fulltext/src/index.ts）
+待命槽延后的后台写任务 :: 文件 Agent 配额/限速落盘在待命期间不运行（plugins/privhub-files-agent/src/m2.ts）

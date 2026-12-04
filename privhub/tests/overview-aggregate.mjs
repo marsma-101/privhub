@@ -17,13 +17,21 @@
  * @module tests/overview-aggregate
  */
 
-import { readFileSync } from 'node:fs'
+import { readFileSync, existsSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { dirname, join } from 'node:path'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(HERE, '..')
 const SRC_PATH = join(ROOT, 'plugins', 'privhub-project-dashboard', 'src', 'overview.ts')
+
+/* 2026-12-03：project-dashboard 已移入 plugins/_deprecated-review/（数据视图/项目看板随
+ * 12-01 定案搁置）。真身不在产品树里时整批跳过并明确标注，不让 ERR_MODULE_NOT_FOUND
+ * 打断整轮回归。文件保留，功能复活时移回目录即恢复。 */
+if (!existsSync(SRC_PATH)) {
+  console.log('  ⏭️  跳过：privhub-project-dashboard 已归档（' + SRC_PATH + ' 不存在）')
+  process.exit(0)
+}
 
 let pass = 0, fail = 0
 const failures = []

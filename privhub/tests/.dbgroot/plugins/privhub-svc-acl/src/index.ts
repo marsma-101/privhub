@@ -28,6 +28,8 @@ import { Service } from '@deepseek-ai/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 /* 只取叶子模块：读取系统 JSON 的统一入口（D4）。 */
 import { readJsonStore, assertStoreWritable, msgOf } from '../../privhub-core/src/json-store'
+/* 角色强弱单一来源（两套值域并列兼容，与 core/auth/cap 一致）。 */
+import { roleRank } from '../../privhub-core/src/roles'
 import z from '@deepseek-ai/schemastery'
 
 /** 规则作用的目标类型。 */
@@ -160,22 +162,28 @@ export class AclService extends Service {
   }
 
   /**
-   * 规则里的角色串 与 用户实际角色 是否算命中（三层角色后的兼容层）。
+   * 规则里的角色串 与 用户实际角色 是否算命中（值域统一后的兼容层）。
    *
-   * ACL 规则以 `role` 字符串存盘，历史规则里写的多半是 `'admin'`。
-   * 三层角色上线后，原来的 admin 账号升级成了 `system_admin`，
-   * 若仍按**字符串精确相等**判定，那些老规则会**全部悄悄失效** ——
-   * 表现为「明明配了拒绝规则，文件又露出来了」（安全方向上的回归，必须挡住）。
+   * ACL 规则以 `role` 字符串存盘，历史规则里写的多半是 `'admin'` / `'user'`；
+   * 而 I1 落盘的是新值域 `project_admin` / `sys_admin`。若仍按**字符串精确相等**
+   * 判定，老 deny 规则对 project_admin 会**全部悄悄失效**（明明配了拒绝，文件又
+   * 露出来）—— 这是安全方向上的回归。
    *
-   * 匹配规则：
+   * 判定统一走 core/roles 的 rank（单一来源），并按原语义分档：
    *   · 完全相同 → 命中；
-   *   · 规则写 'admin'（= 管理层泛称）→ 匹配 admin 与 system_admin；
-   *   · 规则写 'system_admin' → **只**匹配 system_admin（不会误伤管理员）。
+   *   · 规则写 `user`（rank 0）→ **只**匹配 user（普通用户规则不外溢到管理层）；
+   *   · 规则写 `admin` / `project_admin`（rank 1，管理层泛称）→ 匹配管理层**及以上**
+   *     （admin ≡ project_admin，且 sys_admin 也命中，符合「上一级兼容下一级」）；
+   *   · 规则写 `system_admin` / `sys_admin`（rank 2）→ 只匹配超管。
    */
   private roleMatches(ruleRole: string, userRole: string): boolean {
     if (ruleRole === userRole) return true
-    if (ruleRole === 'admin') return userRole === 'admin' || userRole === 'system_admin'
-    return false
+    const rr = roleRank(ruleRole)
+    const ur = roleRank(userRole)
+    if (rr < 0 || ur < 0) return false
+    /* user 规则只对普通用户生效（保持历史语义：它表达「普通用户这一档」）。 */
+    if (rr === 0) return ur === 0
+    return ur >= rr
   }
 
   /* ---- I2 成员维度（G16 项目成员管理） ---- */
@@ -183,17 +191,10 @@ export class AclService extends Service {
   /** 成员标记保留路径前缀。@members/<username> 永不当作真实文件路径参与裁决。 */
   private static readonly MEMBER_PREFIX = '@members/'
 
-  /** 角色 rank：sys_admin(≥2) 全过；project_admin/admin(≥1) 项目内管理权。 */
-  private static readonly ROLE_RANK: Record<string, number> = {
-    user: 0,
-    project_admin: 1,
-    admin: 1,
-    sys_admin: 2,
-    system_admin: 2,
-  }
-
+  /** 角色 rank：取 core 单一来源（两套值域并列；sys_admin/system_admin=2 全过，
+   *  project_admin/admin=1 项目内管理权）。 */
   private static rankOf(role: string | undefined): number {
-    return AclService.ROLE_RANK[role ?? ''] ?? -1
+    return roleRank(role)
   }
 
   /** 取某用户在某项目的成员标记规则（G16 写入：role=user、action=view|edit、allow=true）。 */

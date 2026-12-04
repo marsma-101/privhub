@@ -1,0 +1,15 @@
+找到了。当前跑着的 DSH 是这个（PID 36648）：
+node ..._npx\1e7f6d9597241db0\node_modules\@deepseek-ai\dsh\lib\bin.js web
+
+【停止命令】PowerShell 里执行：
+Stop-Process -Id 36648 -Force
+
+【启动命令】PowerShell 里执行（新开一个窗口跑，窗口别关）：
+node "C:\Users\Administrator\AppData\Local\npm-cache\_npx\1e7f6d9597241db0\node_modules\@deepseek-ai\dsh\lib\bin.js" web
+
+或者更简单（效果一样）：
+npx @deepseek-ai/dsh web
+
+【重要】停止后咱们这个会话和飞书监听会立即断掉（我就挂了），这是预期内的。你启动好 DSH、打开 http://127.0.0.1:3080 后，在这个页面的会话里随便发一句话（比如"好了"），我会从记忆库恢复上下文继续干活——今天该做的都在记着：模型迁移（cc→trae、codex→qoder 免费）、第③块、codex UI 试点。
+
+（另外两个 PID 21620/2496 是 Cherry Studio 里挂的另一个 DSH 实例，不用动它们。）

@@ -40,6 +40,16 @@ export interface ApiResult<T = unknown> {
 const ok = <T>(v: T): ApiResult<T> => ({ ok: true, value: v })
 const fail = (code: string, error: string): ApiResult<never> => ({ ok: false, code, error })
 
+/**
+ * 从物理名取物理 ID 主体（= `.pool/` 里的文件名，不含扩展名与 `.enc` 后缀）。
+ *
+ * 与 `register` 旧内联写法一致：先去 `.enc`，再去最后一个扩展名。抽出来是因为
+ * 占位行升级要按它匹配 `physicalId`，两处算法一旦分叉就会漏命中。
+ */
+function physicalIdOf(physicalName: string): string {
+  return String(physicalName ?? '').replace(/\.enc$/, '').replace(/\.[^.]+$/, '')
+}
+
 /** I4 账本最小面（不 import 实现，避免插件间编译期依赖）。 */
 interface LedgerLike {
   entry(e: { actor?: string; action: string; target?: string; detail?: string; source?: 'plugin' }): Promise<unknown>
@@ -197,6 +207,52 @@ export class I3IndexApi {
     const sf = this.snowflake.next()
     const now = Date.now()
     const ext = String(input.file_ext ?? input.original_name.split('.').pop() ?? '').replace(/^\.+/, '')
+    const physicalId = physicalIdOf(input.physical_name)
+
+    /* ── P0-2 幽灵行根修：原地升级 J1 暂存行 ────────────────────────────────
+     * `J1.store.write` 领名时会先 `createFile` adopt 一条**占位行**：
+     *   virtualPath = `M` / `M.<ext>`，无 snowflake_id、无 md5，physicalId 与本次
+     *   落盘的物理名主体同源。旧实现对此视而不见、无条件 `bridgeInsert` 另一行，
+     *   于是占位行永远留在索引里 —— 项目根多出 `M.txt` 幽灵行、总览统计翻倍。
+     *
+     * 这里按 physicalId 命中占位行后**就地补齐**业务元数据：物理名、雪花 ID 都
+     * 不变（J1 领名仍是唯一裁决点，六步原子链语义不动），索引里同一文件只有一行。
+     * 找不到占位行（G7/G20 等不经 store.write 的登记）则按原逻辑新插一行。 */
+    const placeholder = physicalId === '' ? undefined : this.bridge.bridgeAll().find((e) => !e.isDir && !e.snowflake_id && !e.md5
+      && e.project === p && !e.trashed && e.physicalId === physicalId
+      && /^M(\.[^/]*)?$/.test(e.virtualPath))
+    if (placeholder) {
+      this.bridge.bridgeMutate(placeholder.id, (x) => {
+        /* id 归一成 `F`<雪花>（与新建行同口径），`get('F'+sf)` / `find()` 两条查法
+         * 都能命中同一行；占位行的旧 id 从未对外暴露，替换无兼容负担。 */
+        x.id = 'F' + sf
+        x.virtualPath = input.logical_path
+        x.name = input.original_name
+        x.ext = ext
+        x.isDir = false
+        x.size = Number(input.size_bytes) || 0
+        x.mtime = now
+        x.physicalId = physicalId
+        x.physical_name = input.physical_name
+        x.physical_path = input.physical_path
+        x.volumeId = input.volume_id
+        x.snowflake_id = sf
+        x.md5 = md5
+        x.status = 'normal' as FileStatus
+        x.at = now
+        if (input.file_type !== undefined) x.file_type = input.file_type
+        if (input.mime_type !== undefined) x.mime_type = input.mime_type
+        if (!Array.isArray(x.tags)) x.tags = []
+      })
+      const parsedP = parsePhysicalName(input.physical_name)
+      if (parsedP) this.tables.advanceSeq(parsedP.date, parsedP.candidate)
+      void this.record('register', sf, {
+        physical_name: input.physical_name, project_id: p, md5, size_bytes: input.size_bytes, upgraded: true,
+      }, input.actor)
+      this.emit('file:uploaded', { snowflake_id: sf, project_id: p, physical_name: input.physical_name })
+      return ok({ snowflake_id: sf })
+    }
+
     const entry: FileEntry = {
       id: 'F' + sf,
       project: p,
@@ -206,7 +262,7 @@ export class I3IndexApi {
       isDir: false,
       size: Number(input.size_bytes) || 0,
       mtime: now,
-      physicalId: input.physical_name.replace(/\.enc$/, '').replace(/\.[^.]+$/, ''),
+      physicalId,
       physical_name: input.physical_name,
       source: 'pool',
       volumeId: input.volume_id,
@@ -286,6 +342,18 @@ export class I3IndexApi {
       x.at = Date.now()
     })
     void this.record('repoint', e.snowflake_id ?? e.id, { before, after: { volume_id: input.volume_id, physical_name: input.physical_name } }, input.actor)
+    /* P0-2 幽灵行根修（save 路径）：`J1.store.write` 为新版本领名时同样会 adopt 一条
+     * 占位行（virtualPath=`M.<ext>`、无 snowflake_id）。本行 repoint 之后旧条目已指向
+     * 新物理名，占位行就是多余的「同一物理字节的第二行」——不清掉，每次保存都会在
+     * 项目根留下一个 `M.<ext>` 幽灵条目。只摘占位行，不动任何有雪花 ID 的真实条目。 */
+    const newPhysicalId = physicalIdOf(input.physical_name)
+    for (const x of this.bridge.bridgeAll().slice()) {
+      if (x === e || x.isDir || x.snowflake_id || x.md5) continue
+      if (x.project !== e.project || x.trashed) continue
+      if (x.physicalId !== newPhysicalId) continue
+      if (!/^M(\.[^/]*)?$/.test(x.virtualPath)) continue
+      this.bridge.bridgeDrop(x.id)
+    }
     this.emit('file:moved', { snowflake_id: e.snowflake_id, volume_id: input.volume_id })
     return ok({ ok: true })
   }

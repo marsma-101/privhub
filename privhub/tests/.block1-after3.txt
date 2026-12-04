@@ -1,0 +1,3045 @@
+[run-all] 已把上一轮数据移到备份：G:\program\dsh-SQL\privhub\tests\.testroot\.data-backup-2026-12-03T09-40-39
+[run-all] 启动隔离测试实例：root=G:\program\dsh-SQL\privhub\tests\.testroot port=3190
+[server:err] [storage] 文件库明文模式已开启：G:\program\dsh-SQL\privhub\tests\.testroot\data-files 下的用户文件**不再加密**（系统 JSON 与审计块仍加密）。确认这是预期配置。
+[server:err] [fileindex] 降级分支的 MIME 映射与 core 扩展名集合不一致：缺 []；多 [md, markdown, txt, log, csv, gz]（只有降级分支受影响，直读不受影响）
+[server:err] [storage] 已初始化新密钥：G:\program\dsh-SQL\privhub\tests\.testroot\data\secret.key —— 请立即随数据一起备份；丢失该文件 = 现有密文永久不可恢复。
+[server:err] [store-check] 警告：库根内未抽样到密文文件（可能是明文旧库，或库为空）
+[run-all] 目标服务就绪：http://127.0.0.1:3190
+  ⏭️  跳过 S3 搜索片段转义：privhub-files-search 已归档
+  ⏭️  跳过 S4 语料 badge 转义：privhub-svc-rag 已归档
+[server:err] [shell] barItems 冲突：view "admin" 由 privhub-admin 与 privhub-admin-console 同时声明，后者将覆盖前者
+
+── 首屏链路（first-screen） ──
+  ✅ ① 骨架页可达  (2ms)
+  ✅ ② 未登录可拿到 manifest（含登录组件）  (11ms)
+  ✅ ③ 登录界面的插件资源可加载  (7ms)
+  ✅ ④ 登录成功（token + 会话 Cookie）  (53ms)
+  ❌ ⑤ 登录后拿到完整清单（数量显著变多）  (1ms)
+     完整清单应 >= 25 个插件（实际 19）
+  ❌ ⑥ 工作区所有插件资源可加载（无断链）  (0ms)
+     应有多数插件带 entry（实际 19）
+  ❌ ⑧ 未登录不得枚举插件资源（插件代码即 API 全貌）  (0ms)
+     应有多数插件受保护（实际 17）
+  ❌ ⑦ 关键 slot 齐全（登录后不是空壳）  (1ms)
+     关键 slot 应齐全，缺失：search-view, tags, template, kg, wiki, rag-view
+
+── 核心冒烟（smoke） ──
+  ✅ 未登录访问受保护接口返回 401  (1ms)
+  ✅ 错误密码登录被拒  (42ms)
+  ✅ 管理员登录成功  (56ms)
+  ✅ 普通用户登录成功  (51ms)
+  ✅ /me 返回当前用户  (2ms)
+  ✅ 项目列表可见  (1ms)
+  ✅ 新建文件夹  (3ms)
+  ✅ 上传文件到子目录  (17ms)
+  ✅ 列表能看到新文件  (2ms)
+  ✅ 预览返回文件内容  (3ms)
+  ✅ 下载返回原始字节  (4ms)
+  ✅ 重命名生效  (5ms)
+  ✅ 移动文件到项目根  (6ms)
+  ✅ 删除文件进入回收站  (7ms)
+  ✅ 回收站恢复文件  (5ms)
+  ✅ 删除并彻底清除  (9ms)
+  ✅ 越权访问其它项目返回 403  (1ms)
+  ✅ 路径穿越被拒绝  (1ms)
+  ✅ 使用说明路由：未登录 401，登录可读  (2ms)
+  ✅ 使用说明路由：拒绝路径穿越与不存在的文件  (1ms)
+  ✅ 管理员可查询审计日志  (2ms)
+  ✅ 普通用户不能查询审计日志  (1ms)
+  ✅ 文件名非法时上传被拒  (1ms)
+  ✅ 清理测试产物  (6ms)
+
+── 生产冒烟（读写分离 / 扁平存储 / 自检） ──
+  ✅ 自检接口存在且只读可用（管理员）  (56ms)
+  ✅ 自检不对普通用户开放  (48ms)
+  ✅ 修复接口拒绝未知项与非 POST  (78ms)
+  ✅ 上传后索引登记的大小 = 明文字节数（不是密文长度）  (65ms)
+  ✅ 下载返回的字节与上传内容逐字节一致  (67ms)
+  ✅ Range 下载返回 206 且 Content-Range 正确  (64ms)
+  ✅ 池内文件是明文（nginx 直读的前提）  (0ms)
+  ✅ 健康检查能报告运行状态与能力  (0ms)
+  ✅ 自检在正常状态下不报 error  (53ms)
+  ✅ 自检报告覆盖全部必需检查项  (50ms)
+  ✅ 删除后物理字节被释放、索引条目消失  (66ms)
+  ✅ 删除项目后它不再出现在项目列表里（回收站条目不算"存在"）  (52ms)
+  ❌ 清理测试文件  (58ms)
+     清理后测试项目应为空（残留文件会污染后续套件）：期望 0，实际 3
+
+── 安全回归（security） ──
+  ✅ S1 超大请求体被拒绝且服务存活  (12ms)
+  ✅ S1 正常大小请求体不受影响  (44ms)
+  ❌ S2 发布页带 CSP 且不以内联脚本同源执行  (58ms)
+     发布失败：not found
+  ✅ S5 静态服务不允许读取同前缀兄弟目录  (4ms)
+  ✅ S16 未登录只返回登录所需的最小清单  (0ms)
+  ❌ S16 登录后返回完整清单  (43ms)
+     登录后应返回完整清单（实际 19 个）
+
+── 加固回归（hardening） ──
+  ✅ 准备：登录  (84ms)
+  ✅ D6 并发删除 24 个文件，回收站记录数与实体数一致  (384ms)
+  ✅ D6 清理并发删除产生的回收站条目  (110ms)
+  ✅ D10 系统数据写入后落盘为密文  (13ms)
+  ❌ S7 邀请码长度与字符集  (0ms)
+     创建邀请失败：not found
+  ❌ S7 邀请码具备随机性（字符分布无偏且不重复）  (3ms)
+     应能生成多份邀请（实际 0）
+  ❌ S8 邀请码探测触发限流（429）  (14ms)
+     连续探测应触发 429 限流
+  ❌ S6 Office AI Key 受项目白名单约束  (1ms)
+     创建 Key 失败：not found
+  ❌ S6 无 Key 访问 Office AI 接口返回 401  (1ms)
+     无 Key 应 401：期望 401，实际 404
+  ✅ S11 注册受 allowSelfRegister 开关控制  (69ms)
+  ✅ S9 非删除者不能彻底删除（归属校验）  (26ms)
+  ✅ S9 已失去项目权限的删除者不能彻底删除（真实判别条件）  (127ms)
+  ✅ P0-7 项目管理员不得重置/删除系统管理员账号（越级提权防护）  (151ms)
+
+── 个人空间（personal-space） ──
+  ✅ 准备：测试根可用（否则磁盘断言会被静默跳过）  (0ms)
+  ✅ 准备：登录管理员与普通用户  (92ms)
+  ✅ 未填真实姓名不得注册（实名制前提）  (21ms)
+  ✅ 实名注册成功并自动创建个人空间目录  (66ms)
+  ✅ 同名注册被拒，并提示改用「姓名-部门」  (23ms)
+  ✅ 本人可列出并写入自己的个人空间  (69ms)
+  ✅ 其他普通用户不可访问  (0ms)
+  ✅ P0-1 /api/files/* 按文件 id 判权：他人个人空间一律 403  (6ms)
+  ✅ 管理员不可访问、且列表中看不到（核心设计）  (2ms)
+  ✅ 不能新建同名项目，也不能把个人空间当项目删除  (1ms)
+  ✅ 删除账号后个人空间与文件仍保留（永不自动删除）  (8ms)
+  ✅ 清理测试产物  (2ms)
+
+── 个人空间改名（personal-rename） ──
+  ✅ 预热：越过 svc-rag 的启动全量重建窗口  (10012ms)
+  ✅ 准备：登录管理员并建一个带个人空间的账号  (155ms)
+  ❌ 改名前置：个人空间内的文件与版本快照  (23ms)
+     创建版本快照失败：not found
+  ✅ A 改名成功：文件夹随之改名，文件不丢  (10ms)
+  ❌ B 旧名退休：管理员按旧名读不到任何私人数据（核心越权防护）  (1ms)
+     管理员按旧名读版本历史应 403（实际 404）：期望 403，实际 404
+  ✅ C 旧名不可复用：新账号用旧名注册被拒  (17ms)
+  ✅ D 冲突与空操作  (2ms)
+  ✅ E 无个人空间的历史账号：只改显示名，不碰磁盘  (17ms)
+  ✅ F 旧名语料不残留（RAG 语料清单不含旧目录名）  (1ms)
+  ✅ 清理测试产物  (8ms)
+
+── 智能体沙箱（agent-sandbox） ──
+  ✅ 准备：测试根可用 + 管理员登录  (44ms)
+  ✅ 准备：实名注册一个带个人空间的账号  (105ms)
+  ❌ 准备：管理员为该账号签发 Agent 密钥（scope = 公共）  (1ms)
+     签发密钥失败：{"ok":false,"code":"AGENT-4040","error":"智能体接口路径不存在","hint":"端点前缀为 /privhub/api/agent/v1/，请求头携带 X-Agent-Key；自检：GET /privhub/api/agent/v1/me（详见 docs/PrivHub-AgentAPI-接入指南.md）"}
+  ❌ A /me 与 /projects：沙箱单列，且不混进项目清单  (0ms)
+     /me 应成功：{"ok":false,"code":"AGENT-4040","error":"智能体接口路径不存在","hint":"端点前缀为 /privhub/api/agent/v1/，请求头携带 X-Agent-Key；自检：GET /privhub/api/agent/v1/me（详见 docs/PrivHub-Agen
+  ❌ B 写入沙箱：落到个人空间目录，且本人可见  (1ms)
+     写入沙箱失败：{"ok":false,"code":"AGENT-4040","error":"智能体接口路径不存在","hint":"端点前缀为 /privhub/api/agent/v1/，请求头携带 X-Agent-Key；自检：GET /privhub/api/agent/v1/me（详见 docs/PrivHub-AgentAPI-接入指南.md）"}
+  ❌ C 项目只读：写项目一律 403（核心隔离）  (0ms)
+     写项目应 403（实际 404）：期望 403，实际 404
+  ✅ D 管理员也读不到沙箱（个人空间仅本人可见）  (1ms)
+  ❌ E 未开通个人空间的账号：写入被显式拒绝（AGENT-4036）  (0ms)
+     为 admin 签发密钥失败：{"ok":false,"code":"AGENT-4040","error":"智能体接口路径不存在","hint":"端点前缀为 /privhub/api/agent/v1/，请求头携带 X-Agent-Key；自检：GET /privhub/api/agent/v1/me（详见 docs/PrivHub-Agen
+  ❌ E2 密钥生命周期：轮换 / 挂起 / 恢复 / 已吊销不可操作  (0ms)
+     签发生命周期测试密钥失败：{"ok":false,"code":"AGENT-4040","error":"智能体接口路径不存在","hint":"端点前缀为 /privhub/api/agent/v1/，请求头携带 X-Agent-Key；自检：GET /privhub/api/agent/v1/me（详见 docs/PrivHub-AgentAPI-接入指南.md）"}
+  ✅ F 个人空间不进 RAG 语料（防私人内容泄露给管理员）  (21ms)
+  ❌ G 个人空间不参与查重（dup 仅针对项目）  (0ms)
+     对个人空间查重应 400（实际 404）：期望 400，实际 404
+  ❌ H 开发者平台端点：仅网页会话可用，且给出沙箱与密钥清单  (1ms)
+     未登录访问平台端点应 401（实际 404）：期望 401，实际 404
+  ❌ I 接口清单：未授权不得读取（地址规则不公开）  (0ms)
+     未授权读接口清单应 401（实际 404）：期望 401，实际 404
+  ❌ K 匿名面可发现性（JT-19）：健康检查给指路、猜错路径给带 hint 的 404  (1ms)
+     真实端点缺密钥应 401（引导 404 不遮蔽真实路由）：期望 401，实际 404
+  ❌ J 自助密钥：可签单项目范围，但不允许 all scope  (1ms)
+     自助签发单项目密钥失败：{"ok":false,"code":"AGENT-4040","error":"智能体接口路径不存在","hint":"端点前缀为 /privhub/api/agent/v1/，请求头携带 X-Agent-Key；自检：GET /privhub/api/agent/v1/me（详见 docs/PrivHub-Agen
+  ✅ 清理测试产物  (9ms)
+
+── 任务看板（taskboard） ──
+  ✅ 未登录读看板 → 401  (0ms)
+  ✅ 登录（admin / user1）  (78ms)
+  ✅ 清理并新建测试项目  (9ms)
+  ✅ 无权限用户读看板 → 403  (1ms)
+  ✅ 缺 project → 400（不是 403）  (0ms)
+  ✅ 空看板返回默认四列（含内置「待审核」）  (1ms)
+  ✅ 建卡成功  (7ms)
+  ✅ 创建人不可被 PATCH 篡改（始终是首次写入者）  (6ms)
+  ✅ 空标题建卡 → 400  (1ms)
+  ✅ 改卡成功（PATCH：标题 / 指派 / 标签）  (6ms)
+  ✅ 拖拽：卡片移到「进行中」列  (5ms)
+  ❌ 移到不存在的列 → 404  (1ms)
+     目标列不存在应 404：期望 404，实际 400
+  ✅ 审核流：非法 action → 400  (0ms)
+  ✅ 审核流：提交审核 → 待审核  (6ms)
+  ✅ 审核流：退回重做 → 待办 + 打「退回重做」标签  (6ms)
+  ✅ 审核流：通过 → 已完成，并清掉「退回重做」标签  (9ms)
+  ✅ 审核流：不存在的卡片 → 404  (1ms)
+  ❌ 新建列成功  (1ms)
+     建列失败：{"ok":false,"error":"自定义列已废弃（批次4：看板列=任务状态，固定四列）"}
+  ❌ 改列：重命名 + WIP 上限  (0ms)
+     改列失败：{"ok":false,"error":"自定义列已废弃"}
+  ❌ WIP 上限生效：超限建卡被拒  (11ms)
+     超过 WIP 上限应 400：期望 400，实际 200
+  ✅ 非法 WIP 值被拒  (0ms)
+  ❌ 删列：卡片迁移到首列（不丢卡）  (1ms)
+     删列失败：{"ok":false,"error":"自定义列已废弃（批次4：看板列=任务状态，固定四列）"}
+  ✅ 内置「待审核」列不可删除 → 400  (0ms)
+  ❌ 删列删到只剩内置列 → 再删仍 400（至少保留一列）  (3ms)
+     只剩内置列：期望 1，实际 4
+  ✅ 删卡成功  (7ms)
+  ✅ 删不存在的卡 → 404  (1ms)
+  ✅ 项目隔离：另一项目看板不含本项目的卡片  (10ms)
+  ✅ 看板文件加密落盘（PHENC1）  (0ms)
+  ✅ 清理：删除测试项目并清空回收站  (5ms)
+
+── 账号自助与交互缺口（selfservice） ──
+  ✅ 准备：登录管理员并创建临时账号  (100ms)
+  ✅ JT-01 未登录改密码返回 401  (0ms)
+  ✅ JT-01 当前密码错误 / 新密码过短 / 与旧密码相同 一律拒绝  (214ms)
+  ✅ JT-01 改密码成功后：新密码可登录、旧密码失效、其它会话失效、本会话保留  (276ms)
+  ✅ JT-06 列出不存在的项目返回 404 而不是空目录  (1ms)
+  ✅ JT-06 正常项目仍是 200  (1ms)
+  ✅ JT-05 超长文件名被提前拦下，且文案不含服务器路径  (0ms)
+  ✅ JT-05 上传到不存在的目录：400 且文案不含绝对路径  (9ms)
+  ❌ JT-03 在个人空间搜全文：200 + 明确说明（不是静默空结果）  (44ms)
+     应返回 200：not found
+  ❌ JT-03 他人查询我的个人空间仍被拒绝（说明不得成为越权入口）  (49ms)
+     他人访问个人空间应 403（实际 404）：期望 403，实际 404
+  ✅ 清理：删除临时账号与个人空间目录  (8ms)
+
+── 我的规则（me-rules） ──
+  ✅ 准备：登录管理员并创建两个临时账号（A/B）  (155ms)
+  ✅ 未登录 GET/POST /me/rules 均返回 401  (1ms)
+  ✅ 新账号 GET：200 且默认为空规则  (40ms)
+  ✅ POST 保存中文规则（含换行）→ GET 往返一致  (53ms)
+  ✅ POST 超长（20001 字符）→ 400 且不覆盖已保存内容  (44ms)
+  ✅ POST 恰好 20000 字符（边界内）→ 200，随后恢复原规则  (52ms)
+  ✅ POST 非法 JSON → 400 invalid json  (46ms)
+  ✅ 越权：账号B 只能读到自己的，读不到 A 的规则  (89ms)
+  ✅ 越权：admin 也只能读到自己的，读不到 A 的规则  (0ms)
+  ✅ 清理：删除临时账号、个人空间目录与规则文件  (15ms)
+
+── 文件级 ACL 过滤 + near 近似去重（W-A） ──
+  ❌ 准备：上传用例文件，并自证「配规则前三处都看得见」  (116ms)
+     打缓存用的标签写入失败：not found
+  ❌ 配 deny 后：图谱节点、边、洞察里都不再有被拒文件  (6ms)
+     图谱接口失败：not found
+  ❌ 配 deny 后：全文检索不再返回被拒文件的片段  (0ms)
+     对照文件应仍然命中（证明过滤不是"把结果清空"）
+  ❌ 配 deny 后：查重结果不再列出被拒文件（文件层与内容层都不能漏）  (4ms)
+     查重接口失败：not found
+  ❌ 撤规则后恢复可见（可逆：过滤读的是规则，不是把文件藏起来了）  (5ms)
+     图谱接口失败：not found
+  ❌ near 近似重复：高度相似但非一字不差的文档要被报出，且不误报无关文档  (16ms)
+     摄取 _wa_acl_near_a_7d6q49.md 失败：not found
+  ❌ §2.2 frontmatter 的 tags 要进图谱（行内数组 + YAML 列表两种写法）  (8157ms)
+     两篇 .md 都应先作为节点出现
+  ❌ §2.4 反向链接：A 引用 B，B 的反链能看到 A（引用方逐个过 ACL）  (8196ms)
+     自证：A → B 的双链边已建立（等 8s 仍无 ⇒ 后面的反链断言是空转）
+  ❌ 清理：撤标签、删规则、删用例文件与目录  (54ms)
+     图谱接口失败：not found
+
+── 查重判定（verdict / canDelete / 近似族） ──
+  ✅ 准备：上传三组样本  (134ms)
+  ❌ §3.2-A2：同名同大小但内容不同 → verdict=differ，不得混进"确认重复"  (1ms)
+     查重接口失败：not found
+  ❌ §3.2-A2：内容一致 → verdict=same，且每份带可比的指纹与同内容兄弟  (1ms)
+     查重接口失败：not found
+  ❌ §3.2-A3：近似文档进 nearGroups，带相似度与说明；不与已列文件重复  (0ms)
+     查重接口失败：not found
+  ❌ §3.6：只读（无删除权限）的文件被标 canDelete=false，且仍在结果里可见  (13ms)
+     查重接口失败：not found
+  ✅ 清理：撤规则、删样本与目录  (37ms)
+
+── 上传期重复提示（Q6/§3.3：同内容提示 + 开关） ──
+  ✅ 准备：管理员登录，上传第一份样本（作为"已有文件"）  (65ms)
+  ❌ ★ 验收：同一文件传两次，第二次给出"内容重复"提示  (2ms)
+     第二次上传（同内容、不同名）应提示与 _dq_a_7d6q49.txt 内容相同（实测：[]）
+  ✅ 不同内容不误报  (15ms)
+  ❌ 近似：共享大段正文、末行不同 → 报进 near 且带相似度  (30ms)
+     高度相似的第二份应报进 near（实测：[]）
+  ❌ 功能开关 dup.prompt：关掉后普通用户不再收到提示，管理员仍提示  (42ms)
+     设置功能开关失败：not found
+  ✅ 清理：删除样本并清空回收站  (74ms)
+
+── 近似/版本族删除开关（Q7：管理员恒可 / 用户默认关 / 可开） ──
+  ❌ 准备：管理员登录  (47ms)
+     设置功能开关失败：not found
+  ❌ 管理员恒可：dup.near.delete=none 时 allowNearDelete 仍为 true  (1ms)
+     查重接口失败：not found
+  ❌ 普通用户默认关：user1 拿到 allowNearDelete=false  (62ms)
+     查重接口失败：not found
+  ❌ 开关打开：把 dup.near.delete 设为 write 后，普通用户 allowNearDelete=true  (1ms)
+     设置功能开关失败：not found
+  ❌ 复位：dup.near.delete 恢复默认（none），不留偏离默认的配置  (1ms)
+     设置功能开关失败：not found
+
+── 上传上限（issue #1：设置同源 / 413 可读 / 0=不限） ──
+  ✅ 准备：管理员登录并记下原始上传上限  (47ms)
+  ✅ 上限可保存为 1MB（0 也是合法值，不再是「必须 ≥1」）  (22ms)
+  ✅ ★ 超限上传返回可读 413（不是断连后的「网络错误」）  (12ms)
+  ✅ ★ 无 content-length（chunked）超限同样回可读 413  (6ms)
+  ✅ 上限内的文件正常上传（证明 413 只影响超限项）  (23ms)
+  ✅ ★ 上限设为 0 后，3MB 文件上传成功（0 = 不限）  (63ms)
+  ✅ 清理：恢复原始上限，删除样本与回收站条目  (25ms)
+
+── 分片上传 / 断点续传（issue #1 · B6） ──
+  ✅ 准备：管理员登录、记下上限并临时改为 0（不限）  (51ms)
+  ✅ init 建会话：返回 uploadId / 分片大小 / 总分片数  (10ms)
+  ✅ 先传最后一片 → complete 明确报还缺第 0 片  (17ms)
+  ✅ ★ 再次 init 命中同一会话并带回已收分片（断点续传的关键）  (5ms)
+  ✅ 分片可重复上传（幂等），补齐首片后 complete 成功  (168ms)
+  ✅ ★ 合并后的文件逐字节一致（仍走加密落盘/解密下载）  (54ms)
+  ✅ 会话在 complete 后被清理；同名再 init 直接 409  (6ms)
+  ✅ 分片大小不符（声明 1MB 实发 0.5MB）→ 400，不建脏数据  (20ms)
+  ✅ ★ 跨用户不能用别人的 uploadId（越权写入防线）  (64ms)
+  ✅ abort 后 complete → 404；abort 本身幂等  (12ms)
+  ✅ 上限在 init 阶段就生效（413，不浪费流量）  (17ms)
+  ✅ 空文件（0 字节）也能走分片通道  (38ms)
+  ✅ 清理：恢复原始上限，删除样本与回收站条目  (24ms)
+
+── edit-lock ──
+  ✅ 准备：两个会话 + 两个 .md 文件  (117ms)
+  ❌ ① 未锁 → 查询为 unlocked，admin 可申请  (44ms)
+     Cannot read properties of null (reading 'locked')
+  ❌ ② user1 申请同一文件 → 409 且提示占用人  (43ms)
+     被占 → 409：期望 409，实际 404
+  ❌ ③ 写前校验：user1 保存被锁文件 → 409  (77ms)
+     保存被编辑锁拦下：期望 409，实际 200
+  ❌ ④ 名字级操作被拦：重命名 / 改名父目录 / 删除  (47ms)
+     重命名被锁文件 → 409：期望 409，实际 200
+  ❌ ⑤ 不误伤：user1 可锁并保存另一个文件  (42ms)
+     不同文件可单独加锁：期望 200，实际 404
+  ❌ ⑥ 心跳续期：仅持有人可续，他人续期失败  (87ms)
+     持有人续期成功：期望 200，实际 404
+  ❌ ⑦ 释放：非持有人不能释放，admin 可强解  (85ms)
+     Cannot read properties of null (reading 'released')
+  ❌ ⑧ TTL 过期后自动解锁  (41ms)
+     短 TTL 申请成功：期望 200，实际 404
+  ❌ ⑨ 统计接口（仅 admin）  (91ms)
+     admin 可读统计：期望 200，实际 404
+  ❌ ⑩ 只读（无写权限）用户不能申请锁  (109ms)
+     只读用户申请编辑锁 → 403：期望 403，实际 404
+  ✅ 清理：释放全部锁并删除样本  (47ms)
+
+── 项目看板（dashboard） ──
+  ❌ 未登录读看板 → 401  (1ms)
+     未登录应 401：期望 401，实际 404
+  ✅ 登录（admin / user1）  (88ms)
+  ✅ 清理并新建测试项目  (13ms)
+  ❌ 组件契约 GET /dashboard/schema  (0ms)
+     取契约失败：not found
+  ❌ 无权限用户读看板 → 403  (1ms)
+     非项目成员应 403：期望 403，实际 404
+  ❌ 缺 project → 400（不是 403）  (1ms)
+     项目名无效应 400：期望 400，实际 404
+  ❌ 首读返回默认看板 + 实时 facts  (1ms)
+     读看板失败：not found
+  ❌ 覆盖写：新布局落盘并 revision+1  (0ms)
+     Cannot read properties of null (reading 'dashboard')
+  ❌ tasks 组件：清洗保留 columns / limit 旋钮  (1ms)
+     写 tasks 看板失败：not found
+  ❌ tasks 组件：数据实时取自任务看板（同一份）  (20ms)
+     读看板失败：not found
+  ❌ tasks 组件：看板未用 tasks 组件 → tasks=null（不去读任务看板）  (1ms)
+     读看板失败
+  ❌ 清洗：未知组件类型被丢弃、越界状态归一  (1ms)
+     写失败：not found
+  ❌ 结构非法（无 sections）→ 400  (1ms)
+     缺少 sections 应 400：期望 400，实际 404
+  ❌ 无编辑权限用户写 → 403  (1ms)
+     非成员写应 403：期望 403，实际 404
+  ❌ 还原默认看板  (0ms)
+     还原失败：not found
+  ❌ 智能体：签发本项目 scope 的密钥  (1ms)
+     签发密钥失败：{"ok":false,"code":"AGENT-4040","error":"智能体接口路径不存在","hint":"端点前缀为 /privhub/api/agent/v1/，请求头携带 X-Agent-Key；自检：GET /privhub/api/agent/v1/me（详见 docs/PrivHub-AgentAPI-接入指南.md）"}
+  ❌ 智能体读看板（含 facts）  (1ms)
+     智能体读看板失败：{"ok":false,"code":"AGENT-4040","error":"智能体接口路径不存在","hint":"端点前缀为 /privhub/api/agent/v1/，请求头携带 X-Agent-Key；自检：GET /privhub/api/agent/v1/me（详见 docs/PrivHub-Agen
+  ❌ 智能体重写布局：source=agent、revision 递增  (0ms)
+     Cannot read properties of undefined (reading 'revision')
+  ❌ 智能体写：scope 越界项目 → 403 AGENT-4031  (10ms)
+     scope 外项目应 403（实际 404）：期望 403，实际 404
+  ❌ 项目隔离：另一项目仍为默认看板  (1ms)
+     读另一项目失败
+  ✅ 看板文件加密落盘（PHENC1）  (0ms)
+  ✅ 总览：未登录 → 401  (2ms)
+  ✅ 总览：非 GET → 405  (1ms)
+  ✅ 总览：结构齐备（KPI / 桶 / 项目卡片 / 我的）  (7ms)
+  ✅ 总览：按名查找能在截断之前命中（项目多于上限也搜得到）  (7ms)
+  ✅ 总览：本项目进度与任务看板同源  (6ms)
+  ✅ 总览：普通用户只看到自己有权的项目  (4ms)
+  ✅ 总览：只含真项目，个人目录绝不进聚合（管理员也不行）  (4ms)
+  ✅ 总览：我的入口只给本人目录  (6ms)
+  ❌ 总览：文件数不递归统计（首屏不能被大库拖死）  (3ms)
+     总览默认不做 facts 递归扫描，files 一律 null（界面显示「—」而非 0）：期望 0，实际 8
+  ❌ 总览：任务功能关闭 → 明说原因且进度为 null（不显示 0%）  (1ms)
+     关闭 task.write 失败：not found
+  ✅ 清理：吊销密钥 + 删除测试项目并清空回收站  (6ms)
+
+── 智能体名册（roster） ──
+  ❌ 未登录读名册 → 401  (1ms)
+     未登录应 401：期望 401，实际 404
+  ✅ 登录（admin / user1）  (88ms)
+  ✅ 清理并新建测试项目  (25ms)
+  ❌ 条目契约 GET /roster/schema  (0ms)
+     取契约失败：not found
+  ❌ 人工补录一条（scope=all）  (1ms)
+     登记失败：not found
+  ❌ 缺 name → 400  (0ms)
+     空名字应 400：期望 400，实际 404
+  ❌ 重名登记 → 409  (1ms)
+     同名应 409：期望 409，实际 404
+  ❌ 服务范围含不可见项目 → 400（普通用户）  (0ms)
+     普通用户填看不见的项目应 400：期望 400，实际 404
+  ❌ 登记一条只服务对照项目（scope=projects）  (1ms)
+     登记失败：not found
+  ❌ 全局列表含新条目  (0ms)
+     读名册失败：not found
+  ❌ 按项目视图：只列「服务该项目」的条目  (0ms)
+     读项目名册失败：not found
+  ❌ 编辑条目（改名 + 改擅长）  (1ms)
+     编辑失败：not found
+  ✅ 编辑不存在的条目 → 404  (0ms)
+  ❌ 系统实证：现算自任务看板（已完成/未完成）  (47ms)
+     读项目名册失败：not found
+  ❌ 项目看板 agents 组件：只读投影 + 实证 + canEditRoster  (2ms)
+     读看板失败：not found
+  ✅ roster:changed 进入可订阅事件目录  (1ms)
+  ❌ 退役条目不再出现于指派候选  (1ms)
+     改状态失败：not found
+  ❌ 关闭 roster.write → 普通用户写 403，读仍 200  (0ms)
+     开关关闭后普通用户写应 403：期望 403，实际 404
+  ❌ 智能体：签发本项目 scope 的密钥  (1ms)
+     签发密钥失败：{"ok":false,"code":"AGENT-4040","error":"智能体接口路径不存在","hint":"端点前缀为 /privhub/api/agent/v1/，请求头携带 X-Agent-Key；自检：GET /privhub/api/agent/v1/me（详见 docs/PrivHub-AgentAPI-接入指南.md）"}
+  ❌ 智能体自注册（X-Agent-Key）→ source=agent  (0ms)
+     自注册失败：{"ok":false,"code":"AGENT-4040","error":"智能体接口路径不存在","hint":"端点前缀为 /privhub/api/agent/v1/，请求头携带 X-Agent-Key；自检：GET /privhub/api/agent/v1/me（详见 docs/PrivHub-AgentAPI-接入指南.md）"}
+  ❌ 同密钥重复自注册 → 幂等（不新增，created=false）  (1ms)
+     Cannot read properties of null (reading 'entries')
+  ❌ 另一把密钥用同名 → AGENT-4042  (1ms)
+     Invalid value "undefined" for header "x-agent-key"
+  ❌ 智能体读自己的指派：GET /agent/v1/board  (1ms)
+     读指派失败：{"ok":false,"code":"AGENT-4040","error":"智能体接口路径不存在","hint":"端点前缀为 /privhub/api/agent/v1/，请求头携带 X-Agent-Key；自检：GET /privhub/api/agent/v1/me（详见 docs/PrivHub-AgentAPI-接入指南.md）"}
+  ❌ 智能体按可见项目过滤名册  (0ms)
+     智能体读名册失败：{"ok":false,"code":"AGENT-4040","error":"智能体接口路径不存在","hint":"端点前缀为 /privhub/api/agent/v1/，请求头携带 X-Agent-Key；自检：GET /privhub/api/agent/v1/me（详见 docs/PrivHub-AgentAPI-接入指南.md）"}
+  ❌ 删除条目 → 200，再删 → 404  (1ms)
+     删除失败：not found
+  ❌ 缺 id 删除 → 400  (1ms)
+     缺 id 应 400：期望 400，实际 404
+  ✅ 名册落盘加密（PHENC1）  (0ms)
+  ✅ 收尾：吊销密钥 + 删条目 + 删项目 + 清回收站  (5ms)
+
+── 任务日历（task-calendar） ──
+  ✅ 登录（admin）  (44ms)
+  ✅ 清理并新建测试项目  (10ms)
+  ✅ 带截止日期建卡（日历据此铺到某一天）  (6ms)
+  ✅ 回读：卡片带 dueDate，且是当天 0 点  (2ms)
+  ✅ 拖动改期：改到另一天  (4ms)
+  ✅ 移出排期：dueDate 置空  (5ms)
+  ✅ 清理：删除测试项目并清空回收站  (2ms)
+
+── 附件引用检查（refcheck） ──
+  ❌ 匿名访问被拒（401）  (1ms)
+     未登录应 401，实际 404：期望 401，实际 404
+  ✅ 登录（admin）  (45ms)
+  ✅ 清理并新建测试项目 + 目录 + 文件  (146ms)
+  ❌ 基线扫描：扫出文件规模与引用数  (0ms)
+     扫描失败：not found
+  ❌ 孤儿附件：被引用到的文件不得出现在孤儿里  (1ms)
+     Cannot read properties of null (reading 'report')
+  ❌ 孤儿列表里不出现 Markdown 文档（笔记没人链接是正常的）  (0ms)
+     Cannot read properties of null (reading 'report')
+  ❌ 断链引用：指回原文行号，且外链不算引用  (0ms)
+     Cannot read properties of null (reading 'report')
+  ❌ 断链引用：解析得到的目标不在断链里  (1ms)
+     Cannot read properties of null (reading 'report')
+  ❌ 任务卡 relatedFiles：指向空处应报成 task 类断链  (5ms)
+     Cannot read properties of null (reading 'report')
+  ❌ 结果缓存：重复扫描命中缓存，refresh=1 强制重扫  (1ms)
+     Cannot read properties of null (reading 'report')
+  ❌ 鉴权：缺项目名 400；非成员 403  (0ms)
+     缺 project 应 400，实际 404：期望 400，实际 404
+  ❌ 文件级 ACL：不可见文件不进孤儿、也不作为断链目标泄露  (4ms)
+     Cannot read properties of null (reading 'report')
+  ❌ ACL 恢复：删掉规则后孤儿重新出现  (4ms)
+     Cannot read properties of null (reading 'report')
+  ❌ 导出孤儿 CSV：BOM + 表头 + 全量清单  (0ms)
+     导出应 200，实际 404：期望 200，实际 404
+  ❌ 导出断链 CSV：含断链明细  (1ms)
+     导出应 200，实际 404：期望 200，实际 404
+  ❌ 导出鉴权：匿名 401，非成员 403  (0ms)
+     匿名导出应 401，实际 404：期望 401，实际 404
+  ❌ 全部项目模式：all=1 汇总多个项目  (1ms)
+     all=1 扫描失败：not found
+  ✅ 清理：删卡、删项目、清回收站、删规则  (6ms)
+
+── 双链 ID 化（Q4 / §2.6） ──
+  ❌ 匿名访问被拒（401）  (0ms)
+     未登录解析应 401，实际 404：期望 401，实际 404
+  ✅ 登录（admin）  (43ms)
+  ✅ 准备：新建测试项目 + 目录 + 两篇互链文档  (58ms)
+  ❌ 基线：A 的 [[B]] 与 [[sub/deep]] 都产生了 link 边  (0ms)
+     图谱接口失败：not found
+  ❌ 基线：resolve 现名直接命中  (1ms)
+     解析失败：not found
+  ❌ ★ 验收：重命名被引用的文件后，图谱边指向新路径而非断掉  (3ms)
+     图谱接口失败：not found
+  ❌ ★ 验收：改名后反链仍是 A（反链不断）  (3123ms)
+     新路径的反链里应仍有 A
+  ❌ 界面点得动：resolve 用旧名字解到新路径  (1ms)
+     解析失败：not found
+  ❌ 未知名的解析：ok=true 且 path=null（不报错、不造边）  (0ms)
+     未知名不应报错：not found
+  ❌ 参数校验与鉴权：target 空 → 400；非成员 → 403  (1ms)
+     空 target 应 400，实际 404：期望 400，实际 404
+  ❌ 安全：目标不可见时 resolve 回 null（不是 403 —— 403 会承认这个名字指向某个看不见的文件）  (5ms)
+     被拒目标不应是 403，而应是 ok:true：not found
+  ❌ 登记表落盘为密文（PHENC1，走 ctx.storage 而非裸 fs）  (3086ms)
+     落盘文件 G:\program\dsh-SQL\privhub\tests\.testroot\data\links.json 应存在
+  ✅ 清理：删项目、清回收站、删规则  (11ms)
+
+── 功能权限开关（cap） ──
+  ❌ 未登录读 /cap/me → 401  (1ms)
+     未登录应 401：期望 401，实际 404
+  ✅ 登录（admin / user1）  (89ms)
+  ❌ 管理员 /cap/me：全部功能为 write  (1ms)
+     取开关表失败：not found
+  ❌ 管理员 /cap/list：功能清单 + 无损坏  (0ms)
+     取清单失败：not found
+  ❌ 普通用户 /cap/list → 403（不能看全表）  (1ms)
+     普通用户读全表应 403：期望 403，实际 404
+  ❌ AI 写作助手（ai.write）：默认对普通用户开放，关掉即 403  (0ms)
+     默认普通用户可取得 AI 动作清单（HTTP 404）
+  ✅ 默认：普通用户对 admin.audit 不可用（403）  (0ms)
+  ❌ 打开 admin.audit=read：普通用户随即可用  (1ms)
+     保存失败：not found
+  ❌ 关掉 admin.audit=none：普通用户立即收回  (1ms)
+     保存失败：not found
+  ❌ 未知功能 → 400  (0ms)
+     未知功能应 400：期望 400，实际 404
+  ❌ 非法级别 → 400  (1ms)
+     非法级别应 400：期望 400，实际 404
+  ❌ 普通用户改开关 → 403  (0ms)
+     普通用户改开关应 403：期望 403，实际 404
+  ❌ 批量保存 { table } 并反映 changed  (1ms)
+     批量保存失败：not found
+  ❌ reset：回到默认（普通用户重新 403）  (0ms)
+     复位失败：not found
+  ✅ user 向协作功能：task.write 默认 write  (17ms)
+  ❌ 关掉 task.write=none：普通用户读任务看板被挡  (1ms)
+     关掉后普通用户读任务看板应 403：期望 403，实际 200
+  ❌ dashboard.write=none：普通用户 PUT 看板被挡  (1ms)
+     关掉后普通用户写看板应 403：期望 403，实际 404
+  ❌ 清理测试项目 + 属性复位  (7ms)
+     收尾复位失败
+  ❌ 落盘：capabilities.json 加密（PHENC1）  (1ms)
+     capabilities.json 应存在
+
+── 多 Profile 模型配置（model-profiles） ──
+  ❌ 未登录读模型配置 → 401  (0ms)
+     未登录应 401：期望 401，实际 404
+  ✅ 登录（admin / user1）  (84ms)
+  ❌ 普通用户读模型配置 → 403  (1ms)
+     普通用户读模型配置应 403：期望 403，实际 404
+  ❌ 管理员读：返回 profiles 列表与 activeId  (0ms)
+     读取失败：not found
+  ❌ 新建第一套（activate）→ 自动设为当前  (0ms)
+     新建失败：not found
+  ❌ config 摊平视图反映当前 profile（baseURL=mock）  (1ms)
+     Cannot read properties of null (reading 'configured')
+  ❌ 新建第二套（不 activate）→ 不抢当前  (0ms)
+     Cannot read properties of null (reading 'activeId')
+  ❌ 切换当前 profile  (1ms)
+     Cannot read properties of null (reading 'profiles')
+  ❌ 参数越界被夹到界限  (1ms)
+     Cannot read properties of null (reading 'profiles')
+  ❌ 非法 baseURL → 400  (0ms)
+     非法 baseURL 应 400：期望 400，实际 404
+  ❌ 兼容旧形状：POST /model/config 扁平结构写进当前 profile  (1ms)
+     Cannot read properties of null (reading 'activeId')
+  ❌ 普通用户改模型配置 → 403  (0ms)
+     普通用户改模型配置应 403：期望 403，实际 404
+  ❌ 删除 profile  (1ms)
+     Cannot read properties of null (reading 'profiles')
+  ❌ 删除不存在的 profile → 400  (0ms)
+     删除不存在的 profile 应 400：期望 400，实际 404
+  ❌ 落盘：model.json 加密（PHENC1）  (0ms)
+     model.json 应存在
+  ❌ 清理：删除本套件建的 profile 并把 maxRetries 复位  (1ms)
+     Cannot read properties of null (reading 'maxRetries')
+
+── Webhook 订阅（privhub-webhook） ──
+  ✅ 匿名访问被拒（401）  (1ms)
+  ✅ 登录（admin / user1）  (83ms)
+  ✅ 非管理员一律 403（含读日志与重放）  (3ms)
+  ✅ 启动本地接收端（sink）  (14ms)
+  ✅ 保存校验：非法地址 / 密钥过短 / 超量事件名  (16ms)
+  ✅ 事件目录：9 个事件，覆盖全部实际 emit 的事件  (1ms)
+  ✅ 新建订阅：回一次密钥，且钩子视图里没有密钥  (6ms)
+  ✅ 列表不回传密钥原文  (1ms)
+  ❌ 文件事件投递：签名可验、载荷与头一致  (8079ms)
+     订阅方应收到 file:changed 投递（8s 内）
+  ❌ 事件过滤：只订 audit:logged 的订阅收不到 file:changed  (663ms)
+     订阅 file:changed 的钩子应收到新的文件事件
+  ✅ 停用后不再投递  (1236ms)
+  ✅ 项目过滤：限别的项目的订阅收不到本项目事件  (1240ms)
+  ❌ 失败重试：5xx 重试满 3 次，并写入失败日志  (12092ms)
+     应产生失败投递记录
+  ❌ 连不上：记 httpStatus=null、attempts=3、错误含地址  (15163ms)
+     连不上也应留下记录（否则用户看不到「它一直没送到」）
+  ❌ 4xx 不重试（地址写错时不该打三次）  (9037ms)
+     应产生记录
+  ❌ 投递日志：按订阅过滤 + limit 生效 + 不含正文  (1ms)
+     订阅 a 应有日志
+  ❌ 重放：按原文重发，并标记来源记录  (1ms)
+     订阅 a 应有成功记录可供重放
+  ✅ 测试投递：ping 事件，同步回结果  (4ms)
+  ❌ task:changed：建卡 / 移动 / 删卡各投递一次  (8075ms)
+     应收到 3 条 task:changed（建/移/删）
+  ❌ dashboard:changed：还原看板投递  (11ms)
+     重置看板失败：not found
+  ❌ 载荷不放大：file:saved 不带文档全文  (8087ms)
+     应收到 file:saved 投递
+  ✅ 删除订阅：投递立即停止、配置里不再有它  (1253ms)
+  ✅ 清理：删全部本套件订阅 + 测试项目 + 回收站  (69ms)
+
+── 宿主机智能体管家车道（butler-lane） ──
+  ✅ 准备：管理员登录  (54ms)
+  ✅ 准备：建一个普通用户（用于"非管理员不能签发"的断言）  (113ms)
+  ❌ A 管家钥匙列表：初始为空，且声明本机回环约束  (1ms)
+     取管家钥匙列表失败：{"ok":false,"code":"AGENT-4040","error":"智能体接口路径不存在","hint":"端点前缀为 /privhub/api/agent/v1/，请求头携带 X-Agent-Key；自检：GET /privhub/api/agent/v1/me（详见 docs/PrivHub-Agen
+  ❌ B 签发管家钥匙：强制 scope=all + 本机回环白名单 + 绑定管理员  (0ms)
+     签发管家钥匙失败：{"ok":false,"code":"AGENT-4040","error":"智能体接口路径不存在","hint":"端点前缀为 /privhub/api/agent/v1/，请求头携带 X-Agent-Key；自检：GET /privhub/api/agent/v1/me（详见 docs/PrivHub-AgentAPI-接入指南.md）"}
+  ❌ C 普通用户不能签发 / 查看管家钥匙（权限开关 admin.agent.keys）  (1ms)
+     普通用户取管家钥匙列表应 403（实际 404）：期望 403，实际 404
+  ❌ D 管家自检：管家钥匙可调，返回各分项开关等级  (0ms)
+     管家自检失败：{"ok":false,"code":"AGENT-4040","error":"智能体接口路径不存在","hint":"端点前缀为 /privhub/api/agent/v1/，请求头携带 X-Agent-Key；自检：GET /privhub/api/agent/v1/me（详见 docs/PrivHub-AgentAPI-接入指南.md）"}
+  ❌ E 内容通道钥匙不得越界到管家车道（AGENT-4037）  (0ms)
+     签发内容钥匙失败：{"ok":false,"code":"AGENT-4040","error":"智能体接口路径不存在","hint":"端点前缀为 /privhub/api/agent/v1/，请求头携带 X-Agent-Key；自检：GET /privhub/api/agent/v1/me（详见 docs/PrivHub-Agen
+  ❌ F 无钥匙调用管家端点 → 401  (1ms)
+     无钥匙应 401（实际 404）：期望 401，实际 404
+  ❌ G 总开关关闭 → 整条车道 403（AGENT-4039）；开启后恢复  (0ms)
+     关闭总开关应 200：期望 200，实际 404
+  ❌ H 分项开关：关掉 users 后自检仍通，但该分项等级变 none  (1ms)
+     关闭分项应 200：期望 200，实际 404
+  ❌ I 安装脚本 butler-setup：一条命令签发钥匙并写出 MCP 配置，且签出来的钥匙立刻可用  (196ms)
+     安装脚本应成功退出：：期望 0，实际 1
+  ❌ J 非本机来源：管家钥匙回车道专属码 AGENT-4038（不是通用白名单码 4014）  (18ms)
+     非本机来源应 403（实际 404）：期望 403，实际 404
+  ✅ 清理测试产物  (7ms)
+
+── ACL 角色值域（acl-role-values） ──
+  ✅ 准备：登录 + 建 project_admin 账号 + 样本文件  (228ms)
+  ✅ 老值 admin deny 规则对 project_admin 生效（核心：认新值）  (9ms)
+  ✅ 老值 user deny 规则：普通用户被拒，project_admin 不命中  (9ms)
+  ✅ sys_admin 规则只匹配超管，不误伤 project_admin  (9ms)
+  ✅ 清理：删除样本文件与测试账号  (12ms)
+
+========================================================
+  结果：202 通过 / 182 失败 / 共 384
+========================================================
+
+[run-all] 运行静态与冷启动检查：前端模板 / 管理控制台 / 审计可靠性 / 交付完整性 / 首次部署 / 存储根与密钥安全 / A 批修复断言 / 预览上限断言 / 明文迁移 / JSON 损坏防护 / 并发写串行化 / 音视频 Range / 图谱布局 / 左栏导航 / 新层级导航 / 项目总览聚合 / 标题碰撞 / 思维导图 / 蓝绿运行时契约 / HTTP 更新源
+  ✅ Vue 编译器可用（3.5.41）
+
+── 模板编译检查 ──
+  ✅ 扫描到 68 个模板（73 个前端文件）
+  ✅ 模板编译零错误
+  ✅ 模板编译零警告
+
+── 模板插值变量检查 ──
+  ✅ 模板插值变量均有定义
+
+── 工作台：AI 连接状态与 svc-model 同源 ──
+  ⏭️  跳过「工作台 AI 状态与 svc-model 同源」：plugins/privhub-svc-model/src/index.ts 已归档
+  ✅ 工作台请求模型接口前先判 isAdmin（普通用户不产生必然 403 的请求）
+
+── L1 项目总览 / 低频下沉：一条不删 ──
+  ✅ 工作台原有「AI 连接状态卡」仍在（下沉不删除）
+  ✅ 工作台原有「最近打开卡」仍在（下沉不删除）
+  ✅ 工作台原有「我的收藏卡」仍在（下沉不删除）
+  ✅ 工作台原有「快捷入口行」仍在（下沉不删除）
+  ✅ 原工作台内容收进可展开的折叠区（低频下沉一层，仍可达）
+  ✅ 折叠区展开状态记在本地（下次进来保持上次样子，上下文不丢失）
+  ✅ 首屏挂载 L1 总览组件（组件已注册，否则渲染成空白标签）
+  ✅ AI 徽标的 modelOk 有真实定义（此前缺失导致状态恒为「待处理」）
+  ✅ 总览有错误态并给重试入口（不留白屏）
+  ✅ 总览有加载态
+  ✅ 总览空态给出下一步（不只是「暂无数据」）
+  ✅ 卡点口径写在界面上（逾期 / WIP / 计划受阻），数字可复核
+  ✅ 进度为 null 时显示「—」而不是 0%
+  ✅ 判「真的没有项目」用 totals.visible，不用 projects.length（否则搜不到时谎称没有权限）
+  ✅ 「几个项目需要处理」用服务端全盘 blockedProjects（否则出现「50 处卡点 / 0 个项目」）
+  ✅ 「可见项目」KPI 用未截断的真实总数
+  ✅ 截断时逐项标注「按前 N 个项目」（不让部分统计看着像全盘结论）
+  ✅ 服务端 search 回执接到界面（命中数大于显示数时如实告知，不留半成品字段）
+  ✅ 成员/文件数缺失时显示「—」而不是 0
+  ✅ 聚合被截断时界面明说（不假装统计了全部项目）
+  ✅ 任务功能关闭时界面说清原因
+  ✅ 筛选/排序控件反映当前态（受控 value + aria-pressed，不是「看着没选中其实在筛」）
+  ✅ 搜索框明示范围（只筛项目名，不做全局 omnibox）
+  ✅ L1 总览只认一个端点（实际 /privhub/api/dashboard/overview）
+  ✅ L1 总览只有一处 api() 调用（实际 1 处）
+  ✅ L1 总览不含任何写请求（编辑一律在项目内做，首页不承担写风险）
+  ✅ 筛选词做 URL 编码（项目名含 & # 空格时不会拼坏地址）
+  ✅ 丢弃过期回包（边打字边请求时，先发的后到会把旧结果盖在新输入上）
+  ✅ 管线桶 todo 自带图案（background-image 非空）—— 去掉颜色也能与别段区分
+  ✅ 管线桶 doing 自带图案（background-image 非空）—— 去掉颜色也能与别段区分
+  ✅ 管线桶 review 自带图案（background-image 非空）—— 去掉颜色也能与别段区分
+  ✅ 管线桶 done 自带图案（background-image 非空）—— 去掉颜色也能与别段区分
+  ✅ 四个桶的图案两两不同（同图案等于没区分）
+  ✅ 图例色块 todo 也有图案（图例是「图案＝哪一段」的对照表）
+  ✅ 图例 todo 的图案与条内一致（不一致等于给了张错地图）
+  ✅ 图例色块 doing 也有图案（图例是「图案＝哪一段」的对照表）
+  ✅ 图例 doing 的图案与条内一致（不一致等于给了张错地图）
+  ✅ 图例色块 review 也有图案（图例是「图案＝哪一段」的对照表）
+  ✅ 图例 review 的图案与条内一致（不一致等于给了张错地图）
+  ✅ 图例色块 done 也有图案（图例是「图案＝哪一段」的对照表）
+  ✅ 图例 done 的图案与条内一致（不一致等于给了张错地图）
+  ✅ 管线桶色在深色主题下各自覆盖（不是只适配浅色）
+  ✅ 卡片与筛选 chip 有键盘焦点样式（可键盘操作）
+  ✅ 总览样式的每个 var(--…) 都有定义（骨架或本文件）
+  ✅ 顶栏主题开关调骨架 applyTheme（唯一权威写入，不另存一份 localStorage）
+  ✅ 主题按钮有无障碍名与当前状态说明
+  ✅ 图标栏按位置切常用/低频（items 保持全量，切分只在渲染层）
+  ✅ 当前视图藏在低频区时会被认出并自动展开（高亮项不被折叠藏起来）
+  ✅ 低频区收起时 visibility:hidden（只靠 max-height:0 会留下能 Tab 到的幽灵焦点）
+
+── 已知显示 bug 回归 ──
+  ⏭️  跳过「模板编辑面板 {{date}} v-pre」：plugins/privhub-files-template/client/index.js 已归档
+  ✅ 骨架里每个 var(--…) 都有定义（未定义 0 个）—— 打错一个令牌名不会报错，只会静默失效
+  ✅ 层级令牌九档齐全（实测 watermark=2100 toast=1400 panel=1300 modal=1100 tooltip=1050 menu=1010 scrim=1000 drawer=900 raised=100）
+  ✅ 层级单调递减：水印 > 提示条 > 弹层 > 模态 > 悬浮提示 > 菜单 > 遮罩 > 抽屉 > 抬升
+  ✅ 水印 (2100) 高于右下角抽屉/悬浮球 (900) —— 防截屏水印不被遮挡
+  ✅ 悬浮提示 (1050) 低于模态遮罩 (1100) —— 修掉了「弹窗开着时 hover 图标栏，tooltip 压在遮罩之上」的跨层倒置
+  ✅ 水印用令牌书写（不再是一个可以和别的层撞车的字面量）
+  ✅ 骨架里不再有写死的 z-index
+  ✅ 间距刻度存在且递增（实测 4px 8px 12px 16px 24px 32px 48px）
+  ✅ 字号/圆角刻度取的是迁前就在用的值（13px 正文、6px 圆角），不是新造一套
+  ✅ 插件加载失败时界面给出可见原因与重试入口（不再永久停在「加载中…」）
+  ✅ 会话 Cookie 失效（插件整体 401）时有可见的「会话已失效」出口（GC-15）
+  ✅ 重取会话仍不通时标记 sessionLost（而不是只弹一个转瞬即逝的 toast）
+  ✅ 「会话已失效」提供「重新登录」按钮（清会话回到登录面）
+  ⏭️  跳过「查重面板删除操作栏」：plugins/privhub-svc-rag/client/index.js 已归档
+
+── 限宽居中的页面根：滚动容器 ──
+  ✅ 限宽居中的页面根都能滚动（缺滚动条时内容会被 .main 静默裁掉）
+  ✅ 骨架 .view-inner 可纵向滚动（h2+内容型面板靠它拿到滚动条，不必人人自己套 .modal-body）
+
+========================================================
+  前端模板回归：70 通过 / 0 失败
+========================================================
+  ✅ 找到骨架自带的 Vue（\frontend\vue.global.prod.js）
+  ✅ DOM 全局桩就位（Vue mount 需要 SVGElement/MathMLElement）
+  ✅ Vue 已加载（3.5.41，含 reactive/编译能力）
+  ✅ 插件入口可加载（export default 存在）
+  ✅ AdminShell 已导出
+  ✅ styles.js import 即注入样式（只插一次）
+
+── 路由与视图可用性 ──
+  ✅ 侧栏分为 4 组（实际 4）
+  ✅ 管理路由 21 条（实际 21）
+  ✅ 路由表含 ops/storage
+  ✅ 路由表含 ops/doctor
+  ✅ 路由表含 ops/migrate
+  ✅ 路由表含 ops/backup
+  ✅ 路由表含 ops/settings
+  ✅ 路由表含 ops/storeops
+  ✅ 路由表含 ops/status
+  ✅ 存储卷路由声明 builtin=storage（由本插件自渲染）
+  ✅ 系统自检路由声明 builtin=doctor（由本插件自渲染）
+  ✅ #/admin/access/acl 解析为 access/acl
+  ✅ #/admin/overview 解析为 overview
+  ✅ #/admin 归一为空键（落到上次位置/概览）
+  ✅ 非管理 hash 不被当成管理路由
+  ✅ 带查询串的 hash 也能正确解析
+  ✅ 声明了 admin 视图 → 用户管理条目可用
+  ✅ 声明了 acl 视图 → ACL 条目可用
+  ✅ 声明了 audit 视图 → 审计条目可用
+  ✅ 概览由外壳自渲染 → 恒可用
+  ✅ 水印配置由外壳自渲染（只读面板）→ 可用
+  ✅ 视图消失（插件卸载）后条目自动标记「待接入」而不是点进空白
+
+── AdminShell 渲染 ──
+  ✅ 挂载产生真实 DOM 节点（1 个根节点）
+  ✅ 渲染出顶部栏（.ad-topbar）
+  ✅ 渲染出左侧管理导航（.ad-side）
+  ✅ 渲染出内容区（.ad-content-inner）
+  ✅ 侧栏渲染出各组常用项（8 项）
+  ✅ 默认折叠后项数明显少于全部 19 项（实际 8）
+  ✅ 侧栏有「更多 N 项」折叠按钮
+  ✅ 侧栏渲染出分组标题
+  ✅ 顶部栏渲染出面包屑
+  ✅ 内容区渲染出视图容器（.ad-view）
+  ✅ 内容区不再有独立的页标题横带（标题并入面包屑末级）
+  ✅ 侧栏不再有「管理控制台」标题头（与面包屑重复）
+  ✅ 侧栏不再有「共 N 个分区」脚注（无信息量）
+  ✅ 管理顶栏不再重复全局顶栏的角色徽标/头像
+  ✅ 顶栏有「?」帮助按钮（新手引导的常驻入口）
+  ✅ 面包屑有末级当前项（页标题）
+  ✅ 概览页渲染出 5 张职责入口卡（实际 5）
+  ✅ 概览页内没有重复搜索框（搜索只在顶栏）
+  ✅ 顶栏有全局搜索输入框
+  ✅ 用户卡读 total（fixture total=2，列表只有 1 条也不能错）： | 👥 用户与角色 → 账号 · 三层角色 · 项目分配 2 个账号 用户管理 项目权限 | 📁 项目与权限 → 项目访问 · 文件目录级 ACL 2 个项目 1 条 ACL 项目权限 ACL 
+  ✅ 审计卡读 stats.entries=3712（不是列表长度 3）： | 👥 用户与角色 → 账号 · 三层角色 · 项目分配 2 个账号 用户管理 项目权限 | 📁 项目与权限 → 项目访问 · 文件目录级 ACL 2 个项目 1 条 ACL 项目权限 ACL 
+  ✅ 运维卡有真实指标（2 卷 · 7 文件，来自 volumes/list）： | 👥 用户与角色 → 账号 · 三层角色 · 项目分配 2 个账号 用户管理 项目权限 | 📁 项目与权限 → 项目访问 · 文件目录级 ACL 2 个项目 1 条 ACL 项目权限 ACL 
+  ✅ 5 张卡全部有数字（无「—」占位）
+  ✅ 概览取数打了 /audit/stats（总数接口）
+  ✅ 概览取数打了 users?limit=1（最小载荷）
+  ✅ 概览取数打了 volumes/list（运维指标）
+  ✅ 概览卡片键盘可达（role=link + tabindex=0）
+  ✅ 概览渲染出「最近活动」区块
+  ✅ 最近活动显示真实条目（动作中文化 + 目标路径）
+  ✅ 点「用户管理」→ 内容区渲染 admin slot 的插件组件（不是空白）
+  ✅ 视图未装载时显示「暂不可用」错误卡片（含重试）
+  ✅ 折叠侧栏 → 根节点带 side-collapsed（1024-1279px 图标态样式生效）
+  ✅ 展开侧栏 → 去掉 collapsed 标记
+  ✅ 侧栏同一时刻只有 1 个高亮项（当前导航项唯一）：1
+  ✅ 高亮项就是当前页（ACL 规则）
+  ✅ 发布链接页使用列表-详情主从布局（.ad-ld）
+  ✅ 列表渲染出全部记录（2 条）：2
+  ✅ 详情区同时渲染（列表与详情并排可见）
+  ✅ 默认选中第一条并在详情区展示其信息
+  ✅ 第一条为选中态（浅主色 + 左侧主色条）
+  ✅ 危险操作独立放在详情底部区域
+  ✅ 列表内按 ↓ → 选中项下移一条
+  ✅ 原选中项取消高亮（选中态唯一）
+  ✅ Enter → 打开详情（<768px 时显示详情页）
+  ✅ 无数据时显示统一空状态（含图标/标题/说明）
+
+── 导航行为 ──
+  ✅ 挂载后落到上次停留的管理路由（默认概览）
+  ✅ 侧栏点击 → activeSubView 变为 access/acl
+  ✅ 侧栏点击 → activeSection 同步为 access
+  ✅ 侧栏点击 → hash 写成 #/admin/access/acl（刷新后保持位置）
+  ✅ 已在管理视图内点侧栏 → 不重复调用 setActiveView（不会 toggle 回文件页）
+  ✅ 管理视图内点击侧栏后仍停留在 admin 视图
+  ✅ 再次打开同一管理页仍停留在 admin（管理视图内无 toggle 行为）
+  ✅ hashchange → 切到 ops/audit（刷新/前进后退都能保持位置）
+  ✅ hashchange → 分组同步为 ops
+  ✅ 未知管理路由 → 回退到概览（不空白）
+  ✅ 离开管理视图 → 管理 hash 被清理（文件页地址干净）
+  ✅ 再次进入管理控制台 → 回到上次停留的管理页
+
+── 统一状态能力 ──
+  ✅ confirmAction 打开确认弹窗
+  ✅ 危险操作要求输入关键词
+  ✅ 取消返回 false（Promise 不悬挂）
+  ✅ 确认返回 true
+  ✅ adminToast 入队（默认 success）
+  ✅ adminToast 支持 error 类型
+  ✅ 统一空/骨架/错误/列表-详情/数据表/批量栏组件齐备
+
+── 顶栏搜索与取数纪律 ──
+  ✅ 搜索「用户管理」命中用户管理页
+  ✅ 搜索「存储」命中存储页
+  ✅ 拼音首字母 hsz 命中回收站
+  ✅ hidden 别名也能搜到（迁移 → 存储页别名）
+  ✅ 空查询返回空（不弹全量）
+  ✅ 无命中返回空
+  ✅ 搜索可直达的管理页 ≥10 个（实际 17）
+  ✅ 按页名可搜到：管理概览
+  ✅ 按页名可搜到：用户管理
+  ✅ 按页名可搜到：项目权限
+  ✅ 按页名可搜到：ACL 规则
+  ✅ 按页名可搜到：功能权限
+  ✅ 按页名可搜到：智能体密钥
+  ✅ 按页名可搜到：标签管理
+  ✅ 按页名可搜到：模板管理
+  ✅ 按页名可搜到：发布链接
+  ✅ 按页名可搜到：回收站
+  ✅ 按页名可搜到：存储
+  ✅ 按页名可搜到：系统设置
+  ✅ 按页名可搜到：审计日志
+  ✅ 按页名可搜到：状态看板
+  ✅ 按页名可搜到：自动备份
+  ✅ 按页名可搜到：系统自检
+  ✅ 按页名可搜到：水印配置
+  ✅ 顶栏搜索输入框已渲染
+  ✅ 输入「审计」→ 下拉渲染出页面候选
+  ✅ 回车 → 真的跳到审计页（搜索是真功能）
+  ✅ 输入用户名 → 实体候选出现（users 接口本地过滤）
+  ✅ Esc → 关闭搜索下拉
+  ✅ ↓ 之后有且仅有 1 个高亮候选
+  ✅ 顶栏有「刷新」按钮
+  ✅ stats 失败 → 审计卡显示「—」（不假装 0）
+  ✅ 其余卡片不受影响（用户卡仍是 2）
+  ✅ 部分失败不触发整页错误
+  ✅ 30 秒内切回概览走缓存（0 次新请求）
+
+── 新手引导 ──
+  ✅ 首次进入管理台自动弹出上手引导
+  ✅ 引导标明「30 秒上手」
+  ✅ 第 1 步讲清这是哪 / 怎么回去
+  ✅ 引导有「下一步」
+  ✅ 第 2 步教搜索
+  ✅ 第 2 步有可点的「试试搜索」动作
+  ✅ 点「试试搜索」后引导关闭
+  ✅ 「试试搜索」真的把搜索词填进顶栏（存储）
+  ✅ 搜索候选随之展开（新手立刻看到搜索怎么用）
+  ✅ 看过引导后记 seen（不再自动打扰）
+  ✅ 顶栏 ? 帮助按钮存在
+  ✅ 点 ? 可重新打开引导
+  ✅ 概览有「新手第一步」建议（指向用户管理）
+
+── 存储页结构与库搬迁 ──
+  ✅ 存储页顶部有现状摘要（先给结论）
+  ✅ 存储页分三段标签（实际 3）
+  ✅ 标签含总览与搬迁
+  ✅ 找到「搬迁与整理」标签
+  ✅ 「搬迁与整理」下渲染出「存储搬迁已统一入口」引导卡
+  ✅ 引导卡指向『存储运维（超管）』页
+  ✅ 旧镜像面板已退役（总览标签下不再有「按原文件名查看」卡）
+  ✅ 旧老库迁移面板已退役（panels.js 不再引用 legacy-scan）
+
+── 骨架接线契约 ──
+  ✅ 骨架模板挂载 admin-console slot（否则外壳渲染不出来）
+  ✅ 骨架把全部 slot 组件传给外壳（外壳据此渲染各管理页）
+  ✅ 骨架 setActiveView 支持 noToggle（管理视图内不 toggle 回文件页）
+  ✅ Esc 回文件视图对管理控制台不生效（弹窗 Esc 不会把人弹出去）
+  ✅ 骨架 T2 在管理视图不渲染（管理外壳自带位置，不重复占高）
+  ✅ 保留 openAdmin 入口
+  ✅ 保留 openAcl 入口
+  ✅ 保留 openAudit 入口
+  ✅ 保留 openSettings 入口
+  ✅ 保留 openTags 入口
+  ✅ 保留 openTemplate 入口
+  ✅ 插件 manifest 声明 admin-console slot
+  ✅ 管理控制台图标栏条目为 adminOnly（普通用户看不到管理入口）
+
+========================================================
+  管理控制台回归：161 通过 / 0 失败
+========================================================
+
+── 渲染环境 ──
+  ✅ Vue 编译器可用（3.5.41）
+
+── A 侧栏：个人空间按普通文件夹显示（用真实姓名） ──
+  ✅ 个人空间以「📂 真实姓名」形式出现在项目列表里
+  ✅ 不出现「个人空间」字样（用户已明确不要这种形式）
+  ✅ 普通项目照常列出
+  ✅ 显示的是真实姓名「马泉斌」
+  ✅ 工作台插件装载时，侧栏出现「📊 工作台」入口
+  ✅ 工作台插件未装载时不留死入口（点了只会是空壳）
+  ✅ 工作台排在项目列表之前（未选项目时优先给「我上次在干什么」）
+  ✅ 工作台入口没有把个人空间概念带回来
+
+── B 顶栏下拉：真实姓名，value 也是真实文件夹名 ──
+  ✅ 下拉项显示真实姓名
+  ✅ 下拉项不出现「个人空间」字样
+  ✅ 下拉项 value 是真实文件夹名「马泉斌」（否则打不开目录）
+  ✅ 普通项目 value 正常
+
+── C 目录树根节点：真实姓名 + 🏠 ──
+  ✅ 树根显示「🏠 真实姓名」
+  ✅ 树根不出现「个人空间」字样
+
+── D 防回退：界面不得引入个人空间专属标签 ──
+  ✅ shell 无个人空间专属界面标签残留
+  ✅ explorer-v3 无个人空间专属界面标签残留
+  ✅ 骨架 index.html 无个人空间专属界面标签残留
+
+── D2 防回退：用户可见的界面文案不得出现「个人空间」 ──
+  ✅ 界面文案无「个人空间」字样
+
+── E 通行契约：项目下拉的 value 必须是真实文件夹名 ──
+  ✅ 下拉项 value 绑定真实名 p（不得改成展示用标签）
+  ✅ 下拉项文本直接渲染 p（真实名）
+
+── F 顶栏层数与重叠（用户反馈：三层顶栏、文件名重复、按钮压到 office 工具条）──
+  ✅ 内容区模板中已无任何工具条元素（不占位即不可能与 office 工具条重叠）
+  ✅ 样式里也无 .v3-content-head 残留
+  ✅ office2 不再以 .v3-content-head 为锚点或样式目标（旧锚点，已改 prepend）
+  ✅ 存在「标签行」容器（标签栏 + 操作区同一行）
+  ✅ 标签栏存在（文件名以此处为唯一出处）
+  ✅ 操作区在标签行内（与标签同行，不叠层）
+  ✅ 标签行切片边界有效（切不出内容区）
+  ✅ 标签行内不重复渲染文件名（标签本身已显示）
+  ✅ 提供单个 ⋯ 菜单
+  ✅ ⋯ 菜单承接了 previewFontDec
+  ✅ ⋯ 菜单承接了 previewFontReset
+  ✅ ⋯ 菜单承接了 previewFontInc
+  ✅ ⋯ 菜单承接了 menuCloseCurrent
+  ✅ ⋯ 菜单承接了 menuCloseOthers
+  ✅ ⋯ 菜单承接了 menuCloseAll
+  ✅ ⋯ 菜单承接了 menuCopyPath
+  ✅ 右侧详情面板仍有一键开关（保留两侧）
+  ✅ 原「✕ 其他」文字按钮已并入 ⋯ 菜单
+  ✅ 操作区为定位上下文（菜单锚点）
+  ✅ 菜单不挂在 .v3-tabs 上（它 overflow-x:auto，会裁掉下拉）
+  ✅ office2 向宿主契约登记自己（window.PrivHub.viewers.register，id = privhub-files-office2）
+  ✅ 声明里只报自己的能力（exts = .docx/.xlsx、priority 高于契约默认值），不报「我知道内容区长什么样」
+  ✅ 【要害】office2 源码里不再出现 .v3-content：既不查它、也不认领它（迁前那次 document.querySelector 已删除）
+  ✅ 【要害·加严】office2 整个文件（含注释）grep 不到 querySelector(".v3-content") —— 0 命中
+  ✅ office2 声明里不写 update：同类 docx→docx 换文件时由宿主「先收后建」，绝不复用旧 frame 只改 src（旧画面就是这么露出来的）
+  ✅ 组件 beforeUnmount 里 stop()：插件被卸载 → 声明消失 → 零残留
+  ✅ office 预览页默认隐藏文件名（避免重复）
+  ✅ 单独打开 office 预览页时仍显示文件名（standalone 兜底）
+  ✅ office2 预览页：`#sheet` 先置 display:block（位置 11431）再 createUniver（位置 11489）—— 反了画布就是 0×0、Excel 预览空白
+  ✅ office2 预览页：xlsx 加载失败时给出可见的中文原因（修前零日志静默卡在「正在加载文档…」）
+  ✅ office2 预览页：xlsx 快照的 `sheets` 构造为「按 sheetId 索引的对象」（Univer 用 for…in 遍历它，数组会退化成数字下标）
+  ✅ office2 预览页：`sheets` 不得直接塞数组 `out`（GD-002 根因：数组下标 0/1… 与 sheetOrder 的 s0/s1… 对不上）
+  ✅ office2 预览页：`sheetOrder` 与 `sheets` 的键是同一批 id（两边一旦不是同源，取值就落空）
+  ✅ office2 预览页：主题取自宿主 documentElement 的 data-theme（嵌入时）/ localStorage（单独打开时）
+  ✅ office2 预览页：深色主题覆盖画布（--c-canvas）与工具条（--c-surface）两组变量
+  ✅ office2 预览页：文档容器改为透明（露出主题画布），表格页 #sheet 仍白纸
+  ✅ office2 预览页：抹平 docx-preview 注入的 `.docx-wrapper{background:gray}`，让文档页直接落在主题画布上
+  ✅ office2 入口：iframe 自身的背景跟随主题（迁前写死 #fff ⇒ 深色下加载期白闪）
+
+── G 内容区所有权契约（docx 残留防治，方案 §9.2 A1~A4）──
+  ✅ 没有冒出来的新注入者（白名单已收敛为空数组）
+  ✅ 【第二步 b】office（原 office2）已不在「往别人容器里注入」的名单里（它只往宿主给的挂载点里放节点）
+  ✅ 【第二步 c】edit-md 已不在「往别人容器里注入」的名单里（它只往宿主给的编辑舱位里放节点）
+  ✅ 【第二步 d】comments 已不在「往别人容器里注入」的名单里（它只往宿主交来的渲染根里放锚点）
+  ✅ 【验收口径·归零】注入者集合与白名单同时为空（实测 injectors=0 家、白名单 0 条）
+  ✅ 除已知注入者（白名单已收敛为空数组）外，没有别家往内容区插节点
+  ✅ 宿主存在交接清理方法 clearInjected()
+  ✅ 切标签（store.activeKey 变化）时执行交接清理
+  ✅ 换文件（store.content.key 变化）时执行交接清理
+  ✅ 清理按归属标记认人（data-v3-injected），不按类名认人
+  ✅ edit-md 的节点（.md-inline-root）不带归属标记 → 宿主的清理不会碰它
+  ⏭️  跳过「comments 节点不带归属标记」：privhub-files-comments 已归档
+  ✅ 没有任何插件用“反查他人后代”的写法（.v3-content :has）绑架布局
+  ✅ 【第二步 c】宿主样式里也不再按别人的后代反查布局（:has(.md-inline-root) 归零）
+  ✅ 【第二步 c】编辑态布局改成宿主自己的状态类 .v3-content--editor（宿主的地宿主管）
+  ✅ 宿主提供 viewer 让位布局状态类 .v3-content--viewer
+  ✅ 内容区布局类由宿主状态驱动（:class="contentClass"）
+  ✅ 让位布局规则写在宿主自己的样式里（宿主的地宿主管）
+  ✅ office 专属的硬编码布局分支已彻底消失（宿主不再知道 .docx/.xlsx 是谁的能力）
+  ✅ 宿主源码里不再硬编码扩展名能力清单（.docx/.xlsx 只出现在插件自己的声明里）
+  ✅ 布局状态由 viewer 会话的返回值派生（谁上场谁给：mount/update/reuse 才让位）
+  ✅ contentClass 直接读 viewerLayout（布局状态与「谁上场」是同一条链，不是两套并存的判断）
+
+── H 契约接入：office2 只声明、只往挂载点里放、卸载自己收（跑真身，最小 DOM 桩）──
+  ✅ office2 mounted() 里没有任何报错（契约在，插件不喊冤）
+  ✅ office2 真身在沙箱里跑了起来，并向契约递交了声明（不是正则猜想，是真跑）
+  ✅ 声明 id = privhub-files-office2（全局唯一，惯例用插件 id）
+  ✅ 声明 exts = [.docx, .xlsx]（只报自己认领的扩展名）
+  ✅ 声明 priority = 200（高于契约默认 100）
+  ✅ 声明里没有 update：同类 docx→docx 换文件交给宿主「先收后建」，绝不复用旧 frame 只改 src
+  ✅ mount 只往宿主给的挂载点里放了 1 个 iframe（实测挂载点子节点 1 个）
+  ✅ 这个 iframe 的父节点就是挂载点本身（不是 .v3-content，也不是别人的节点）
+  ✅ iframe 指向本插件的预览页，且 project / path / name 都正确编码（实测：/privhub-plugins/privhub-files-office/view.html?project=P&path=a%20b.docx&name=a%20b.docx）
+  ✅ mount 返回了清理函数（卸载时由宿主调它，插件自己收）
+  ✅ 【要害】mount 全程没有按 .v3-content 查过任何东西（本插件不再认领别人的容器）｜实测查询次数 0
+  ✅ 那个「别人的容器」（.v3-content）一个节点都没多（本插件没有往里面塞任何东西）
+  ✅ 卸载后挂载点里一个节点都不剩（实测 0）
+  ✅ 被摘掉的 iframe 已经和 DOM 断开（不是「隐藏起来假装卸载」）
+  ✅ 同类换文件时换的是**新节点**（旧节点已脱离 DOM：只改 src 才会在导航期继续显示上一个文件的画面）
+  ✅ 组件 beforeUnmount 里 stop()：声明从注册表消失（卸载 = 删目录 → 不再注册 → 零残留）
+
+── I DOM 级行为：宿主交接清场只清带归属标记的节点（跑真身 clearInjected）──
+  ✅ 在宿主源码里定位到 clearInjected() 真身
+  ✅ 宿主 clearInjected() 真身已取出（真跑，不是正则猜想）
+  ✅ 清场后 .v3-content > iframe.office2-frame 数量为 0（实际 0，判据①要求 0）
+  ✅ 清场后内容区再无任何带归属标记的残留节点
+  ✅ edit-md 的 .md-inline-root 被保留（清理没误伤别家节点）
+  ✅ comments 的 mark 锚点被保留（清理没误伤别家节点）
+  ✅ 宿主自己的 .v3-pdf iframe 被保留（不带标记就不会被清）
+  ✅ 上一次 office 预览留下的内联隐藏被还原（否则 md 预览再也显示不出来）
+  ✅ 锚点内部带归属标记的 viewer 被保留（宿主清场跳过挂载点内部，不误杀在岗的 viewer）
+  ✅ 没有内容区时 clearInjected() 安全退出（不抛错）
+
+── J 内容区 viewer 契约（注册表 / 锚点 / 挂卸生命周期，跑真身）──
+  ✅ viewers.js 真身已在沙箱中取出（真跑，不是正则猜想）
+  ✅ 模块加载即建立注册表，且只此一份（window.PrivHub.viewers，重复安装返回同一实例）
+  ✅ register 返回注销函数（插件在 beforeUnmount 里调它）
+  ✅ resolve 按扩展名解析且大小写/前缀都归一（resolve("docx") 命中；resolve("a.docx") 不命中——它不是文件名解析器）
+  ✅ 声明里的扩展名同样归一（" xlsx " → .xlsx）
+  ✅ list() 给出只读快照（含 id/exts/priority，不含 mount）
+  ✅ 缺 id 当场抛错（不静默降级）
+  ✅ 缺 exts 当场抛错
+  ✅ 缺 mount 当场抛错
+  ✅ priority 不是数字当场抛错
+  ✅ 同一个 id 重复注册当场抛错（多半意味着上一次 register 的返回值没在 beforeUnmount 里调用）
+  ✅ unregister 之后解析不到（注销契约：声明消失 = 能力消失）
+  ✅ 重复 unregister 幂等返回 false（不抛错，便于清理代码无脑调用）
+  ✅ 同一扩展名多家声明时 priority 大的先赢
+  ✅ 同优先级时【先注册的先赢】（显式定序，不给文件系统顺序留后门）
+  ✅ 没有任何声明时 viewer 不上场（回退老路）
+  ✅ 无声明时挂载点保持空、标签为 none（宿主自己的 md/text/image/pdf 分支照跑，锚点等于不存在）
+  ✅ 有声明时该 viewer 上场（挂进宿主给的锚点，锚点打上 viewer id）
+  ✅ 【回退老路】注册后再注销 → viewer 被卸掉、锚点清空、标签归位（假 viewer 注销后老路必须恢复）
+  ✅ 收回老路时走的是 viewer 自己的 cleanup（不是宿主硬删节点）｜实测：mount,cleanup
+  ✅ 异类从零上场：mount 一次
+  ✅ 【同类切换 = 复用】docx→docx 走 update()：不卸载、不重建、没有第二次 mount｜实测：A.mount:P|a.docx , A.update:P|b.docx
+  ✅ 【同文件重复同步 = 完全不动】reactivity 多触发几次也不会白闪（没有任何 DOM 动作）
+  ✅ 【异类切换 = 换 viewer】锚点里只剩新 viewer 一个（同一时刻只有一个 viewer 活着）
+  ✅ 【先卸旧的、再挂新的】顺序可复核｜实测：A.cleanup , B.mount:P|c.md
+  ✅ 挂载点元素本身从头到尾是同一个（宿主不重建锚点 = 中间没有空窗）
+  ✅ 再切回去同样先卸后挂｜实测：B.cleanup , A.mount:P|a.docx
+  ✅ dispose（面板卸载/内容区销毁）时存量 viewer 被收干净 —— 第一步那个残留 bug 的另一个入口也堵上
+  ✅ tabs.js：openTab / activateTab / closeTab 都在改 store.activeKey【之前】发保存意图（emitSaveIntent → md:interrupt；保存意图先于挂载点变更）
+  ✅ tabs.js 真身已在沙箱中取出（真跑，不是正则猜想）
+  ✅ 【顺序准绳·行为】真跑 activateTab：md:interrupt（静默保存）排在 activeKey 变更【之前】｜实测顺序：md:interrupt → activeKey变更
+  ✅ 【顺序准绳·行为】真跑 openTab：同样是保存意图先、挂载点变更后｜实测顺序：md:interrupt → activeKey变更 → v3:tab-opened
+  ✅ 【顺序准绳·行为】真跑 closeTab：关闭激活标签前同样先发保存意图｜实测顺序：md:interrupt → activeKey变更
+  ✅ 宿主的内容切换 watcher 不得用 flush:'sync'（panel.js:nav.path 里 activeKey 置空写在 emit 之前，sync 会当场倒挂）
+  ✅ activeKey 变化 → 触发 viewer 生命周期（钩子点 H2 就挂在 watcher 上）
+  ✅ content 变化 → 触发 viewer 生命周期
+  ✅ 面板 beforeUnmount 时把存量 viewer 收干净（内容区整体消失也是卸载入口）
+  ✅ 顺序正确的场景真的跑起来了（有 viewer 上场、也被卸掉 —— 断言不是空转）
+  ✅ 顺序正确时 checkOrder() 零违规、控制台零报错
+  ✅ 【阴性对照·内建】把顺序倒过来（先卸后存）→ checkOrder() 必须报出 1 条违规｜实测：[{"key":"P|a.docx","reason":"no-viewer","unmountSeq":2,"saveSeq":3}]
+  ✅ 倒挂会当场 console.error 大喊（本项目的老病正是「连错了不吭声」）
+  ✅ 没有任何保存意图的收起路径（menuCloseAll / 切视图）不报违规（不变式只查「倒挂」，不查「有没有发过保存」）
+  ✅ 内容区里有宿主创建的挂载锚点 .v3-viewer-host（插件只拿这个 div，不再认 .v3-content）
+  ✅ 宿主只【查】锚点、不动态造锚点（锚点由模板创建与销毁）
+  ✅ clearInjected 跳过挂载点内部（那是 viewer 的私有财产，由它自己的 cleanup 收；宿主不能顺手删掉在岗的 viewer）
+  ✅ 宿主自己的 md / text / image / pdf 渲染分支照旧（回退老路 = 这些分支一条都没动）
+  ✅ 契约不在骨架里：frontend/index.html 一字未动（不新增插槽、不改布局、不改图标栏）
+  ✅ 契约模块登记在插件装配入口的模块清单里（改哪块只碰哪个文件）
+  ✅ 拿到 office2 的真声明（H 段跑出来的同一份，不是测试自己捏的）
+  ✅ 真注册表按扩展名解析到 office2 的声明（大小写与前缀都归一：.docx / .XLSX 都命中）
+  ✅ 【判据】打开 docx → viewer 上场：宿主给的锚点里出现 1 个 iframe（实测 1 个）
+  ✅ 锚点打上了 viewer 身份（data-viewer）且这个 iframe 自报归属（插件不再需要宿主按类名认人）
+  ✅ iframe 的父节点是宿主的挂载点（不是内容区本身）
+  ✅ 【同类切换不露旧画面】docx→docx：不声明 update ⇒ 宿主在同一锚点里「先收后建」，换的是**新节点**（实测 action=mount，锚点内 1 个 iframe，新旧节点 不同）
+  ✅ 这一段里 office2 的 stop() 只在 H 段被调过一次（J6 用的是同一份真声明，没有再注册一遍）
+  ✅ 【判据】切到 md → viewer 被卸掉、锚点为净（实测 iframe 0 个，data-viewer=none）
+  ✅ 切走后锚点里一个节点都不剩（残留无从谈起）
+  ✅ 切到 png（无任何声明的类型）→ 回退老路，锚点仍为空（图片走宿主自己的 img 分支）
+  ✅ office2 注销（卸载插件）→ .docx 回退老路（内容区显示宿主的 Markdown 提取预览），零残留
+  ✅ 在宿主源码里定位到布局派生的真身（VIEWER_ON_STAGE_ACTIONS + layoutForAction）
+  ✅ layoutForAction 真身已取出（真跑，不是正则猜想）
+  ✅ viewer 在场上（mount / update / reuse）→ 内容区整块让给它｜实测：mount=viewer update=viewer reuse=viewer
+  ✅ 没有 viewer 在场（fallback / unmount / no-host / mount-error）→ 普通布局，宿主自己的分支照跑｜实测：fallback=(空) unmount=(空) no-host=(空) mount-error=(空)
+  ✅ J6 实测到的两种 action（打开 docx = mount、切到 png = fallback）分别落在「让位 / 不让位」两侧
+
+── K 编辑舱位：插件不再伸手进宿主的内容区（第二步 c）──
+  ✅ 宿主声明编辑舱位选择器 EDITOR_SELECTOR = .v3-editor-host（实测：.v3-editor-host）
+  ✅ 舱位由宿主模板创建/销毁（内容区里那个 .v3-editor-host div），插件只往它里面放节点
+  ✅ 【要害】edit-md 的 teleport 目标是宿主给的编辑舱位 .v3-editor-host（不再挂到别人的容器上）
+  ✅ 【要害】edit-md 的代码里不再认领宿主的内容区容器（剥注释后 0 命中）
+  ✅ 【要害·加严】edit-md 整个文件（含注释）grep 不到 querySelector(".v3-content") —— 0 命中
+  ✅ 【要害·加严】edit-md 整个文件（含注释）grep 不到 teleport to=".v3-content" —— 0 命中
+  ✅ edit-md 不再从整个文档里查任何东西（自己的节点一律 this.$el，别家的一律不问）
+  ✅ edit-md 不再按类名去隐藏/还原宿主的只读预览节点（.v3-md / .v3-text）——改由宿主的编辑态布局负责
+  ✅ 「现在能不能内嵌」由插件经 bus **问宿主**（不再用「别人的 DOM 非空」当判据）
+  ✅ 宿主同步作答：收到 v3:editor-host-ask 就回 v3:editor-host { available, key, selector }
+  ✅ 宿主的可用性判据取自**自己的状态**（内容区承载的就是这个文件），不查别人的 DOM
+  ✅ 宿主自己查自己的舱位（this.$el + EDITOR_SELECTOR），不是插件去查
+  ✅ 插件报「编辑态开/关」→ 宿主写布局状态
+  ✅ 编辑态布局状态写进**响应式 data**（editorLayout），不在 computed 里现问
+  ✅ contentClass 由 editorLayout 派生（宿主给自己的容器下规矩）
+  ✅ 宿主样式里编辑态挂在**自己的状态类** .v3-content--editor 上，`:has(别人的后代)` 已归零
+  ✅ 宿主把插件报来的「数据捕获 / 编辑态退场」记进顺序流水（noteEditorLifecycle）
+  ✅ 顺序流水用的是 viewers.lifecycle 那一份（与 viewer 的挂载/卸载同一条链）
+  ✅ 编辑舱位不进 viewers.js 契约（它是宿主的第二个锚点，不是 viewer 契约的扩展）
+  ✅ key 口径取宿主真身（utils.js 的 tabKey）：P|a/b.md
+  ✅ viewers.js 真身装进 K 沙箱（顺序流水用真注册表，不是测试自己捏的）
+  ✅ 宿主真身方法全部取出（contentLiveKey / editorHostInfo / syncEditorHost / setEditorLayout / noteEditorLifecycle / menuCloseAll / contentClass）—— K 段沙箱就绪
+  ✅ edit-md 真身在 K 沙箱里跑了起来（真跑组件代码，不是正则猜想）
+  ✅ 组件 mounted() 接上了两条线：md:interrupt（退场）与 v3:editor-host（舱位没了）
+  ✅ 打开 md → 进内嵌编辑态（宿主说舱位可用 ⇒ mode=inline，正文已载入）
+  ✅ 编辑会话号已建立（_session=1，用于拦住上一轮的回包）
+  ✅ 编辑态已开 → 宿主布局状态变成 editor，内容区类含 v3-content--editor（实测：v3-content v3-content--editor）
+  ✅ 输入后进入未保存状态（这一步是后面所有断言的场景前提）
+  ✅ 【第一优先·丢内容】发出保存排在编辑态退场【之前】（实测顺序：api:PUT → open=false）
+  ✅ 【顺序流水可复核】保存意图 → 数据捕获 → 编辑态退场（实测 kind 顺序：save-intent → save-capture → editor-close）
+  ✅ 流水号递增确认「捕获早于卸载」：intent seq=1、capture seq=2、close seq=3
+  ✅ viewers 的顺序不变式（先卸后存）零违规
+  ✅ 【不变式 2·不误伤】这一发来自裸 emit（source 为空）⇒ 记账但**不判违规**（实测 source=(空)，missing=0）
+  ✅ 捕获那一笔按宿主自己的口径记了 key（实测：P|a.md / privhub-files-edit-md）
+  ✅ 【捕获的就是要写盘的那份】PUT 的 path 与正文都取自快照（实测 path=a.md）
+  ✅ 退场后编辑态关闭（open=false / mode=float）
+  ✅ 退场后宿主布局状态归位（不留半截编辑态布局）
+  ✅ 整个场景没有异常与 console.error
+  ✅ 【静默丢字·修掉的那条路】上一轮的回包不写回新一轮：编辑器仍是 B 的正文（实测 doc="# B 用户刚输入"、baseMtime=555）
+  ✅ 新一轮的「未保存」标记不被上一轮的成功回包清掉（实测 dirty=true）
+  ✅ a 的正文按 a 的路径写（实测 path=a.md）
+  ✅ 宿主收走舱位 → 编辑器当场退场（不然 teleport 会攥着已销毁的目标）
+  ✅ 退场之前先把保存发出去了（实测新增 PUT 1 次）
+  ✅ 发出去的正是那份未保存的正文
+  ✅ 宿主对「能不能内嵌」的否定回答（reason=ask）不会关掉正在编辑的东西
+  ✅ 静默保存失败会明确告警（实测 toast：["⚠ 未保存：e.md —— 磁盘满了（请重新打开该文件后再保存）"]）
+  ✅ 内容区正承载 a.md → 宿主答 available=true
+  ✅ 【要害】舱位在、但内容区显示的是**别的文件** → 宿主答 available=false（旧判据「别人的 DOM 非空」在这里会给 true，编辑器就贴错画面）
+  ✅ 内容区被销毁 → 答 available=false
+  ✅ 舱位不在（内容区没渲染）→ 答 available=false
+  ✅ 舱位消失 → 编辑态布局当场作废（不留半截状态）
+  ✅ 只有编辑态时：v3-content v3-content--editor
+  ✅ 只有 viewer 时：v3-content v3-content--viewer
+  ✅ 两者都不在场时：v3-content
+  ✅ 宿主 relay 真身把插件报账写进 viewers 流水（实测：["save-capture@P|a b.md"]）
+  ✅ 【兜底】绕开中断入口直接开另一个文件时，上一轮的未保存正文先被捕获并发出保存（实测 path=g.md）
+  ✅ 然后才切到新文件（实测 path=h.md）
+  ✅ 【清空标签·宿主侧】宿主的 host-gone 通知真的到了（实测流水 kind@reason：["save-capture@host-gone","editor-close@host-gone"]）｜说明：viewer 的 unmount 那一笔不在这条路径上 —— 它由 panel.js 的 `syncViewer` 记，而本段只跑 watcher 的 `syncEditorHost` 那一步（宿主侧三件事里的第三件）。
+  ✅ 【清空标签】编辑器随舱位消失当场退场（open=false / mode=float）
+  ✅ 【清空标签·顺序】捕获排在编辑态退场**之前**（实测 kind 顺序：save-capture → editor-close）
+  ✅ 【清空标签·不丢字】那一发保存真的出去了，且写的是被清空前的那份正文（实测 path=k8.md）
+  ✅ 【不误伤】这条路**没有** md:interrupt，但顺序不变式零违规（它查的是倒挂，不是"有没有发过"）
+  ✅ 【不变式 2·阳性】真身 tabs.js 的应发路径每走一次都真发了保存意图（实测：["tabs.openTab=发了","tabs.activateTab=发了","tabs.activateTab=发了","tabs.closeTab=发了"]）
+  ✅ 四条记录的来源名与 SAVE_INTENT_SOURCES 登记的一致（实测：tabs.openTab → tabs.activateTab → tabs.activateTab → tabs.closeTab）
+  ✅ 【不变式 2·零违规】正常时序下 checkSaveIntentCoverage() 无缺项（实测 missing=0，checks 全 seen：tabs.openTab=seen/tabs.activateTab=seen/tabs.closeTab=seen）
+  ✅ 声明表三行都对上了实际发生的调用（实测：[{"s":"tabs.openTab","seen":true,"emitted":true},{"s":"tabs.activateTab","seen":true,"emitted":true},{"s":"tabs.closeTab","seen":true,"emitted":true}]）
+  ✅ 每一发保存意图都记在「当时那个文件」头上（实测 key：P|x.md → P|y.md → P|x.md → P|y.md）
+  ✅ 取证点仍认得出「是哪条路发的」（viewers.js 那条 md:interrupt 监听没有失效）—— 实测流水：save-intent → save-intent → save-intent → save-intent
+  ✅ 【阴性 V1·关标签那行被删】那条路这一次**根本没进**（声明表 seen=false），运行期没有"缺项"可报（ok=true）—— 这正是「整段调用被删掉」的运行期盲区，拦它的是段 M3 的源码闸
+  ✅ 【阴性 V1b·换成裸 emit】意图照样发出（行为没坏），但没人记账 ⇒ 运行期**查不出来**：如实承认这一条的边界（实测 missing=0、source="(空)"、流水=save-intent）
+  ✅ 【阴性 V2·把 emit 挪到改 activeKey 之后】意图仍然发出了（这一层没坏：save-intent）
+  ✅ 【阴性对照 V3·把兜底链断开】宿主不再发 host-gone ⇒ 编辑器**没退场**、也没记流水（实测 open=true、流水=(空)）
+  ✅ 【阴性对照 V3】那份未保存正文**一次都没被捕获/发出**——正是 K2-8 守着的那件事（实测新增 PUT 0 次，编辑器里还留着 "# K8 没保存的改动（V3）"）
+  ✅ 组件 beforeUnmount 摘掉两条线（插件卸载 → 零残留；viewers.js 自己那条保存意图监听不受影响）
+  ✅ 全程零异常、零 console.error
+
+── N 编辑器三态：纯编辑 / 纯预览 / 分屏（默认纯编辑）──
+  ✅ 【三态·纯编辑】内嵌模板只渲染编辑栏（实测 vnode 上的 ref：src）
+  ✅ 【三态·分屏】内嵌模板两栏都在（实测：src,pre）
+  ✅ 【三态·纯预览】内嵌模板只剩预览栏 —— 编辑栏**整个不在树里**（实测：pre）｜这正是「迁前 Ctrl+S 挂在 textarea 上 ⇒ 纯预览态快捷键静默失效」的成因
+  ✅ 从 initMde() 的源码里取出 EasyMDE 挂载点 id（实测：「privhub-md-editor」）
+  ✅ 浮层模板渲染出的 textarea id 与 initMde() 取的是**同一个**（实测模板：「privhub-md-editor」／代码：「privhub-md-editor」）—— 两边改名不同步在这里当场变红
+  ✅ N 段沙箱里 edit-md 真身再次跑起来（用的是同一份源码文本，不是另抄的实现）
+  ✅ 【Ctrl+S·挂载】组件 mounted 挂的是**文档级** keydown 监听（实测监听数 0 → 1）
+  ✅ 前置：md 在内嵌模式下打开（mode=inline）
+  ✅ 【默认态·要害】**打开 md ⇒ 默认是纯编辑**（实测 viewMode=edit；迁前是 previewOpen = isMd ⇒ 一打开就双栏）
+  ✅ 纯编辑态的显隐口径：编辑栏在、预览栏不在
+  ✅ 打开后的 $nextTick（focus / 同步滚动）在 $refs 空时不抛错
+  ✅ 【切态·纯预览】编辑栏收起、只剩渲染预览（实测 viewMode=preview）
+  ✅ 【纯预览 ≠ 退出编辑态】编辑器仍开着（open=true、mode=inline）—— 退出编辑态只有「✕ 只读」那一条路
+  ✅ 【纯预览·不丢内容】未保存正文 / dirty / 编辑会话号一个字没动（实测 doc="# A1\n\n改于纯编辑态"、dirty=true、_session=1）
+  ✅ 【null 安全】纯预览态 refSrc() 返回 null（$refs 里没有 src）且不抛错
+  ✅ 【null 安全】同步滚动在 ref 不到位时什么都不做（上一批的 null 安全没有被削弱）
+  ✅ 【切态·分屏】两栏并排（今天的默认形态）
+  ✅ 【切回】分屏按钮再点一次 ⇒ 回纯编辑单栏
+  ✅ 【切回】从纯预览切回纯编辑，正常回来
+  ✅ 【Ctrl+S·纯编辑】快捷键触发一次保存（实测新增 PUT 1 次、preventDefault 1 次）
+  ✅ 【Ctrl+S·纯预览】快捷键触发一次保存（实测新增 PUT 1 次、preventDefault 1 次）｜纯预览态编辑栏整个不在 DOM 里，这一条正是迁前会红的地方
+  ✅ 【Ctrl+S·分屏】快捷键触发一次保存（实测新增 PUT 1 次、preventDefault 1 次）
+  ✅ 【Ctrl+S·闸门】编辑器没开时文档级监听不动作（实测新增 PUT 0 次）
+  ✅ 【Ctrl+S·卸载】组件 beforeUnmount 把文档级监听摘干净（实测 1 → 0；不摘＝一个已死的组件还攥着整个界面的 Ctrl+S）
+  ✅ 前置：无舱位时 md 走浮层（mode=float）
+  ✅ 【浮层·默认态】同样是纯编辑（实测 viewMode=edit）
+  ✅ 【浮层·EasyMDE】initMde() 拿到的 element 就是浮层那个 textarea（实测：真节点）
+  ✅ 【浮层·纯编辑】EasyMDE 的挂载点**仍在 DOM 里**（v-show 只是隐藏，不卸载）—— 换成 v-if 这一条当场变红（实测：模板里这个 id 的节点在树里=true、getElementById 拿到的=真节点）
+  ✅ 【浮层·纯预览】EasyMDE 的挂载点**仍在 DOM 里**（v-show 只是隐藏，不卸载）—— 换成 v-if 这一条当场变红（实测：模板里这个 id 的节点在树里=true、getElementById 拿到的=真节点）
+  ✅ 【浮层·分屏】EasyMDE 的挂载点**仍在 DOM 里**（v-show 只是隐藏，不卸载）—— 换成 v-if 这一条当场变红（实测：模板里这个 id 的节点在树里=true、getElementById 拿到的=真节点）
+  ✅ 浮层两栏都用 v-show（三态下两个节点**都留在树里**，只变 display）—— 与内嵌形态**有意不同**：内嵌编辑栏是 v-if 卸掉的（普通 textarea，卸掉更干净，且 Ctrl+S 已不依赖它），浮层编辑栏卸不得（它就是 EasyMDE 的挂载点）（实测浮层纯预览态：EasyMDE 节点在树里=true、预览节点在树里=true）
+  ✅ 两种形态的 ref 分布如实：浮层模板里一个 ref 都没有（EasyMDE 的输入区在 CodeMirror 里）⇒ 浮层的 syncScroll 自然什么都不做；内嵌纯预览态只剩 ref="pre"（实测浮层：(无)／内嵌：pre）
+  ✅ 切态后会让 CodeMirror 重新量一次（refresh 被调用 2 次；display:none 的容器量不到行高）
+  ✅ 【浮层·切态不丢内容】三态切完，正文原样（实测 doc="# F1\n\n浮层正文"）
+  ✅ .txt 默认也是纯编辑（实测 isMd=false、mode=inline、viewMode=edit）
+  ✅ .txt 纯预览可用（不删能力）
+  ✅ .txt 分屏可用
+  ✅ .txt 切回纯编辑
+  ✅ N 段全程零异常、零 console.error
+  ✅ 【源码·单点】代码里（剥注释）再没有任何 @keydown 绑定 —— 键处理只在文档级监听**一处**（两处都挂 ⇒ 同一个 Ctrl+S 保存两次）
+  ✅ 【加严·含注释】edit-md 整个文件 grep 不到 $el.querySelector —— 0 命中（注释里那两处历史说明已改写措辞，好让这条能连注释一起归零）
+  ✅ 【加严·含注释】edit-md 整个文件 grep 不到 document.querySelector( —— 0 命中
+  ✅ 两态时代的开关（previewOpen / togglePreview）在代码里已归零，只剩注释里的迁移说明
+  ✅ panel.js 里找得到铺满判据的纯函数 fillStateFor（判据全取自宿主自己的状态，不查 DOM、不问插件）
+  ✅ panel.js 里找得到 contentClass 真身（布局状态类由宿主自己派生）
+  ✅ 两个真身都在 vm 里跑了起来（不是正则猜想，是真跑组件代码）
+  ✅ 【判据】图片（ready + url）→ 铺满形态：内容区类含 v3-content--fill
+  ✅ 【判据】PDF（ready + url）→ 铺满形态：内容区类含 v3-content--fill
+  ✅ 【实测形态】是图片却走 iframe 分支的文件（.ico）照样铺满（判据不挂在 kind 上）
+  ✅ 【不许误伤】Markdown 正文**不**进铺满形态（用户说的是「除了直接阅读的文件」；.v3-md 的 max-width:900px 是有意留的阅读宽度）
+  ✅ 【不许误伤】纯文本正文同样不进铺满形态（只读排版照旧）
+  ✅ office 文件照旧走 viewer 契约让位（铺满形态不抢它的活）
+  ✅ 还在 loading（没有 url）时不铺满：先按普通布局显示「正在加载…」，拿到内容再铺
+  ✅ 内容区承载的**不是**当前标签时（切文件的一瞬）不铺满 —— 判据与模板 v-if 同一口径
+  ✅ 真有 viewer 上场时铺满让位（两者互斥，不留两套尺寸规矩同时下给一个容器）
+  ✅ 【互斥】viewer 与 fill 同时为真时以 viewer 为准（实测类名：v3-content v3-content--viewer）
+  ✅ 三种形态都不在场时仍是裸 v3-content（既有布局一字未变）
+  ✅ 【样式】铺满规则写在宿主自己的 styles.js（.v3-content--fill），且去掉了内容区那一圈内边距（实测：.v3-content--fill { display:flex; flex-direction:column; padding:0; overflow:hidden; }）
+  ✅ 【样式】迁前那句 height:calc(100vh - 260px) 写死高度已消失（PDF 高度改由容器给）
+  ✅ 【样式】PDF 的 1px 相框、8px 圆角与写死高度三件装饰/限制都从基础规则里去掉了（实测：
+.v3-pdf { width:100%; height:100%; border:0; display:block; background:var(--bg); }）
+  ✅ 【样式】图片基础规则只留「不超出容器」（宽高都限），装饰性圆角去掉（实测：
+.v3-img { max-width:100%; max-height:100%; }）
+  ✅ 【不许误伤】文本阅读排版一字未动（.v3-md 的 max-width:900px 仍在）
+  ✅ 图片外层改成宿主自己的类（不再靠内联 text-align:center），图片仍可点开放大（lightbox 未被弄坏）
+  ✅ 铺满状态由宿主自己的响应式 data（fillLayout）承载，并在 viewer 派生之后同步（顺序有意义：判据之一是「没有 viewer 在场」）
+  ✅ 【.doc 空白】renderMd 在 content.markdown 之外回落到 content.office.markdown（取不到就空串＝全白）
+  ✅ 【.doc 空白】Office 提取分支渲染在「白纸」容器 .v3-office-page 里（画布跟主题、正文留白纸）
+  ✅ 【.doc 空白】有 viewer 上场时（.docx/.xlsx）那块白纸一起让位（display:none），不在 viewer 后面露白边
+  ✅ 【单击展开】目录节点单击 → 未展开则展开（toggleTree）+ 进入该目录（openDir）
+  ✅ 【单击展开】项目根节点同理：单击展开（未展开时）+ 进入项目根
+  ✅ 【单击展开】树节点与根节点的单击仍绑 onClick / onRootOpen（展开不在双击上）
+
+── M 批注锚点 ← 宿主交来的渲染根（第二步 d：跨插件 DOM 认领归零）──
+  ⏭️  跳过：privhub-files-comments 已归档
+
+── M 内容区总线事件总表 ↔ 实际代码 ／ 保存意图的源码闸 ──
+  ✅ viewers.js 头部有「总线事件总表」（表里的事件名与说明都是**从源码里解析出来的**，不是测试另抄一份）
+  ✅ 总表解析出 28 行（覆盖：谁发谁收 / 载荷 / 语义 / 谁的地界）
+  ✅ 分槽正确：bus=9 条、out=17 条、info=1 条、retired=1 条（info/retired 不进名单）
+  ✅ 总表每一行都写了「方向 / 载荷 / 语义 / 地界」四列（缺一列就算没写清）
+  ✅ 任务点名的事件全在表里（含 `v3:viewer-host` 那一行「不存在」的记录）：漏了 无
+  ✅ `v3:viewer-host` 如实记为「不存在这个事件」（viewer 的挂载点是选择器 `.v3-viewer-host`，不是事件）—— 不许编一个不存在的总线出来充数
+  ❌ 【互相覆盖·漏列】代码里出现的总线事件都在总表里：漏了 file:uploaded、g1:transform、upload:done、upload:progress、upload:retry-failed（扫了 19 个文件、共 31 个事件名）
+  ✅ 【互相覆盖·多列】总表里 `bus`/`out` 的名字都在代码里真有 emit/on：多了 无
+  ✅ 标 `retired` 的事件名确实不在代码里（`v3:md-rendered` ⇒ 0 处 emit / 0 处 on）
+  ✅ 【常量发的名字也算数】`v3:editor-host-ask` 在 edit-md 里是 `EVENT_ASK` 常量、在 panel.js 里是字面量 ⇒ 扫描器扫得到，表里也必须有它
+  ✅ viewers.js 的 SAVE_INTENT_SOURCES 解析出 3 条声明（只解析那段数组；每条都带 source / file / before）
+  ✅ 声明表与实际代码对得上（每条 `before` 都在目标文件里、且排在改 store.activeKey 之前）：3/3 命中
+  ✅ 声明表点名的是 tabs.js 的三条切标签路：tabs.openTab → tabs.activateTab → tabs.closeTab
+  ✅ 【有意例外不入表】`panel.js` 的 `menuCloseAll` 真身里确实**没有**保存意图（也不许被顺手加上）—— 它靠舱位兜底链（段 K2-8 守着）：menuCloseAll() { store.menu = false store.tabs = [] store.activeKey = '' store.content = n…
+
+── L 前端模块语法体检（每个插件前端文件都必须能解析）──
+  ✅ 扫到 103 个插件前端文件（覆盖全部 client/*.js）
+  ✅ 每个前端模块都能解析（模板串里的反引号这类「整块打不开」的语法错在这里当场拦住）
+
+========================================================
+  个人空间界面回归：330 通过 / 1 失败
+========================================================
+══ 审计可靠性回归（D1/D2/D3）══
+
+[setup] 预置明文 JSONL：10 条（5 超期 / 5 新鲜）
+[setup] 测试根：G:\program\dsh-SQL\privhub\tests\.audittest   端口：3192   prune 间隔：5
+
+  ✅ 测试服务已启动（将触发明文→加密惰性迁移）
+  ✅ 管理员登录成功
+  ✅ 并发创建 12 个目录全部成功（失败 0 个）
+  ✅ 补充写入 6 个目录成功
+  ✅ 审计可正常解密读取，共 69 条
+  ✅ 新鲜的 5 条历史记录全部保留（实际 5）
+  ✅ D2 超期记录已被清理（残留 0 条）
+  ❌ 新写入的审计记录齐全（期望 ≥18，实际 0）
+  ✅ 所有记录时间戳合法（无二次编码损坏）
+  ✅ 审计文件存在
+  ✅ D1 文件头已是加密块魔数 PHAUD1（迁移成功）
+  ✅ D3 文件体积正常 13807 字节（阈值 200KB；事故时为 426MB）
+  ✅ 无残留临时文件（发现 0 个）
+
+[info] 服务器告警：
+[store] 代码根   : G:\program\dsh-SQL\privhub\tests\.audittest
+[store] 系统数据 : G:\program\dsh-SQL\privhub\tests\.audittest\data（其下 secret.key / users / audit）
+[store] 文件库   : G:\program\dsh-SQL\privhub\tests\.audittest\data-files（默认）
+[store] 直读地址 : G:\program\dsh-SQL\privhub\tests\.audittest\data-files（同文件库）
+[store] 临时目录 : G:\program\dsh-SQL\privhub\tests\.audittest\data-files（同文件库）
+[store] 配置文件 : G:\program\dsh-SQL\privhub\tests\.audittest\config\store.json（不存在，使用环境变量/默认值）
+[fileindex] 主索引就绪：0 条；扁平池 G:\program\dsh-SQL\privhub\tests\.audittest\data-files\.pool
+[assembly] 发现 L3 插件: privhub-admin-audit
+[store-check] 文件库 G:\program\dsh-SQL\privhub\tests\.audittest\data-files → 顶层项目 1 个，个人空间 0 个，抽样解密 通过
+[volumes] 已自动登记库根卷：G:\program\dsh-SQL\privhub\tests\.audittest\data-files（id=V0000000000000000000000000000000）
+[storage] 文件库明文模式已开启：G:\program\dsh-SQL\privhub\tests\.audittest\data-files 下的用户文件**不再加密**（系统 JSON 与审计块仍加密）。确认这是预期配置。
+[storage] 已初始化新密钥：G:\program\dsh-SQL\privhub\tests\.audittest\data\secret.key —— 请立即随数据一起备份；丢失该文件 = 现有密文永久不可恢复。
+
+── 场景 2：损坏内容的防复发守卫 ──
+  ✅ 损坏文件未被二次加密放大（前 350 → 后 350 字节）
+  ✅ 体积仍在正常量级（350 字节，事故特征为 426MB）
+  ✅ 服务端明确记录了「拒绝迁移」告警（失败可见，不再静默）
+
+── 场景 3：账号库损坏的启动保护（D5） ──
+  ✅ 账号文件损坏时服务拒绝启动（不再带病监听）
+  ✅ 损坏的账号文件保持原样未被覆盖（可人工恢复）
+
+========================================================
+  审计可靠性：15 通过 / 1 失败
+========================================================
+
+── O1 部署包一致性 ──
+  ℹ️  部署插件数落后（开发 38 / 部署 62）—— 授权同步前属预期
+  ✅ 部署包含 svc-rag 插件
+  ℹ️  部署包落后于开发源码 9 个文件（授权同步前属预期；发布时用 --release 强制校验）
+       · package.json
+       · src/main.ts
+       · src/web-server.ts
+       · frontend/index.html
+       · plugins/privhub-core/src/index.ts
+       · plugins/privhub-svc-audit/src/index.ts
+       · plugins/privhub-svc-storage/src/index.ts
+       · plugins/privhub-files-publish/src/index.ts(缺)
+       · plugins/privhub-admin-acl/src/index.ts
+  ℹ️  部署包版本号与开发不一致（开发 3.7.0 / 部署 3.2.0）—— 授权同步前属预期
+  ✅ 部署包 secret.key 完好（32 字节）
+
+── D10 加密覆盖率 ──
+  ⏭️  跳过：comments.json 的加密路径检查（plugins/privhub-files-comments/src/index.ts 已归档）
+  ⏭️  跳过：invites.json 的加密路径检查（plugins/privhub-files-invite/src/index.ts 已归档）
+  ⏭️  跳过：publish.json 的加密路径检查（plugins/privhub-files-publish/src/index.ts 已归档）
+  ✅ 系统数据均已改走 ctx.storage（1 个在册插件）
+  ✅ 审计文件为加密块格式（PHAUD1）
+
+── D14 弃用 API ──
+  ✅ 无 fs.rmdir 调用（DEP0147 应不再出现）
+
+── P1 静态资源缓存 ──
+  ✅ web-server 实现 ETag
+  ✅ web-server 支持 If-None-Match 协商缓存
+  ✅ web-server 返回 304 而非重传正文
+
+── S1 请求体上限 ──
+  ✅ core.readBody 带默认上限并抛出可识别的 413 错误
+  ✅ office（原 office-ui）的内联 readBody 带上限（chunked 兜底）
+  ✅ office（原 office-ai）的内联 readBody 带上限（chunked 兜底）
+  ✅ Agent 写入路由豁免全局预检（保住 200MB 契约）
+  ✅ 413 在响应写出后再断开（避免 RST 吞掉响应）
+
+── 上传上限与超时（issue #1） ──
+  ✅ core 提供 uploadLimitBytes()（上限的单一事实来源）
+  ✅ 设置默认 maxUploadMB = 0（不限），与 uploadLimitBytes 口径一致
+  ✅ 上传路由实时读取设置，而不是用常量
+  ✅ 上传路由不得再直接引用 2GB 常量（否则设置形同虚设）
+  ✅ 超限返回带「文件过大」的 413 JSON（不是断连后的「网络错误」）
+  ✅ HTTP 服务显式设置 requestTimeout（Node 默认 5 分钟会掐断大文件上传）
+  ✅ 上传走 XHR 并提供字节级进度（fetch 没有上传进度事件）
+  ✅ 失败项自动退避重试 + 支持真·重试（复用 File 句柄）
+  ✅ 队列的「重试」发出 upload:retry-failed（真重试）
+  ✅ 队列不得再用「重新打开文件选择框」冒充重试
+
+── 分片上传 / 断点续传（issue #1 · B6） ──
+  ✅ files 注册 init/chunk/complete/abort 四条分片上传路由
+  ✅ 分片三路由登记进 GUARD_PATHS（新文件路由漏登记会静默绕过文件级 ACL）
+  ✅ 分片临时区在系统数据根下、合并后经 create() 走 ctx.storage 加密链（用户文件不裸 fs 落盘）
+  ✅ 前端大文件走分片上传入口（阈值以上），小文件仍单次 POST
+
+── S16 首屏可登录守卫 ──
+  ✅ manifest 路由不得未登录一律 401（否则登录框渲染不出 → 界面死锁）
+  ✅ manifest 未登录时应返回含 auth slot 的最小集合（带 partial 标记）
+  ✅ 骨架挂载时必须【无条件】拉取 manifest（不能以 AUTH.token 为前提）
+  ✅ 骨架记录 manifest 是否为最小集合，登录后据此重拉
+  ✅ 首屏超时兜底：8 秒未渲染出界面时给出可见原因与重试（不再静默卡死）
+
+── 选项目落地页（文件优先） ──
+  ✅ 骨架定义 PROJECT_LANDING 且文件优先（选项目默认落到文件；换落地页只改这一行）
+  ✅ openProject 支持显式落地视图（opts.view），视图内切项目可原地停留
+  ✅ 「文件」图标显式要求文件视图（否则点文件会被弹去看板）
+  ⏭️  跳过「项目看板内切项目原地同步」：plugins/privhub-project-dashboard/client/index.js 已归档
+  ✅ 任务日历内切项目原地同步（view: calendar，不被弹走）
+
+── 智能体接入匿名面可发现性（JT-19） ──
+  ✅ 登录页给出智能体接入最小指路（请求头 + 端点前缀）
+  ✅ 「🔌 智能体接入」面板提供可复制的自检命令（/agent/v1/me）
+  ✅ README 指向《PrivHub-AgentAPI-接入指南.md》
+
+── 个人空间隐私边界契约 ──
+  ✅ 旧名退休表存在（改过的个人空间目录名永不复用，防历史数据被他人读到）
+  ✅ core 提供 indexableProjects（索引范围=项目，排除个人空间）
+  ⏭️  跳过 RAG 隐私边界契约：plugins/privhub-svc-rag/src/index.ts 已归档
+  ⏭️  跳过全文索引隐私边界契约：plugins/privhub-files-fulltext/src/index.ts 已归档
+  ⏭️  跳过智能体沙箱隐私边界契约：plugins/privhub-files-agent/src/index.ts 已归档
+  ✅ 静态资源鉴权存在：插件代码需会话，登录前仅放行 auth slot 插件
+  ✅ 未注入校验器时按【拒绝】处理（fail-closed，缺省不放行）
+  ⏭️  跳过智能体接入匿名面契约：plugins/privhub-files-agent/src/index.ts 已归档
+  ✅ 平台插件声明 agent-view slot
+  ✅ 平台插件声明 agent 视图 barItem
+  ✅ 骨架模板挂载 agent-view（否则界面渲染不出来）
+  ✅ 骨架 barItem 分发包含 agent 视图
+  ✅ 看板插件声明 taskboard-view slot
+  ✅ 看板插件声明 taskboard 视图 barItem
+  ✅ 骨架模板挂载 taskboard-view（// [kanban] 挂载点，勿丢）
+  ✅ 骨架 barItem 分发包含 taskboard 视图
+  ✅ 服务端内置「待审核」列 id = col_review
+  ✅ 默认看板含「待审核」列
+  ✅ 注册审核流路由 /taskboard/cards/review
+  ✅ 读看板时补齐内置列（老看板自动获得「待审核」）
+  ✅ 内置「待审核」列拒绝删除
+  ✅ 前端调用审核流路由
+  ✅ 待审核卡片带「通过 / 退回重做」两个按钮
+  ✅ 按钮文案含「通过」「退回重做」
+  ✅ 任务看板 import 了自己的 styles.js（少了它整页版式不生效）
+  ✅ 看板外壳不设限宽（限宽居中会在主区两侧留下两条空带）
+  ✅ 看板视口 = flex:1 + min-height:0 + overflow:auto 三件套（缺 min-height:0 内容就把滚动条顶出屏幕）
+  ✅ 新建列后自动把视口推到最右（光有方法不算，必须真的在看板视口上调用）
+  ✅ 看板视口挂了 ref + 全站滚动条类 ph-scroll（自动滚动要找得到它，滚动条要走全站标准）
+  ✅ 骨架定义全站细滚动条 .ph-scroll（宽高都收成细条）
+  ✅ 面板页的 .view-inner 并入同一条细滚动条规则（否则设置/权限/审计等面板仍是粗滚动条，标准就分叉了）
+  ✅ 标准属性 scrollbar-width 关在 @supports not selector(::-webkit-scrollbar) 里（写在元素上会让 Chromium 忽略 webkit 样式、退回经典滚动条）
+  ✅ 细滚动条滑块带右下 2px 投影（让细条浮出来一点，用户明确要求）
+  ✅ 左栏不再自己声明 scrollbar-width（改用全站 .ph-scroll）
+  ⏭️  跳过项目看板版式契约：plugins/privhub-project-dashboard/client/index.js 已归档
+  ✅ 任务日历外壳不限宽（与任务看板同一标准，否则主区两侧留空带）
+  ✅ 任务日历滚动视口 = flex:1 + min-height:0 + overflow:auto 三件套
+  ✅ 任务日历滚动视口挂全站滚动条类 ph-scroll
+  ⏭️  跳过引用检查版式契约：plugins/privhub-files-refcheck 已归档
+  ✅ 工作台外壳不限宽（与任务看板同一标准，否则主区两侧留空带）
+  ✅ 工作台滚动视口 = flex:1 + min-height:0 + overflow:auto 三件套
+  ✅ 工作台滚动视口挂全站滚动条类 ph-scroll
+  ⏭️  跳过项目看板 manifest 契约：plugins/privhub-project-dashboard/client/manifest.json 已归档
+  ✅ 任务日历插件声明 calendar-view slot
+  ✅ 任务日历插件声明 calendar 视图 barItem
+  ✅ 骨架模板挂载 calendar-view（// [calendar] 挂载点，勿丢）
+  ✅ 骨架 barItem 分发包含 calendar 视图
+  ⏭️  跳过引用检查版式/入口契约：privhub-files-refcheck 已归档
+  ✅ Webhook 插件声明 admin-webhook slot
+  ✅ Webhook 插件声明 admin-webhook 入口 barItem
+  ✅ Webhook 入口为 adminOnly（普通用户看不到入口）
+  ✅ 管理控制台路由表含 Webhook 订阅条目
+  ✅ 管理控制台条目的 slot 指向 admin-webhook
+  ✅ Webhook 服务端入口存在（L3 发现靠它）
+  ✅ Webhook 事件目录覆盖全部实际 emit 的事件（5 个）
+  ✅ Webhook 事件目录不含没人发的事件
+  ✅ Webhook 对目录里每个事件都真的注册了监听
+
+── 系统更新面板接线 ──
+  ✅ 系统更新服务端入口存在（L3 发现靠它）
+  ✅ 系统更新服务端导出 name（装配期可识别）
+  ✅ 系统更新插件声明 admin-update slot
+  ✅ 系统更新插件声明 admin-update 入口 barItem
+  ✅ 系统更新入口为 adminOnly（普通用户看不到）
+  ✅ 系统更新入口受功能开关 admin.update 控制
+  ✅ 管理控制台路由表含系统更新条目
+  ✅ 管理控制台条目的 slot 指向 admin-update
+  ✅ 工作台插件声明 home slot
+  ✅ 工作台插件声明 home 视图 barItem
+  ✅ 骨架模板挂载 home（// [home] 挂载点，勿丢）
+  ✅ 骨架 barItem 分发包含 home 视图
+  ✅ 工作台只复用既有接口，不自造路由（/privhub/api/recent, /privhub/api/favorites, /privhub/api/model/config, /privhub/api/model/status, /privhub/api/dashboard/overview）
+  ✅ 总览组件独立成文件（逻辑与样式解耦，入口只做装配）
+  ✅ 总览样式独立成文件（import 即注入）
+  ✅ 工作台是 client-only 插件（无 src/index.ts，不参与服务端挂载）
+
+── 功能权限开关 ──
+  ✅ svc-cap 服务端入口存在（L3 发现靠它）
+  ⏭️  跳过：privhub-admin-cap 已归档（服务端入口 / manifest 契约）
+  ✅ 功能表登记了全部功能（47 项）
+  ✅ 每一项都声明了 userDefault（保持现状的默认值）
+  ✅ 引用 ctx.cap 的插件都在 inject 里声明了 'cap'
+  ✅ manifest 的 capFeature 都是已登记功能
+  ✅ 骨架暴露 window.PrivHub.capCan（插件按开关显隐）
+  ✅ 图标栏按 capFeature 过滤（开关对入口生效）
+  ✅ 登录后主动拉取开关表
+  ✅ 管理控制台路由表含「功能权限」条目
+  ⏭️  跳过「admin-cap 声明 admin-cap slot」：privhub-admin-cap 已归档
+  ✅ main.ts 装配 svc-cap（L2 服务需在 L1/L3 之前挂载）
+
+── 图标栏两级（项目 / 项目内功能） ──
+  ✅ 图标栏条目都声明了合法 group
+  ✅ 竖栏从 ia.js 引入归组数据（不再自留第二份名单）
+  ✅ 项目层导航从 ia.js 引入同一份归组数据（两处不会漂移）
+  ✅ 骨架 AppIconbar 声明了类别 files
+  ✅ 骨架 AppIconbar 声明了类别 knowledge
+  ✅ 骨架 AppIconbar 声明了类别 collab
+  ✅ 骨架 AppIconbar 声明了类别 ai
+  ✅ 骨架把 global / system 两组独立于类别渲染
+  ✅ 未选项目时二级分组整段隐藏（没有「个人网盘」味的平铺）
+  ✅ 类别按手风琴开合（开一个关其它）
+  ✅ 二级条目容器有折叠动画（max-height 过渡）
+  ✅ 图标栏只显示图标：一级 / 二级都用图标位渲染
+  ✅ 图标栏不再渲染文字标签（含骨架上残留的旧样式）
+  ✅ 项目选择已移出图标栏（改由顶栏「欢迎 + 项目下拉」承担）
+  ✅ 图标栏每个可点图标各带一条悬停提示与无障碍名（6 个按钮 / 6 条 title / 6 条 aria-label）
+  ✅ 图标栏宽（62px）大于图标（42px），展开动画 / 发光不被裁切
+  ✅ 二级条目收进同一块抽屉底板（同组共用背景，不会与下一组串味）
+  ✅ 抽屉底板自带底色（同一组共用它的底）
+  ✅ 展开的把手沿开口上缘陷入（内投影），与底板合成一口抽屉
+  ✅ 类别把手与抽屉同宽（46px），拼成一口完整抽屉
+  ✅ 常态按钮是「突起」的浮雕投影
+  ✅ .abar-item 自身是定位锚（角标 absolute 以它为准，否则会飞到栏外）
+  ✅ 选中按钮是「按下」的浮雕投影（状态只靠投影区分）
+  ✅ 不再有外框发光线条 / 左侧发光指示条（选中只改投影）
+  ✅ 突起 = 外部投影、按下 = 内投影，两者不同（不可能混用同一个值）
+  ✅ .abar-head 近似方形（46×44，宽高比 1.05）
+  ✅ .abar-item 近似方形（42×42，宽高比 1.00）
+  ✅ .abar-drawer .abar-item 近似方形（38×36，宽高比 1.06）
+  ✅ .abar-head 图标与容器成比例（22px / 44px = 50%）
+  ✅ .abar-item 图标与容器成比例（18px / 42px = 43%）
+  ✅ .abar-drawer .abar-item 图标与容器成比例（16px / 36px = 44%）
+  ✅ 欢迎按钮的图标有独立置位（不跟正文一起缩到 13px）
+  ✅ 欢迎按钮常态 = 图标栏同款「突起」投影（两处按钮同一家族）
+  ✅ 欢迎按钮选中 = 图标栏同款「按下」投影（不再用底色 + 描边）
+  ✅ 欢迎按钮选中态不再靠填充底色区分（与图标栏口径一致）
+  ✅ 欢迎按钮图标（18px）大于正文（13px），emoji 不再被正文压小
+
+── 使用说明（悬停气泡 + 站内文档路由） ──
+  ✅ shell 注册 /privhub/api/help 只读说明路由
+  ✅ 说明路由先校验登录（未登录 401），不是裸奔
+  ✅ 说明文件名限 .md（禁单层以外的名字，防穿越）
+  ✅ 说明路由用 realpath 复核落点（防 junction / symlink 逃逸）
+  ✅ 带 desc 的图标栏条目都指向一份说明文档（NN-标题.md）
+  ✅ 骨架 nav 有 helpDoc 状态（说明弹层数据源）
+  ✅ 骨架 nav.openHelp 拉取 /privhub/api/help 并展示
+  ✅ 骨架自带极简 markdown 渲染（说明文档按 md 写）
+  ✅ 骨架渲染说明弹窗正文（.ph-doc）
+  ✅ 图标栏定义 showHelp（悬停弹说明气泡）
+  ✅ 图标栏定义 openHelpDoc（点「查看完整说明」跳文档）
+  ✅ 气泡样式类 ph-help 存在（teleport 到 body 的自定义气泡）
+
+── 页内功能说明小标 <ph-help> ──
+  ✅ 骨架注册了全局组件 ph-help（各页 <ph-help> 才有实体）
+  ✅ 小标与悬浮窗样式齐全（.ph-hb / .ph-hb-pop）
+  ✅ 组件 props 含 title / doc（点开有标题，能跳说明文档）
+  ✅ 有页面用上了功能说明小标（privhub-task-board）
+  ✅ 每个 <ph-help> 都指向一份命名合规的说明文档（NN-标题.md）
+
+── 前端模块化契约 ──
+  ✅ privhub-files-explorer-v3 client 已按职责拆分（18 个模块文件）
+  ✅ privhub-files-explorer-v3 入口只做装配（55 行，不再堆实现）
+  ✅ privhub-files-explorer-v3 入口不含任何组件模板（界面实现都在各自模块里）
+  ✅ privhub-files-explorer-v3 模块只引用同目录文件（拆出来的东西都留在插件内）
+  ✅ privhub-files-explorer-v3 模块依赖无环
+  ✅ privhub-files-explorer-v3 职责模块齐全（13 个）
+  ✅ privhub-admin-console client 已按职责拆分（19 个模块文件）
+  ✅ privhub-admin-console 入口只做装配（27 行，不再堆实现）
+  ✅ privhub-admin-console 入口不含任何组件模板（界面实现都在各自模块里）
+  ✅ privhub-admin-console 模块只引用同目录文件（拆出来的东西都留在插件内）
+  ✅ privhub-admin-console 模块依赖无环
+  ✅ privhub-admin-console 职责模块齐全（15 个）
+  ✅ 插件目录内无自建整页 HTML（骨架是唯一主界面）
+  ✅ 插件不再借用 explorer-v3 的 DOM 类名（FE-06）
+  ✅ office2 预览 iframe 带 sandbox 属性（S15）
+  ✅ S15：sandbox 保留渲染与本文件读取所需能力（allow-scripts / allow-same-origin）
+  ✅ S15：sandbox 未误伤工具条下载与 confirm（缺一即静默坏功能）
+  ✅ S15：sandbox 不放行表单外提与顶层导航（恶意文档最实用的外泄/劫持路径）
+
+── Q4 双链 ID 化契约 ──
+  ⏭️  [[…]] 声明方已归档、不计入覆盖：plugins/privhub-files-wiki/client/index.js, plugins/privhub-svc-links/src/linkparse.ts
+  ✅ 全仓只有权威定义 + 前端渲染器声明 [[…]] 正则（实测：plugins/privhub-files-edit-md/client/index.js）
+  ✅ 1 处 [[…]] 字面量与权威定义一字不差
+  ⏭️  跳过 Q4 双链服务接线契约：privhub-svc-links 已归档
+  ✅ 引用 ctx.dup 的插件都在 inject 里声明了 'dup'
+  ✅ 上传查重索引落在 data/dup-index.json（派生数据，损坏即隔离存证）
+  ✅ main.ts 的 CORE_PLUGINS 登记了 privhub-svc-dup
+  ✅ main.ts 挂载 svcDup（L2 服务，早于 files 上传路由消费）
+  ✅ 管家车道开关全部登记在功能权限表
+  ✅ 管家总开关默认 write（车道的真正闸门是钥匙本身，开关是给"关"用的）
+  ⏭️  跳过管家车道实现契约：plugins/privhub-files-agent/src/index.ts 已归档
+  ⏭️  跳过 AI 写作助手动作表契约：privhub-svc-model / privhub-svc-rag 已归档
+  ✅ ai.write 登记在功能表且默认 read（新增用户侧功能，可关）
+  ✅ 编辑器客户端调用写作接口
+  ✅ 编辑器按 ai.write 开关决定 AI 按钮是否出现
+  ✅ 结果写回走原生撤销栈（CodeMirror replaceSelection / textarea insertText）—— Ctrl+Z 可撤
+
+========================================================
+  交付完整性：199 通过 / 0 失败
+  提示：部署包落后 9 个文件 —— 发布时用 --release 强制校验
+========================================================
+══ 首次部署回归（5 轮，每轮清空数据后冷启动）══
+
+  ✅ 第 1 轮：启动成功 / 密钥 32B=true / 目录=true / 默认账号登录=true
+  ✅ 第 2 轮：启动成功 / 密钥 32B=true / 目录=true / 默认账号登录=true
+  ✅ 第 3 轮：启动成功 / 密钥 32B=true / 目录=true / 默认账号登录=true
+  ✅ 第 4 轮：启动成功 / 密钥 32B=true / 目录=true / 默认账号登录=true
+  ✅ 第 5 轮：启动成功 / 密钥 32B=true / 目录=true / 默认账号登录=true
+  ✅ 5 轮全新部署全部成功启动（无偶发失败）
+
+── 密钥稳定性（重启不得换密钥，否则旧数据永久无法解密） ──
+  ✅ 重启后密钥保持不变（同一数据目录）
+
+── 首次启动即加密 ──
+  ✅ 新建的 users.json 即为密文（实际开头 "PHENC1"）
+
+── 装配扫描根不对须告警（GC-01）──
+  ✅ 扫描根不存在时给出明确告警（不再是零日志的静默失败）
+
+========================================================
+  首次部署回归：4 通过 / 0 失败
+========================================================
+══ 存储根配置 / 密钥安全回归 ══
+
+— 1. 显式配置系统数据根 + 独立文件库根 —
+  ✅ 服务在分裂三根配置下启动成功
+  ✅ 切流前存储自检通过
+  ✅ 文件库根被正确识别（1 个项目）
+  ✅ 自检回报的库根 = 显式配置的目录
+
+— 2. scripts/verify-store.mjs 只读体检 —
+  ✅ 体检命令退出码 0
+  ✅ 体检结果：库可见且项目数=1
+
+— 2b. config/store.json 配置（更新/回滚不会覆盖）—
+  ✅ 只靠 config/store.json 即可启动（不设 PRIVHUB_DATA_* 环境变量）
+  ✅ 配置文件里的 dataFiles 生效（库根 = 外部目录）
+  ✅ 配置文件模式下仍能看到外部项目（1 个）
+
+— 2c. store.json 带 UTF-8 BOM 也能启动 —
+  ✅ 带 BOM 的 store.json 不被当成坏配置（进程未退出）
+  ✅ BOM 配置下库根仍然正确（1 个项目）
+
+— 3. 已有密文 + 缺少 secret.key：拒绝生成新密钥 —
+  ✅ 首轮启动已生成系统数据根下的 secret.key
+  ✅ 系统账号文件确为密文（PHENC1）
+  ✅ 缺少密钥时进程拒绝启动（退出）
+  ✅ 日志明确拒绝自动生成新密钥
+  ✅ 没有偷偷生成新的 secret.key
+  ✅ verify-store 在缺密钥时报退出码 1
+
+— 4. 显式库根不存在：拒绝启动 —
+  ✅ 库根不存在时进程退出
+  ✅ 错误信息明确指出库根不存在
+
+— 4b. 严格模式 + 空库：拒绝启动（不再给空库假象）—
+  ✅ 严格模式下空库进程退出
+  ✅ 错误信息说明是严格模式拒绝了空库
+
+— 5. 源码去盘符化 —
+  ✅ src/main.ts 不存在 E:\privhub-data 之类的硬编码
+  ✅ src/main.ts 使用统一的存储根解析模块
+
+— 6. 破坏性操作守卫：回收站根 == 配置库根 —
+  ✅ （REQ-5）服务启动成功
+  ✅ （REQ-5）自检回报 trash 一致性段
+  ✅ （REQ-5）回收站落在配置库根内 → 守卫通过
+  ✅ （REQ-5）回收站目录 = <库根>/.trash
+  ✅ （REQ-5）守卫探针执行成功
+  ✅ （REQ-5）根一致时守卫放行
+  ✅ （REQ-5）根不一致时守卫拒绝
+  ✅ （REQ-5）拒绝理由说明了根不一致
+
+— 7. 首次以蓝绿启动：沿用现有单进程实例的根 —
+  ✅ （REQ-6）adopt-legacy --dry-run 执行成功
+  ✅ （REQ-6）--dry-run 不写 config/store.json
+  ✅ （REQ-6）adopt-legacy 执行成功
+  ✅ （REQ-6）写入了 config/store.json
+  ✅ （REQ-6）系统数据根沿用 <home>
+  ✅ （REQ-6）文件库根沿用 <home>/data-files
+  ✅ （REQ-6）已有 store.json 时不再改动
+  ✅ （REQ-6）库在别处时命令仍正常返回
+  ✅ （REQ-6）库在别处时明确说明不会猜库根
+  ✅ （REQ-6）库在别处时不写一个猜出来的 store.json
+
+结果：41 通过 / 0 失败
+══ A 批修复常驻断言（A1/A2/A3/A4/A5，隔离实例，不碰真实数据）══
+  ✅ 隔离实例就绪（端口 3195，945ms）
+  ✅ 管理员登录成功（取会话令牌）
+
+── A1 RAG 检索/问答入口可用（不再抛 Cannot access）──
+  ❌ 检索接口正常作答（HTTP 404 not found）
+  ✅ 检索响应不含“Cannot access 'manifest' before initialization”
+  ❌ 检索返回结构化结果 ok=true 且 hits 是数组（空库时为空数组，不是报错）
+  ❌ 问答接口返回 200（修复前是必现 400，实际 404 not found）
+  ❌ 问答返回 answer 字段（空语料时给出“未找到资料”的明确答复，而不是报错）
+  ✅ 问答响应不含 TDZ 错误字符串
+
+── PLAN-06 流式问答（同一路由开关 / 帧契约 / 老路径不变）──
+  ❌ 流式分支同样先鉴权（未登录 404）—— 流式没有绕过任何一道门
+  ❌ 流式分支同样只接受 POST（GET 得 404）
+  ❌ 流式分支同样校验 question 必填（实际 404）
+  ✅ 空问题走的是 JSON 报错，不会误开了一个 SSE 流
+  ❌ （对照）非流式仍是 JSON：ok=true
+  ❌ （前置）上传的文档已进入语料且可被检索（命中 0 条）—— 否则下面的增量断言测不到模型输出
+  ❌ （前置）模型配置为 mock（离线，跑的是真代码路径而非桩）
+  ❌ 流式请求返回 200（实际 404）
+  ❌ 帧序列含 sources / delta / done（实测 （无帧））
+  ❌ 来源帧在正文之前 —— 界面可以先显示「引用了哪几篇」，不必等正文生成完
+  ✅ done 是最后一帧（客户端据此收尾）
+  ❌ 来源帧带回了检索到的出处（0 条）
+  ✅ 出处的 project/path 结构完整（界面要能显示并据此跳转）
+  ❌ 模型输出被切成多个增量帧逐块送出（实测 0 帧）—— 一次性吐完就不叫流式了
+  ❌ 增量拼起来有正文（0 字）
+  ❌ done 的完整答案与全部 delta 拼接逐字一致（客户端可以放心用增量渲染，无需事后校准）
+  ❌ 非流式与流式对同一个问题给出同一份答案（两条路径共用同一段检索与组包）
+
+── W-B/§1.7 检索方式如实上报（无向量索引 → 关键词）──
+  ❌ 未建向量索引时检索方式标为 keyword（实测 null）—— 不冒充混合检索
+  ❌ 并说明了降级原因（「null」）
+  ❌ 降级不影响关键词通道：同一问题仍能命中语料
+  ❌ 流式问答也上报检索方式（retrieval 帧 mode=undefined）
+  ❌ retrieval 帧落在 sources 之后、delta 之前（来源先可见，标注不必等正文）
+  ❌ done 终帧同样带上检索方式（网关吃掉 retrieval 帧时的兜底信息源）
+  ❌ 空语料的非流式答复也带 mode ——「找不到」同样要能区分「真没有」与「通道没起来」
+  ❌ （前置）触发向量化（mock 嵌入，离线可跑）
+  ❌ （前置）向量索引已建成（dims=null，state=null）
+  ❌ （前置）向量化未在预期时间内建成索引，hybrid 断言无法执行
+
+── W-B/§1.6 多轮对话（历史进 messages、不进检索）──
+  ❌ （前置）对话通道指向本测试进程内的假上游（能抓到请求体）
+  ❌ （前置）第一轮问答走到了假上游
+  ❌ 无历史时只发 system + 本轮（实测 0 条）
+  ❌ 第二轮问答成功
+  ❌ 第一轮的助手回答确实进了发给模型的消息（「那它…」的指代有得可解）
+  ❌ 第一轮的用户问题也一并带上
+  ❌ system 仍在最前、本轮问题仍在最后 —— 历史是**夹**在中间，原有次序没被打乱
+  ❌ 超量历史不会让问答失败
+  ❌ 历史被截到最近 6 条（实测 0 条）
+  ❌ 截断保留的是**最近**的几条而不是最旧的（实测 （无））
+  ❌ 带脏历史条目时问答照常成功（脏数据只被丢弃，不连累本轮）
+  ✅ 客户端送来的 system 角色被丢弃 —— 历史通道不能变成注入系统提示的入口
+  ✅ 非字符串内容被丢弃
+  ❌ 干净的那条历史保留了下来
+  ❌ 整轮里只有一条 system（没被历史顶掉或叠加）
+  ❌ （前置）模型指向一个必然连不上的地址
+  ❌ 模型连不上时回 error 帧且有可读原因（实测「」）
+  ✅ 出错时不发 done —— 免得客户端把「中途失败」当成「已经答完」
+  ❌ 出错也保持 HTTP 200：流已经开了头，错误只能走帧内通道（这是 SSE 的固有形状）
+     [实测] 空语料流式帧=（无）｜有语料增量帧=0｜正文=0 字
+
+── §1.8 AI 写作助手（动作清单 / 鉴权 / 非法输入 / 正文回填）──
+  ❌ 动作清单接口可用（HTTP 404）
+  ❌ 清单含润色与自定义（实测 （空））
+  ✅ 每个动作都带 id / title / group（界面要按 group 分栏）
+  ❌ 写作接口先鉴权（未登录 404）
+  ❌ 未知动作被拒（404）—— 不静默放行成「乱改一通」
+  ❌ 空正文被拒（404）
+  ❌ 润色请求拿到了模型输出（实测「」）
+  ❌ 输出里同时含模型回显与**被处理的正文** —— 证明正文确实进了模型（不是空手返回）
+  ❌ 自定义动作把用户填的指令也送进了模型
+
+── D13 明文系统数据：启动可见 / 管理端可迁 / 迁后真加密 ──
+  ✅ 启动时把「仍有明文落盘」写进了 data/logs 日志（含具体文件名）—— 运维查得到
+  ✅ 告警里带着下一步动作（管理端该调哪个接口），而不是只喊一声
+  ✅ 未登录查看明文清单被拒（实际 401）
+  ✅ 管理员可查看明文清单（HTTP 200）
+     [诊断] 明文清单：["legacy-plain.json"]
+  ✅ 清单里带上了「加密是否启用」—— 未启用时迁移无意义，先说清楚
+  ✅ 清单里点名了 legacy-plain.json（共 1 个）
+  ✅ 清单只给文件名、不给绝对路径（盘符与目录结构对管理员判断这件事没有帮助）
+  ✅ 普通用户执行迁移被拒（实际 403）
+  ✅ 普通用户查看明文清单也被拒（实际 403）
+  ✅ 管理员迁移成功（migrated=1）
+  ✅ legacy-plain.json 的逐文件结果是 migrated（migrated）
+  ✅ 结果里回报了备份文件名（legacy-plain.json.plain-20261203-094339.bak）—— 出问题知道去哪找原文
+  ✅ 迁移后磁盘上是 PHENC1 密文（宿主机直接读不到原文了 —— 这才是迁移的目的）
+  ✅ 备份文件与迁移前的原文逐字节一致（明文存证留住了）
+  ✅ 再迁一次不会重复动（migrated=0）
+  ✅ 迁移后「待迁移系统数据」清单归零（剩余 0 个）—— 界面上「还有几个明文」会消失
+  ✅ 迁移留下了审计记录（1 条，点名了具体文件）
+  ✅ 审计记录记下了操作人 —— 不是一个匿名的「系统」动作
+
+── A3 点开头名字：建不成（而不是建成了看不见）──
+  ✅ 上传 .A3隐藏.txt 被明确拒绝（实际 400 "文件名无效或过长"）
+  ✅ 新建 .A3隐藏目录 被明确拒绝（实际 400）
+  ✅ 普通名字仍可正常上传（拒绝点开头没有误伤正常名）
+  ✅ 普通文件在列表里可见（证明“建得成”与“看得见”仍一致）
+  ✅ 点开头名字没有出现在列表里（拒绝在前，不会产生“看不见的文件”）
+
+── A4 同名上传不再静默覆盖（明确失败 + 原文件不被改动）──
+  ✅ 首次上传成功
+  ✅ 同名第二次上传被明确拒绝（实际 409 "同名文件已存在：A4同名.txt"）
+  ✅ 原文件内容未被改动（仍是 FIRST-VERSION，实际 "FIRST-VERSION"）
+
+── A2 摄取队列抛错后：服务不死 / 日志有记录 / 队列继续工作 ──
+  ✅ 故障注入前：普通上传正常（队列原本可用）
+  ✅ 注入开关期间：上传接口本身仍成功（摄取是异步的，不该拖住上传）
+  ❌ 注入标记已被消费（一次性语义成立）
+     [诊断] 语料 manifest 是否存在：false
+  ✅ 摄取抛错后服务仍存活（进程未退出，HTTP 仍能答）
+  ❌ 摄取异常已落进系统日志（data/logs/privhub-YYYY-MM-DD.log）
+  ❌ 失败计数已暴露给运维（rag/status.ingestQueue.errors=null）
+  ✅ 抛错之后：普通上传仍然成功（队列没有被卡死）
+  ✅ 队列继续工作的前后两个文件都在盘上（A2正常前.txt / A2正常后.txt）
+  ❌ rag/status 正常（队列失败不阻断其它接口）
+
+── A5 全站唯一兜底 catch 必须留证（真实 WebServer + 必抛错路由）──
+  ✅ 必抛错路由返回 500（响应行为保持不变，实际 500）
+  ✅ 异常已落进日志文件（含本次异常标识）
+
+========================================================
+  A 批修复断言：44 通过 / 56 失败
+========================================================
+  ⏭️  跳过：privhub-svc-model 已归档（G:\program\dsh-SQL\privhub\plugins\privhub-svc-model\src\index.ts 不存在）
+  ⏭️  跳过：privhub-svc-links 已归档（G:\program\dsh-SQL\privhub\plugins\privhub-svc-links\src 不存在）
+
+── 1. 三层指纹：原始 / 规范化 / MinHash ──
+  ✅ 相同字节 → 相同原始哈希（64 位十六进制）
+  ✅ 相同文本 → 相同规范化哈希与 MinHash 签名
+  ✅ size = 字节数
+  ✅ CRLF 与 LF 的原始哈希不同（字节确实不同）
+  ✅ ★ CRLF 与 LF 的规范化哈希相同（换行不同不算不同内容）
+  ✅ 含 NUL 的二进制只算原始哈希（无 n/s）
+  ✅ 超过 NEAR_MAX_BYTES 只算原始哈希（大文件不进内存）
+  ✅ normalizeText：CRLF 归一 + 压缩空行 + 去首尾空白
+  ✅ 过短文本不算 MinHash（无统计意义）
+  ✅ 够长的文本给出 16 特征签名
+  ✅ 同一文本的签名一致率 = 1
+  ✅ banding 出 4 个桶键
+  ✅ normalizeStore(null) → 空表
+  ✅ 形状裁决：只留合法条目（实测 2）
+  ✅ 签名被截到 16 特征（防病态超长签名）
+
+── 2. 登记 + 查重 + 改名跟随（挂真实 DupService） ──
+  ✅ 进程内挂出真实 DupService（用的就是生产代码本体）
+  ✅ 登记一条
+  ✅ ★ 同内容查到已有的一份（验收："同一文件传两次"）
+  ✅ 命中项回带字节数（界面据此说明"大小一致"）
+  ✅ 同一个路径不把自己算成重复（重传同名走 409 那层）
+  ✅ 不同内容不误报
+  ✅ ★ 跨项目不外泄（别的项目里同内容不提示）
+  ✅ ★ CRLF 版本的同一文档也能命中（走规范化哈希）
+  ✅ ★ 高度相似（共享 40 行）的两篇报进 near
+  ✅ 相似度 ≥ 阈值 0.9（实测 1）
+  ✅ 近似但不是一字不差 ⇒ 不进 exact（两类不能混）
+  ✅ ★ 改名后命中指向新路径（否则提示会指向一个不存在的路径）
+  ✅ 删除后不再提示（别把"与已进回收站的文件重复"当成重复）
+  ✅ 覆盖登记后旧指纹不再命中（不留指向同一路径的幽灵桶）
+  ✅ 覆盖登记后新指纹命中
+  ✅ flush 把索引落盘
+  ✅ 重启后索引仍在（落盘生效）
+
+── 3. 索引损坏：拒写、不覆盖、不挡上传 ──
+[dup] 上传查重索引读取失败（写入已拒绝，避免覆盖）：系统数据文件已损坏，为避免覆盖已中止本次操作：dup-index.json（JSON 解析失败：Expected property name or '}' in JSON at position 2 (line 1 column 3)）。原内容已隔离保存为 dup-index.json.corrupt-5343b891.bak。请人工修复，或确认可丢弃后删除该文件再重试；处理前请勿让它被覆盖。
+  ✅ 损坏被识别（stats.corrupt）
+  ✅ 损坏后内存功能照常（索引是派生数据，不挡任何上传）
+  ✅ 损坏后 flush 被拒（不会把可能可恢复的原文覆盖掉）
+
+── 4. 功能开关：两个新功能已登记且默认值符合口径 ──
+  ✅ dup.prompt 已登记（上传期重复提示）
+  ✅ dup.prompt 普通用户默认「只读」（新增功能，用户侧默认可用、可关）
+  ✅ dup.near.delete 已登记（近似/版本族可勾选删除）
+  ✅ dup.near.delete 普通用户默认「不可用」（危险的写能力默认关）
+  ✅ 管理员对 dup.near.delete 恒为 write
+
+✅ dup-upload：通过 40 / 失败 0
+  ✅ 进程内挂载出真实的 StorageService（用的就是生产代码本体）
+  ✅ 加密处于启用状态
+[volumes] 已自动登记库根卷：G:\program\dsh-SQL\privhub\tests\.testroot-migrate\data-files（id=V0000000000000000000000000000000）
+  ✅ 启动时报告「仍有文件以明文落盘」—— 不静默（这是 D13 的可见性那一半）
+  ✅ 告警里点名了具体是哪些文件
+  ✅ 告警里给出下一步动作（管理员该怎么做），而不是只喊一声
+  ✅ 告警里**没有**密钥文件 —— 它根本不该进入「待迁移」这一步
+
+── 1. 扫描：只列该迁的，不列危险品 ──
+  ✅ 扫出顶层明文系统数据文件（实测 comments.json, doc-1.json, invites.json, invites.json.plain-20261120-000000.bak, notes.json）
+  ✅ 缺陷 3.1：子目录系统数据（data/doc-versions/）也被递归扫出
+  ✅ 缺陷 3.1/3.2：迁移明文备份（*.plain-*.bak）出现在扫描结果里
+  ✅ 预置孤儿 tmp 已被启动清理删掉（缺陷 3.3 行为：挂载即清，清单里不留 tmp）
+  ✅ 密钥文件不在待迁移清单里
+  ✅ 审计文件不在待迁移清单里
+  ✅ 日志不在待迁移清单里
+  ✅ git 备份内部文件不在待迁移清单里
+  ✅ kind 归类正确：bak=1 个（缺陷 3.1）
+  ✅ 每个结果都带 kind 字段（json/bak/tmp 三类）
+
+── 2. 守卫：四类危险文件必须「拒绝 + 说明原因」，不是静默跳过 ──
+  ✅ 拒绝 secret.key 并说明原因（「这是密钥文件，加密它等于让所有密文永久不可恢复」）
+  ✅ 拒绝 audit.jsonl 并说明原因（「这是审计文件（自有 PHAUD1 加密块格式），再包一层 PHENC1 后 auditScan 读不出任何块」）
+  ✅ 拒绝 privhub-2026-01-01.log 并说明原因（「应用日志是明文追加的，加密后会与后续追加内容混成乱码」）
+  ✅ 拒绝 HEAD 并说明原因（「这是 git 仓库内部文件，加密会毁掉自动备份」）
+  ✅ 密钥文件的拒绝理由是「加密它等于让所有密文永久不可恢复」这类
+  ✅ 审计文件的拒绝理由点名了自有块格式（PHAUD1 vs PHENC1）
+  ✅ 密钥文件内容**没被动过**（这条不过就是灾难）
+  ✅ 审计文件仍是 PHAUD1 原样（没有被套一层 PHENC1）
+  ✅ 日志文件仍是明文追加可读的原样
+  ✅ 库根之外的路径拒绝迁移并指出当前根（实测 refused：目标不在当前配置的系统数据根下（G:\program\dsh-SQL\privhub\tests\.testroot-migrate\data），拒绝迁移；请先确认 PRIVHUB_DATA_ROOT / config/store.json 的 dataRoot 是否指对了库）
+  ✅ 库根之外的文件原样未动
+  ✅ `data/logs-extra/` 不被当成 `data/logs/` 误拒（实测 migrated）—— 前缀比较必须带分隔符
+
+── 3. 迁移：先备份、原子写、回读校验 ──
+  ✅ 三个明文系统数据文件都被迁移（顶层 2 + 子目录 doc-1；实测 comments.json=migrated, doc-1.json=migrated, invites.json=migrated, notes.json=already-encrypted）
+  ✅ logs-extra 的 notes.json 在前面已被迁过，这里如实回 already-encrypted（快照是迁移前取的，幂等兜底）
+  ✅ 迁移后文件头是 PHENC1（真的变成密文了，不是写了个空壳）
+  ✅ 透过 ctx.storage 读回来内容**逐字一致**（迁移没有动数据）
+  ✅ 迁移前留了明文备份（要改的是最后一份旧数据，不能只靠运气）
+  ✅ 备份内容与迁移前原文件**逐字节一致**
+  ✅ 备份名可辨认（实测 comments.json.plain-20261203-094351.bak）
+  ✅ 现在直接读磁盘已看不到原文（宿主机上不可直接读 —— 这才是迁移的目的）
+  ✅ 免登录邀请码文件迁移后内容不变、已加密
+  ✅ 重复迁移是幂等的（回 already-encrypted，不会又套一层）
+  ✅ 迁移后扫描只剩 .bak 备份（系统数据 json 全部归零；备份不走迁移口径）
+
+── 4. 明文备份：可列举、可显式清理、拒绝越界删除 ──
+  ✅ listPlainBackups 收齐 5 个备份（预置 1 + 四次迁移产生 4：顶层2+doc-1+logs-extra；实测 5：comments.json.plain-20261203-094351.bak, doc-1.json.plain-20261203-094351.bak, invites.json.plain-20261120-000000.bak, invites.json.plain-20261203-094351.bak, notes.json.plain-20261203-094351.bak）
+  ✅ 备份条目带体积与时间
+  ✅ 越界路径与非备份名的删除请求全部被拒（防误删硬闸）
+[storage] 已删除明文迁移备份：G:\program\dsh-SQL\privhub\tests\.testroot-migrate\data\comments.json.plain-20261203-094351.bak
+[storage] 已删除明文迁移备份：G:\program\dsh-SQL\privhub\tests\.testroot-migrate\data\doc-versions\doc-1.json.plain-20261203-094351.bak
+[storage] 已删除明文迁移备份：G:\program\dsh-SQL\privhub\tests\.testroot-migrate\data\invites.json.plain-20261120-000000.bak
+[storage] 已删除明文迁移备份：G:\program\dsh-SQL\privhub\tests\.testroot-migrate\data\invites.json.plain-20261203-094351.bak
+[storage] 已删除明文迁移备份：G:\program\dsh-SQL\privhub\tests\.testroot-migrate\data\logs-extra\notes.json.plain-20261203-094351.bak
+  ✅ 无参删除清掉全部备份（实测删了 5 个）
+  ✅ 清理后备份清单归零
+
+── 5. 孤儿 tmp：启动清理删别人的，不删本进程的 ──
+[storage] 启动清理：已删除 1 个残留临时文件：sessions.json.12345.deadbeef.tmp
+  ✅ cleanupOrphanTmp 删掉了孤儿 tmp（实测 1 个）
+  ✅ 别人的 pid（12345）残留被删
+  ✅ 本进程 pid（38948）正在写的 tmp **没被误删**
+  ✅ tmp 清完后扫描归零 —— 界面上的「还有几个明文」会归零
+
+── 4. 失败路径：回读不过就还原明文 ──
+  ✅ （自证）回读确实被调用了 1 次 —— 否则下面这条是假绿
+  ✅ 回读不一致 → 报 failed（不假装成功）
+  ✅ 失败原因说清了是回读校验（实测「迁移失败已回滚：回读确认加密形态失败」）
+  ✅ 并且说明了「已还原明文 / 已回滚」—— 让调用方知道原文件现在是什么状态
+  ✅ 失败后文件**回到明文状态**（没有留下半截密文）
+  ✅ 失败后内容与迁移前逐字节一致（数据没丢）
+
+── 6. 加密关闭：拒绝而不是「假装迁了」 ──
+[storage] 文件库明文模式已开启：G:\program\dsh-SQL\privhub\tests\.testroot-migrate\data-files 下的用户文件**不再加密**（系统 JSON 与审计块仍加密）。确认这是预期配置。
+  ✅ 加密未启用时拒绝迁移并说明原因（实测 refused：加密未启用（storage.enabled=false），迁移无意义）
+  ✅ 加密未启用时文件内容原样未动
+     [实测] data/ 下剩 0 个 .plain-*.bak 备份（已在测试中走 deletePlainBackups 显式清理）
+
+========================================================
+  系统数据迁移回归：56 通过 / 0 失败
+========================================================
+
+── 1. 「还没有数据」与「数据坏了」必须分开 ──
+  ✅ 文件不存在 → 返回 fallback（合法的「还没有数据」）
+  ✅ 文件不存在时不会去隔离什么（没有误报）
+  ✅ 空文件 → 返回 fallback（历史实现用空串表示空数据，保持兼容）
+  ✅ 只有空白字符的文件同样视作「没有数据」
+  ✅ 空文件不被当作损坏（阴性对照：不能什么都拒绝）
+  ✅ 合法 JSON → 原样读出（含中文）
+
+── 2. 损坏：报错 + 逐字节隔离存证 ──
+  ✅ 损坏的 JSON → 抛错，而不是回退成空对象
+  ✅ 错误带 `userVisible` 标记（兜底 catch 据此把原因回给客户端，而不是 `internal server error`）
+  ✅ 错误文案说清了是「损坏」（实测「系统数据文件已损坏，为避免覆盖已中止本次操作：broken.json（JSON …」）
+  ✅ 错误文案点名了是哪个文件（运维要能直接找到它）
+  ✅ 错误文案不含完整磁盘路径（回给客户端的东西不泄露宿主目录结构）
+  ✅ 隔离文件真的落在磁盘上
+  ✅ 隔离文件与损坏原文**逐字节一致**（存的是证据，不是转述）
+  ✅ 隔离文件按内容哈希命名（实测 broken.json.corrupt-a0ad7562.bak）
+  ✅ 原文件原地不动（只读不写，交给人来处置）
+  ✅ 损坏同时进了日志（console.error）—— 不静默
+
+── 3. 重复读不堆垃圾 ──
+  ✅ 第二次读同一份损坏 → 指向同一份存证
+  ✅ 同一份损坏内容只隔离一次（实测 1 个 .bak）
+  ✅ 内容变了 → 另存一份（不会把新证据覆盖到旧存证上）
+
+── 4. 形状校验：读得出来但「不是这个存储该有的样子」也算坏 ──
+  ✅ 顶层 null 视为损坏（本模块服务的都是对象/数组形状的存储）
+  ✅ check() 判形状不符 → 同样隔离 + 抛错（不静默把对象当数组用）
+  ✅ check 显式接受 null 时正常返回 null（阴性对照：不能把合法状态误判为损坏）
+  ✅ 被 check 放行的 null 不会被隔离
+
+── 5. 解密/IO 失败：拿不到文本也要留证据 ──
+  ✅ 读/解密失败 → 抛错（而不是回退成空对象）
+  ✅ 错误文案说明是「读不出来/解不开」这一类（与「JSON 语法错」可区分）
+  ✅ 此时隔离的是**磁盘原始字节**（密文解不开也一样留证，不放过）
+  ✅ existsSync 之后文件消失（ENOENT 竞态）→ 按「没有数据」处理，不误报损坏
+  ✅ 竞态不产生隔离文件
+
+── 6. 宽容版只给「可重建的派生数据」用 ──
+  ✅ 宽容版损坏时不抛错，返回 fallback（派生数据可重建，不值得中断功能）
+  ✅ 但**一样落存证**（宽容 ≠ 放过）
+  ✅ 并且一样进日志（宽容只影响「要不要中断」，不影响「要不要留痕」）
+
+── 7. 「内存里缓存了一份」的服务：写回前必须自查 ──
+  ✅ 自知健康时放行（阴性对照：不能把正常写入也拒了）
+  ✅ 自知此前读坏 → 抛带 userVisible 的错（HTTP 层会把原因回给客户端）
+  ✅ 拒绝文案点名文件并说明「写入已被拒」（实测「acl.json 此前被检测为损坏（已隔离存证）。为避免把可…」）
+  ✅ 并且告诉运维修好之后要重启服务（否则他会在原地反复试）
+  ✅ msgOf 把 Error / 非 Error 都取成可读文本
+
+── 8. 端到端：启动前就损坏的文件（内存缓存型服务）──
+  ✅ 隔离实例在 3198 上就绪（数据文件损坏也不该阻止服务启动 —— 否则运维连修都没法修）
+  ✅ 启动期没有任何插件加载失败（实测 stderr 干净）
+  ✅ 管理员登录拿到 token
+  ❌ 阴性对照：未被破坏的 invites.json 照常读出 200（证明下面那几条不是「什么都拒」）
+
+  · ACL 规则文件（启动读进内存，之后按需写回）
+  ❌ 未登录访问管理接口被拒（实际 404）
+  ✅ ACL 写回被拒（实际 500，信封 ok:false）
+  ✅ 拒绝原因点名 acl.json 且说明是「写入已拒绝」（实测「acl.json 此前被检测为损坏（已隔离存证）。为避免把可能还能恢…」）
+  ✅ 不是笼统的 internal server error —— 运维/用户看得到真实原因
+  ✅ 损坏的 acl.json 盘上内容**分毫未动**（这才是这条修复的全部意义）
+
+  · 模型配置（含接口密钥）
+  ❌ 读路径照常工作：损坏的配置显示为「未配置」（读不崩，写才拒）
+  ❌ 模型配置写回被拒（实际 404）
+  ❌ 拒绝原因点名 model.json 且说明是「写入已拒绝」（实测「…」）
+  ✅ 本来要连带密钥一起被覆盖的 model.json **一字未改**
+
+  · 任务看板（形状不符也算损坏）
+  ❌ 看板读取报错而非静默回默认空板（实际 200）
+  ❌ 原因点名是哪个项目文件、并说清是「形状不符」（实测「…」）
+  ✅ 形状不符的看板文件原地不动
+  ❌ 并且留了一份逐字节存证（形状不符也是损坏，不是「空看板」）
+
+  · 启动期损坏已经进了运维能看的日志
+  ✅ 日志里有 acl.json 读取失败的记录（启动自检不静默）
+  ✅ 日志里有 model.json 读取失败的记录
+
+── 9. 端到端：运行中被写坏的文件（读-改-写型调用点）──
+  ❌ 阴性对照：正常路径能生成邀请码
+  ❌ 列表里能看到刚生成的邀请码
+  ❌ 损坏后列表报错而非显示空列表（实际 404）
+  ❌ 原因点名 invites.json 并说清是「损坏」（实测「…」）
+  ❌ 回给客户端的是可读中文原因，不是一句笼统错误
+  ❌ 「生成邀请」在损坏时整笔被拒（实际 404）
+  ✅ ★ 坏文件没有被那次写回覆盖 —— 直接挡住了一次真实的数据丢失
+  ❌ 并且留下了逐字节存证（实测 0 个）
+  ❌ 存证内容与损坏原文逐字节一致（可恢复的最后依托）
+  ❌ 运行期损坏同样进了日志（含隔离文件路径）—— 没人盯着控制台也查得到
+
+── 10. 人工修好之后功能恢复 ──
+  ❌ 修好之后列表恢复 200
+  ❌ ★ 原有邀请码**一个没丢**（这正是「不静默覆写」要保住的东西）
+  ❌ 修好之后又能正常生成新邀请码
+
+  · 内存缓存型服务的拒绝会持续到重启（消息里也是这么说的）
+  ✅ 删掉损坏文件但未重启时仍拒绝写入（实际 500）
+  ✅ 拒绝写入时不会凭空创建一份新的 acl.json（不会把「未知」写成「空规则」）
+
+── 11. 按提示「修好 + 重启」之后：读得到、写得进 ──
+  ✅ 重启后实例再次就绪
+  ✅ 重启后同样没有任何插件加载失败（stderr 哨兵覆盖两次启动）
+  ❌ 修好并重启后，损坏存证**依然留着**（修数据不改历史，追查得下去）
+  ✅ 重启后能重新登录
+  ❌ ★ 重启后盘上的模型配置被真正读回来了（configured=true）—— 不是「界面又显示未配置」
+  ❌ 读回来的就是磁盘上那份配置（实测 llm.baseURL=null）
+  ❌ ★ 重启后模型配置可写（提示语里那句「再重启服务」确实管用）
+  ✅ ★ 重启后 ACL 可写（同一套「修好 + 重启」流程对它也成立）
+  ❌ 看板文件没人修，所以本该仍然报错（不是「重启万能」——坏数据还在就还得报）
+
+========================================================
+  JSON 损坏防护回归：54 通过 / 25 失败
+   ❌ 阴性对照：未被破坏的 invites.json 照常读出 200（证明下面那几条不是「什么都拒」）
+   ❌ 未登录访问管理接口被拒（实际 404）
+   ❌ 读路径照常工作：损坏的配置显示为「未配置」（读不崩，写才拒）
+   ❌ 模型配置写回被拒（实际 404）
+   ❌ 拒绝原因点名 model.json 且说明是「写入已拒绝」（实测「…」）
+   ❌ 看板读取报错而非静默回默认空板（实际 200）
+   ❌ 原因点名是哪个项目文件、并说清是「形状不符」（实测「…」）
+   ❌ 并且留了一份逐字节存证（形状不符也是损坏，不是「空看板」）
+   ❌ 阴性对照：正常路径能生成邀请码
+   ❌ 列表里能看到刚生成的邀请码
+   ❌ 损坏后列表报错而非显示空列表（实际 404）
+   ❌ 原因点名 invites.json 并说清是「损坏」（实测「…」）
+   ❌ 回给客户端的是可读中文原因，不是一句笼统错误
+   ❌ 「生成邀请」在损坏时整笔被拒（实际 404）
+   ❌ 并且留下了逐字节存证（实测 0 个）
+   ❌ 存证内容与损坏原文逐字节一致（可恢复的最后依托）
+   ❌ 运行期损坏同样进了日志（含隔离文件路径）—— 没人盯着控制台也查得到
+   ❌ 修好之后列表恢复 200
+   ❌ ★ 原有邀请码**一个没丢**（这正是「不静默覆写」要保住的东西）
+   ❌ 修好之后又能正常生成新邀请码
+   ❌ 修好并重启后，损坏存证**依然留着**（修数据不改历史，追查得下去）
+   ❌ ★ 重启后盘上的模型配置被真正读回来了（configured=true）—— 不是「界面又显示未配置」
+   ❌ 读回来的就是磁盘上那份配置（实测 llm.baseURL=null）
+   ❌ ★ 重启后模型配置可写（提示语里那句「再重启服务」确实管用）
+   ❌ 看板文件没人修，所以本该仍然报错（不是「重启万能」——坏数据还在就还得报）
+========================================================
+
+── D6 并发写串行化（隔离实例 3199，root=G:\program\dsh-SQL\privhub\tests\.testroot-writelock）──
+  ✅ 隔离实例在 3199 上就绪
+  ✅ 管理员登录成功（200）
+  ✅ 4 个并发设置写入均返回 200
+  ✅ 并发改主题后 theme 保留（期望 dark，实际 dark）
+  ✅ 并发改视图后 defaultView 保留（期望 list，实际 list）
+  ✅ 并发改上传上限后 maxUploadMB 保留（期望 1234，实际 1234）
+  ✅ 并发改注册开关后 allowSelfRegister 保留（期望 false，实际 false）
+     （四个字段必须同时生效：任一丢失 = 读-改-写未串行化，后写覆盖先写）
+  ✅ 12 条并发收藏均返回 200
+  ✅ 收藏列表可读（GET 200）
+  ✅ 收藏列表保留全部 12 条（期望 12，实际 12）
+  ✅ 12 条并发「最近打开」均返回 200
+  ✅ 最近列表保留全部 12 条（期望 12，实际 12）
+  ❌ 12 条并发批注均返回 200
+  ❌ 批注列表保留全部 12 条（期望 12，实际 0）
+  ❌ 8 个并发邀请码均签发成功
+  ❌ 邀请列表保留全部 8 个并发签发的邀请码（期望 0，实际 8）
+  ❌ 8 个并发 Agent 密钥均签发成功
+  ❌ Agent 密钥列表保留全部 8 个并发签发的密钥（期望 0，实际 8）
+  ✅ 建立文档基线成功
+  ✅ 12 次并发保存均返回 200
+  ✅ 版本历史保留全部 12 条（共享 index.json 未丢记录）（期望 12，实际 12）
+  ✅ 建立文本基线成功
+  ❌ 12 次并发快照均返回 200
+  ❌ 版本快照保留全部 12 条（共享 versions.json 未丢记录）（期望 12，实际 0）
+  ✅ 服务端 stderr 无插件加载失败
+
+========================================================
+  结果：17 通过 / 8 失败
+========================================================
+══ 预览体积上限常驻断言（隔离实例，不碰真实数据）══
+  ✅ 隔离实例就绪（端口 3196）
+  ✅ 管理员登录成功（取会话令牌）
+
+── ⓪ 探针自证 ──
+  ✅ 在线查看上限确实抬到了 10 MB（源码常量=10485760，要求下限 10485760；改动前的 512 KB 会在这里变红）
+  ✅ 只读闸存在且小于查看上限（闸=1048576 字节 < 上限=10485760 字节）
+  ✅ 限内探针确实在只读闸 1048576 字节之下（539 字节）
+  ✅ 「略小上限」探针确实在在线查看上限之内（10066329 < 10485760）
+  ✅ 「超闸」探针越过只读闸但仍在查看上限内（1310720 字节：> 1048576 且 < 10485760）
+  ✅ 超限探针确实越过了在线查看上限 + 20 字节的判定边界（11010048 字节）
+
+── ① 超限文本：给出可区分的超限原因，而不是笼统的 unknown ──
+     [实测] PV超大文本.md（11010048 字节）→ {"ok":true,"type":"too-large","data":"","size":11010048,"limit":10485760}
+  ✅ 超限文本的预览接口正常作答（HTTP 200）
+  ✅ 超限文本【不再】报成与"类型不支持"同一个值（type=too-large，旧行为是 unknown）
+  ✅ 超限文本给出明确的超限类型（type=too-large）
+  ✅ 回带实际体积且与磁盘一致（size=11010048，期望 11010048）
+  ✅ 回带在线查看上限且确实被超出（limit=10485760 字节）
+  ✅ 回带的上限与源码常量一致（limit=10485760，源码 MAX_TEXT_PREVIEW_BYTES=10485760）
+  ✅ 超限时不把整份文件塞进 JSON（上限本身要保留，不能靠取消上限了事）
+
+── ①b 上限边界两侧：内侧可查看 / 外侧只能超限 ──
+     [实测·内] PV略小上限.md（10066329 字节）→ {"ok":true,"type":"text","data":"ice-and-fire-probe\nice-and-fire-probe\nice-and
+  ✅ 上限内侧文本接口正常作答（HTTP 200）
+  ✅ 上限内侧文本可查看（type=text，10066329 字节 < 10485760）
+  ✅ 上限内侧文本内容照常返回（10066329 字符，不是空壳）
+  ✅ 上限内侧文本不带 size/limit（形状与既有正常路径一致）
+  ✅ 边界两侧给出【不同】的类型（内侧 text ≠ 外侧 too-large）
+
+── ② 限内小文本：照常可读（修复没有误伤正常文件）──
+  ✅ 限内小文本预览仍是 ok=true
+  ✅ 限内小文本仍是可渲染的文本类型（type=text）
+  ✅ 限内小文本的内容照常返回（不是空壳）
+  ✅ 限内小文本不追加超限字段（响应形状对正常路径无新增噪音）
+
+── ③ 真正不支持的扩展名：仍是明确的"不支持" ──
+  ✅ 不支持类型仍以 200 + ok 作答（不改成报错，兼容既有前端分支）
+  ✅ 不支持的扩展名仍是 unknown（type=unknown）
+  ✅ 不支持类型不带 size/limit（两种情形在响应上也是分开的）
+  ✅ 断言核心：超限与不支持给出【不同】的 type（too-large ≠ unknown）
+
+── ④ 出路：下载通道对超限文件照常可用（界面指向的那条路真的通）──
+  ✅ 超限文件仍可下载（HTTP 200）
+  ✅ 下载内容长度与磁盘一致（11010048，期望 11010048）
+
+── ⑥ 真实样本书的体积（AI小说研究/参考文，只读体积；密文内容不进隔离根）──
+     [实测] 冰与火之歌第5卷 魔龙的狂舞.md（磁盘真实 2419799 字节 → 探针 2419799 字节）→ HTTP 200 type=text 正文字符数=2419799
+     [实测] 冰与火之歌3冰雨的风暴.md（磁盘真实 2187029 字节 → 探针 2187029 字节）→ HTTP 200 type=text 正文字符数=2187029
+     [实测] 冰与火之歌2列王的纷争.md（磁盘真实 1736175 字节 → 探针 1736175 字节）→ HTTP 200 type=text 正文字符数=1736175
+  ✅ 3 本真实样本书的体积（最大 2419799 字节）现在全部可在线查看（旧的 512 KB 上限下它们全部超限）
+
+── ⑦ 本批补齐的扩展名：逐个走真接口验"现在能打开" ──
+  ✅ 从共享定义读到本批补齐清单（11 项：tsx,ps1,conf,vue,go,rs,env,jsonl,tsv,markdown,ipynb）—— 读不到必红，不静默跳过
+     [实测] PV补齐探针.tsx             → HTTP 200 type=text 正文字符数=46
+     [实测] PV补齐探针.ps1             → HTTP 200 type=text 正文字符数=46
+     [实测] PV补齐探针.conf            → HTTP 200 type=text 正文字符数=47
+     [实测] PV补齐探针.vue             → HTTP 200 type=text 正文字符数=46
+     [实测] PV补齐探针.go              → HTTP 200 type=text 正文字符数=45
+     [实测] PV补齐探针.rs              → HTTP 200 type=text 正文字符数=45
+     [实测] PV补齐探针.env             → HTTP 200 type=text 正文字符数=46
+     [实测] PV补齐探针.jsonl           → HTTP 200 type=text 正文字符数=48
+     [实测] PV补齐探针.tsv             → HTTP 200 type=text 正文字符数=46
+     [实测] PV补齐探针.markdown        → HTTP 200 type=text 正文字符数=51
+     [实测] PV补齐探针.ipynb           → HTTP 200 type=text 正文字符数=48
+  ✅ 补齐的 11 个扩展名现在全部能打开（实测 11/11）
+  ✅ 清单里没有空项（无扩展名文件不在这份清单里 —— 本批明确不做二进制嗅探）
+
+── ⑤ 只读闸：超过 1 MB 的文本不自动进编辑态（只读呈现）──
+     [实测] 超闸文本（约 1310720 字节，前端自行算体积）→ autoEdit=false, 事件 0 次
+     [实测] 限内小文本（539 字节）→ autoEdit=true, 事件 1 次
+     [实测] 超限文本（11010048 字节）→ 内容区状态 error, 事件 0 次
+  ✅ 超闸大文本仍可在线查看（内容区状态 ready，不是 error）
+  ✅ 超闸大文本【不】触发自动进编辑态（事件发出 0 次，期望 0；闸值 1048576 字节）
+  ✅ 超闸大文本的内容状态标注为「未自动进编辑」（autoEdit=false）
+  ✅ 超闸大文本给出了只读说明（56 字）
+  ✅ 前端自算的体积确实越过闸值（算出 1310719 字节 > 1048576）
+  ✅ 闸内小文本照旧自动进编辑态（事件发出 1 次，期望 1；既有体验不变）
+  ✅ 闸内小文本不带只读说明（不给正常文件加噪音）
+  ✅ 超出查看上限的文本仍是明确的错误态、且不尝试进编辑（state=error，事件 0 次）
+
+── ⑧ 结构化只读预览：csv/tsv 表格、json 美化（不改动既有纯文本行为）──
+  ✅ 从 content.js 读到表格上限常量（MAX_TABLE_ROWS=1000 / MAX_TABLE_COLS=60）—— 读不到必红，不静默跳过
+  ✅ csv 走表格子模式（mode=table）
+  ✅ 表格行数含表头（实测 3 行，期望 3）
+  ✅ 单元格按分隔符切开且顺序正确（第 2 行 = ["apple","3"]）
+  ✅ 原文照旧原样留在 content.text（子模式不改写它）
+  ✅ 引号内的分隔符不算分隔符（实测第 2 行第 1 格 = "x,1"）
+  ✅ 双写引号还原成一个引号（实测 = "he said \"hi\""）
+  ✅ 引号内的换行不切成新行（实测行数 2，该格含换行=true）
+  ✅ tsv 按制表符切列（mode=table，第 2 行 = ["苹果","3"]）
+  ✅ 同一份内容改叫 .csv 时不硬凑成表（只有一个"列" ⇒ 回落纯文本）
+  ✅ json 走美化模式（mode=json）
+  ✅ 美化结果带缩进换行且原值不变
+  ✅ 原文同样不被改写（美化结果另存）
+  ✅ 解析不了的 json 回落纯文本且**仍然能打开**（structured=null，state=ready）—— 本组最重要的一条
+  ✅ 单列 csv 不硬凑成表（回落纯文本）
+  ✅ 超过 1000 行整体回落纯文本（不显示半张表）
+  ✅ 超过 60 列整体回落纯文本（不静默丢列）
+  ✅ 普通文本的既有行为一字未变（structured=null，state=ready）
+  ✅ 可编辑文本照旧自动进编辑态（事件 1 次）—— 子模式只影响只读呈现，不碰编辑链
+
+========================================================
+  预览体积上限断言：61 通过 / 0 失败
+========================================================
+══ ⓪ 编译期集合关系（一处定义 + 各处显式派生）══
+     [派生式] TEXT_EXTS                = txt,md,markdown,json,jsonl,js,ts,tsx,html,htm,css,xml,yaml,yml,toml,ini,conf,csv,tsv,log,sql,py,java,c,cpp,go,rs,sh,bat,ps1,vue,ipynb,env,mindmap
+     [派生式] EDITABLE_TEXT_EXTS       = md,txt,json,csv,log,yaml,yml,ini,py,sh,bat,sql,xml,js,ts,css
+     [派生式] PREVIEW_ONLY_TEXT_EXTS   = tsx,ps1,conf,vue,go,rs,env,jsonl,tsv,markdown,ipynb
+     [派生式] PREVIEW_TEXT_EXTS        = txt,md,markdown,json,jsonl,js,ts,tsx,html,htm,css,xml,yaml,yml,toml,ini,conf,csv,tsv,log,sql,py,java,c,cpp,go,rs,sh,bat,ps1,vue,ipynb,env,mindmap
+     [派生式] VERSION_TEXT_EXTS        = txt,md,markdown,json,jsonl,js,ts,tsx,html,htm,css,xml,yaml,yml,toml,ini,conf,csv,tsv,log,sql,py,java,c,cpp,go,rs,sh,bat,ps1,vue,ipynb,mindmap
+     [派生式] RAG_TEXT_EXTS            = txt,md,markdown,json,js,ts,tsx,html,htm,css,xml,yaml,yml,toml,ini,conf,csv,log,sql,py,java,c,cpp,go,rs,sh,bat,ps1,vue,mindmap
+     [派生式] AGENT_SNAPSHOT_EXTS      = md,txt,json,csv,log,yaml,yml,ini,py,sh,bat,sql,xml,js,ts,css
+  ✅ 预览集 = 基础文本集 ∪ 可编辑集（并集 ⇒ 不存在「能编辑却打不开」的自相矛盾状态）
+  ✅ 索引/快照集 = 预览集 − 配置族（密钥载体不进索引与快照）
+  ✅ 向量化集 = 索引集 − 大数据/表格/笔记本类（本批保持迁前范围，不扩权）
+  ✅ 智能体快照集 = 可编辑集（16 项，含 md；与迁前那份 17 项手写清单只差 html —— html/toml/java/c/cpp/htm 按不扩权留在不快照那一侧）
+  ✅ 媒体集 = 音频集 ∪ 视频集（一处定义 + 显式派生，取值不手写）
+  ✅ 音频集与视频集**互斥**（`ogg` 归音频、`ogv` 归视频：前端按扩展名分流用哪个标签，重叠就会变成模糊态）
+  ✅ 媒体集逐项同值（18 项，2026-10-09 音视频预览批新增；迁前 `kindOfExt` 对这批一律 unknown）
+  ✅ 索引/快照集逐项同值（迁前 fulltext 是 23 项、versions 只有 17 项，收敛后两侧同值；2026-10-17 随思维导图新增 `.mindmap` ⇒ 33 项）
+  ✅ 向量化集逐项同值（`.env`/`.jsonl`/`.tsv`/`.ipynb` 本批**有意不在**其中 —— 判不了的不替用户决定；`.mindmap` 是纯文本大纲，随新增一并进向量库）
+  ✅ 智能体快照集逐项同值（与迁前的 17 项手写清单一致；迁前那 5 项遗漏保持原样，不扩权）
+  ✅ 本批该补的 11 个扩展名全部进了预览集
+  ✅ 本批该补的清单是 11 项（矩阵 A 类，实测取自 docs/reviews/11-…md §2.3）
+  ✅ 图片集含 ico（png,jpg,jpeg,gif,webp,svg,bmp,ico）—— 迁前后端有、前端没有，本批收敛为同一份
+  ✅ Markdown 家族含 md 与 markdown
+  ✅ Office 集 5 项且含 pdf（与 privhub-svc-office 同值）
+  ✅ 敏感后缀已归一（无前导点）
+  ✅ 智能体文本集 = 基础文本集 − 敏感族（只减掉 env 一项；结果由 files-agent 侧断言复核）
+  ✅ 所有集合都是归一化的扩展名、无重复、非空
+  ✅ 空扩展名（无扩展名文件）不在任何集合里 —— 「无扩展名默认不当文本」这条由**数据结构**保证
+  ✅ 减法减到不存在的名字时会当场抛错（漂移的典型症状不会被静默吞掉）
+
+══ ① 行为口径（判定入口）══
+     [实测] a.txt→text  a.MD→text  a.markdown→text  a.jsonl→text  a.tsv→text  a.tsx→text  a.ps1→text  a.conf→text  a.vue→text  a.go→text  a.rs→text  a.ipynb→text  config.env→text  a.png→image  a.ico→image  a.svg→image  a.pdf→pdf  a.mp3→media  a.flac→media  a.opus→media  a.WAV→media  a.mp4→media  a.MKV→media  a.avi→media  a.mov→media  a.3gp→media  a.zip→unknown  a.tiff→unknown  a.eml→unknown  noext→unknown  .env→unknown  .gitignore→unknown  trailing.→unknown
+  ✅ 33 条分类用例全部符合（含无扩展名一律 unknown）
+  ✅ 图片判定对大小写与前导点稳健
+  ✅ 预览判定接受前导点形式（.env），且不误判相近名字
+  ✅ Markdown 家族判定对大小写稳健
+  ✅ 媒体判定对大小写与前导点稳健，且不误判相近名字 / 空串
+  ✅ `ogg`（音频）与 `ogv`（视频）分得开 —— 两者只有一字之差，混了会让视频用 audio 标签画
+  ✅ `mov/qt/avi/mkv/3gp/3g2` 是媒体（走媒体分支、有 mime、画兜底说明 + 下载入口）—— 但**不在**前端原生可播白名单里
+
+══ ② 前端 utils.js 的 EXT 与后端 file-exts.ts 逐项一致 ══
+  ✅ 前端 utils.js 可在沙箱内执行并取出 EXT
+  ✅ 前端 IMAGE_EXTS 与后端逐项同值（前端 8 项 / 后端 8 项）
+  ✅ 前端 MARKDOWN_EXTS 与后端逐项同值（前端 2 项 / 后端 2 项）
+  ✅ 前端 OFFICE_EXTS 与后端逐项同值（前端 5 项 / 后端 5 项）
+  ✅ 前端 TEXT_EDIT_EXTS 与后端逐项同值（前端 16 项 / 后端 16 项）
+  ✅ 前端 PREVIEW_TEXT_EXTS 与后端逐项同值（前端 35 项 / 后端 34 项）
+  ✅ 前端 AUDIO_EXTS 与后端逐项同值（前端 8 项 / 后端 8 项）
+  ✅ 前端 VIDEO_EXTS 与后端逐项同值（前端 10 项 / 后端 10 项）
+  ✅ 前端 MEDIA_EXTS 与后端逐项同值（前端 18 项 / 后端 18 项）
+  ✅ 前端 OFFICE_KIND_EXTS = Office 集 − pdf（`panel.js` 的 isOfficeFile 与 `kindOf` 现在同源）
+  ✅ 前端 Office kind 判定含 doc、不含 pdf（pdf 走自己的 iframe 分支）
+  ✅ .ico 的界面 kind 现在是 image（实测 kindOf('x.ico')=image）
+  ✅ kindOf 对既有六类取值不变（图片/pdf/md/office/文本；未知扩展名仍回落到 text 分支，行为对等）
+  ✅ `md` 仍在可编辑清单里（edit-md 的 openEditor 靠它放行；这条是防"顺手清理"的误伤）
+  ✅ 前端 kindOf 对音视频一律 `media`（走媒体分支，不再当文本画）
+  ✅ 媒体分类没有抢走 pdf / 图片 / Office 的既有分类（分支顺序：image → pdf → media → md → office → text）
+  ✅ `mediaTagOf` 按扩展名分流标签（ogg→audio、ogv→video；两者一字之差，混了就是视频用 audio 标签画）
+  ✅ `mediaTagOf` 对非媒体回空串（兜底支路不会被误触发）
+  ✅ 原生可播白名单是「媒体集」的**子集**（白名单里冒出个不是媒体的扩展名 = 分层破了，必红）
+  ✅ `isNativeMedia` 对 mp4/webm/mp3 为真、对 mkv/avi/mov 为假（后者画兜底说明 + 下载入口，**不黑屏**）
+  ✅ 「是媒体」与「能播」确实是两件事：mkv 是媒体、但不是原生可播（这正是分两层的意义）
+
+══ ③ 前端两份可编辑清单（explorer-v3 与 edit-md）一致 ══
+  ✅ edit-md 的 EDITABLE_TEXT_EXTS 仍是一处可解析的声明
+  ✅ edit-md 与 explorer-v3 的可编辑集逐项同值（edit-md 16 项 / explorer 16 项）
+  ✅ edit-md 的可编辑集与后端 file-exts.ts 的 EDITABLE_TEXT_EXTS 同值
+
+══ ④ 反漂移源码扫描（手写副本 ⇒ 变红）══
+     [归档] 备案出处已归档、不计入覆盖：plugins/privhub-files-agent/src/index.ts
+  ✅ 阳性对照：扫描器能认出植入的手写扩展名数组（否则这条断言是假保险）
+  ✅ 阴性对照：Cordis 服务名数组不会被误报成扩展名清单（宁漏勿错报）
+  ✅ 阴性对照：注释里引用迁前的清单不会被误报（本批两条注释就是这么被误伤过；去掉注释不造成漏报，真清单都写在代码里）
+  ✅ 阳性对照：同一条判据对**代码里**的真清单照样命中（"注释不算"没有变成"什么都不算"）
+     [实测] 扫描 156 个源码文件；有备案的出处命中 4/4
+  ✅ 全仓源码里没有备案外的手写扩展名字面量数组（越界 0 处）
+  ✅ 4 个有备案的出处都还在（index.js / utils.js / index.js / file-exts.ts）
+
+     ── 消费方确实改用了派生（不是留着旧数组）──
+  ✅ core 预览改用共享判定入口（index.ts 引用了 from './file-exts'）
+     ⏭️  跳过：全文索引用派生集（plugins/privhub-files-fulltext/src/index.ts 已归档）
+     ⏭️  跳过：版本快照用派生集（plugins/privhub-files-versions/src/index.ts 已归档）
+     ⏭️  跳过：向量化用派生集（plugins/privhub-svc-rag/src/index.ts 已归档）
+     ⏭️  跳过：智能体读写用派生集（plugins/privhub-files-agent/src/index.ts 已归档）
+     ⏭️  跳过：智能体文本集减去敏感族（plugins/privhub-files-agent/src/index.ts 已归档）
+     ⏭️  跳过：智能体快照用派生集（plugins/privhub-files-agent/src/m2.ts 已归档）
+  ✅ 宿主 Office 判定用前端那一处定义（panel.js 引用了 EXT.OFFICE_KIND_EXTS）
+     ⏭️  跳过：Office 读取链用共享集合（plugins/privhub-svc-office/src/index.ts 已归档）
+     ⏭️  跳过：Office 读取链用共享判定入口（plugins/privhub-svc-office/src/index.ts 已归档）
+  ✅ 提取链用共享集合 + 显式派生（index.ts 引用了 OFFICE_EXTRACT_ONLY_EXTS）
+  ✅ 提取链的清单是算出来的，不是写出来的（index.ts 引用了 union(）
+
+     ── Office 族：迁前 4 处副本收敛后的样子 ──
+     ⏭️  跳过：`svc-office` 的手写清单（plugins/privhub-svc-office/src/index.ts 已归档）
+  ✅ `files-office` TS 里的手写清单 已删除（迁前的 4 处副本 ⇒ 现在只剩 core 一处定义 + 前端两份单点定义）
+  ✅ `extract.mjs` 里的同值副本 已删除（迁前的 4 处副本 ⇒ 现在只剩 core 一处定义 + 前端两份单点定义）
+  ✅ `office`（原 office-ui）那份**有意保留**为「该插件自己的单点定义」（client 只许引用同目录文件；取值由 `office-doc.mjs` ①⑥ 组钉住）
+  ✅ core 里那两份手写字面量（`textExts` / `imgExts`）确实已经删掉，不再"共享了但没用"
+
+     ── 共享 MIME 表覆盖图片/PDF/音视频，且值的方向正确 ──
+  ✅ 存在共享 MIME 表 runtime/mime-map.json（Node 与 nginx types{} 的同源真相）
+     [实测] 共享 MIME 表键集 = png,jpg,jpeg,gif,webp,svg,bmp,ico,pdf,md,markdown,txt,log,csv,mp3,wav,ogg,oga,opus,aac,m4a,flac,mp4,m4v,webm,ogv,mov,qt,3gp,3g2,avi,mkv,gz
+  ✅ 能读到共享 MIME 表（读不到必红，不静默跳过）
+  ✅ 共享 MIME 表覆盖 IMAGE_EXTS ∪ {pdf} ∪ MEDIA_EXTS（实测 33 项）
+  ✅ 共享 MIME 表含 ico（`.ico` 前后端不一致那次的后端一侧防复发）
+  ✅ 共享 MIME 表含 md/markdown（直读时不再退化成 octet-stream）
+  ✅ 音频扩展名的 MIME 值都是 audio/*（逐项查过，不是"有键就行"）
+  ✅ 视频扩展名的 MIME 值都是 video/*（逐项查过，不是"有键就行"）
+
+══ ⑤ 端到端：补齐清单里的扩展名现在真能打开（隔离实例，不碰真实数据）══
+  ✅ 隔离实例就绪（端口 3197；硬拒 3180/3181 的口径由 run-all 与本文件的端口选择共同保证）
+  ✅ 管理员登录成功（取会话令牌）
+     [实测] EC探针.tsx             → HTTP 200 type=text 正文字符数=41
+     [实测] EC探针.ps1             → HTTP 200 type=text 正文字符数=41
+     [实测] EC探针.conf            → HTTP 200 type=text 正文字符数=42
+     [实测] EC探针.vue             → HTTP 200 type=text 正文字符数=41
+     [实测] EC探针.go              → HTTP 200 type=text 正文字符数=40
+     [实测] EC探针.rs              → HTTP 200 type=text 正文字符数=40
+     [实测] EC探针.env             → HTTP 200 type=text 正文字符数=41
+     [实测] EC探针.jsonl           → HTTP 200 type=text 正文字符数=43
+     [实测] EC探针.tsv             → HTTP 200 type=text 正文字符数=41
+     [实测] EC探针.markdown        → HTTP 200 type=text 正文字符数=46
+     [实测] EC探针.ipynb           → HTTP 200 type=text 正文字符数=43
+  ✅ 本批补的 11 个扩展名现在**全部能打开**（实测 11/11；矩阵里它们原本全部报"该文件类型不支持在线查看"）
+     [实测] EC无扩展名 → type=unknown；EC探针.bin → type=unknown
+  ✅ 无扩展名文件仍是明确的不支持（**本批明确不做二进制嗅探**，见 file-exts.ts 文件头「故意不做的」）
+  ✅ 二进制文件仍是不支持（不会被当文本读成乱码）
+  ✅ preview-raw 对 ico/png 都可用（图片走原始字节通道）
+  ✅ .ico 的界面 kind = image（与后端 preview 的 type=image 一致 ⇒ 不再走 iframe、放大功能回来了）
+
+========================================================
+  扩展名收敛与补齐断言：79 通过 / 0 失败
+========================================================
+  ✅ 外部直连内部落盘前缀返回 404（internal 生效）
+  ✅ /f/<id>.md 直读成功  [HTTP 200]
+  ✅ 直读字节与磁盘原文完全一致  [4113/4113]
+  ✅ Markdown 直读的 Content-Type 是 text/markdown（不弹下载）  [text/markdown]
+  ✅ 直读带 nosniff 安全头  [nosniff]
+  ✅ 直读带 referrer-policy 安全头  [no-referrer]
+  ✅ 直读声明 accept-ranges: bytes  [bytes]
+  ✅ Range 返回 206  [HTTP 206]
+  ✅ Range 返回 100 字节  [100]
+  ✅ Range 内容与原文对应区间一致
+  ✅ Content-Range 正确  [bytes 100-199/4113]
+  ✅ 未知扩展名字节仍完整
+  ✅ 未知扩展名给 octet-stream  [application/octet-stream]
+  ✅ 不存在的 id 返回 404
+  ✅ nginx 错误日志里没有 emerg/alert  [干净]
+
+  nginx 直读链路：15 通过 / 0 失败
+══ ⓪ parseSingleRange 纯函数（进程内 import 真身）══
+  ✅ 能装载 http-range.ts 的真身
+  ✅ 22 条区间用例全部符合（含三种失败原因分开）
+  ✅ 空文件（total=0）带任何区间 ⇒ unsatisfiable
+  ✅ 空文件不带 Range ⇒ null（走整段分支 ⇒ 200 空体，不是 416）
+  ✅ 总长非法（负数 / 小数 / NaN）判 unsatisfiable，不抛异常（调用方不用包 try）
+  ✅ 隔离实例就绪（端口 3191；不碰 3180/3181）
+  ✅ 管理员登录成功
+  ✅ 密文探针上传成功（MP密文探针.mp4，4096 字节）
+     [实测] 上传探针盘上体积=4096 字节 / 原文 4096 字节 / 头="()*+,-" / 池内 1 个文件
+  ✅ 上传通道落盘是明文原文（4096 字节、无 PHENC1 头）—— 明文文件库按需求生效
+  ✅ 直接落盘的探针是明文（无 PHENC1 头）——"透明直通"那条分支的对照样本
+
+══ ① preview 接口的媒体分类 ══
+     [实测] MP密文探针.mp4 → HTTP 200 type=media
+  ✅ MP密文探针.mp4 的预览类型是 media（迁前是 unknown ⇒ 界面只会说"不支持在线查看"）
+     [实测] MP明文探针.mp3 → HTTP 200 type=media
+  ✅ MP明文探针.mp3 的预览类型是 media（迁前是 unknown ⇒ 界面只会说"不支持在线查看"）
+  ✅ 图片分类仍是 image
+  ✅ PDF 分类仍是 pdf
+
+══ ② 密文文件（上传通道 ⇒ 走解密取区间）══
+  ✅ 无 Range ⇒ 200 且整段**逐字节**等于原文（实测 4096 字节）
+  ✅ content-type = video/mp4（实测 video/mp4）
+  ✅ 整段响应带 accept-ranges: bytes（这是浏览器肯来要区间的前提）
+  ✅ 整段的 content-length 是**明文**长度 4096（密文盘上比它大 36 字节 —— 拿盘上长度回，浏览器算出的偏移会整体错位）
+     [实测] bytes=0-9            → 206 bytes 0-9/4096 体积=10 内容✓
+     [实测] bytes=100-199        → 206 bytes 100-199/4096 体积=100 内容✓
+     [实测] bytes=2048-2063      → 206 bytes 2048-2063/4096 体积=16 内容✓
+     [实测] bytes=-16            → 206 bytes 4080-4095/4096 体积=16 内容✓
+     [实测] bytes=3996-          → 206 bytes 3996-4095/4096 体积=100 内容✓
+     [实测] bytes=0-20480        → 206 bytes 0-4095/4096 体积=4096 内容✓
+  ✅ 密文文件 6 种区间全部 206 + Content-Range + 内容逐字节一致（偏移错位 / 吐密文 / 少读一字节都会红）
+
+     ── 416 与边界 ──
+  ✅ 落在文件外 ⇒ 416 + `Content-Range: bytes */4096` 且响应体为空（实测 416 bytes */4096）
+  ✅ 多区间（有意不做） ⇒ 416 + `Content-Range: bytes */4096` 且响应体为空（实测 416 bytes */4096）
+  ✅ 语法坏 ⇒ 416 + `Content-Range: bytes */4096` 且响应体为空（实测 416 bytes */4096）
+  ✅ 空文件的任何区间 ⇒ 416 + bytes */0（实测 416 bytes */0）
+  ✅ 空文件不带 Range ⇒ 200 且空体（不是 416 —— 两条路径分开）
+
+══ ③ 明文文件（直接落盘 ⇒ 走透明直通分支）══
+  ✅ 明文文件整段读逐字节一致（4096 字节）
+  ✅ content-type = audio/mpeg（实测 audio/mpeg）
+  ✅ 明文文件 6 种区间同样全部 206 + 内容一致（明文/密文两条读分支都实测过）
+  ✅ 明文文件的越界区间同样 416（两条分支口径一致）
+
+══ ④ 不误伤：图片 / PDF 的既有行为一个字节没变 ══
+  ✅ MP图片.png 带 Range 仍回 200 整段（**没有**走媒体那条分支；实测 200，608 字节）
+  ✅ MP图片.png 的响应里没有 content-range（不是 206）
+  ✅ MP文档.pdf 带 Range 仍回 200 整段（**没有**走媒体那条分支；实测 200，609 字节）
+  ✅ MP文档.pdf 的响应里没有 content-range（不是 206）
+
+══ ⑤ 鉴权与边界 ══
+  ✅ 未登录取媒体原始字节 ⇒ 401（实测 401）
+  ✅ 不存在的媒体 ⇒ 404（实测 404）
+
+========================================================
+  音视频预览 / Range 断言：34 通过 / 0 失败
+========================================================
+  ⏭️  跳过：privhub-svc-office 已归档（G:\program\dsh-SQL\privhub\plugins\privhub-svc-office\src\index.ts 不存在）
+  ⏭️  跳过：privhub-files-kg 已归档（G:\program\dsh-SQL\privhub\plugins\privhub-files-kg\client\index.js 不存在）
+
+── 未选项目：二级整段隐藏，全局/系统仍在 ──
+  ✅ 未选项目 → sections 为空（二级功能一个都不露）
+  ✅ 未选项目 → 全局组（工作台 / 智能体）照常显示
+  ✅ 未选项目 → 系统组（管理 / 设置）照常显示
+  ✅ 未选项目 → 「文件」不高亮（files 需 project≠null）
+
+── 选了项目：二级按类别分四段，段内按既定顺序 ──
+  ✅ 二级恰好四段且顺序为 文件 / 知识 / 协作 / AI
+  ✅ 四段中文标签正确
+  ✅ 四段各自带一个类别图标（图标栏只显示图标，类别靠图标区分）
+  ✅ 四个类别图标互不相同（只看图标也不会混）
+  ✅ 每一段都非空（空段被剔除）
+  ✅ 文件段顺序：文件/搜索/收藏/回收站
+  ✅ 知识段顺序：知识库/知识图谱/标签/新建文档/引用检查
+  ✅ 协作段顺序：任务看板/项目看板/任务日历
+  ✅ AI 段只含 AI 工具
+  ✅ 全局组顺序：工作台/智能体接入
+  ✅ 系统组顺序：管理控制台/设置
+
+── 契约：控制台侧栏条目不入栏；未知 group 归入全局而非丢弃 ──
+  ✅ admin-nav 条目被摘掉，不出现在图标栏任何位置
+  ✅ 侧栏专用的「用户管理」没有混进来
+  ✅ 协作条目全关掉后，「协作」整段消失
+  ✅ 未知 group 的条目并入全局组（不被静默丢弃）
+  ✅ 未知 group 不混进任何二级段
+
+── 手风琴交互 ──
+  ✅ 初始 open 为 null 或某段 id
+  ✅ 点「文件」→ 展开文件段
+  ✅ 再点「知识」→ 知识段展开，文件段自动收起（一次只开一个）
+  ✅ 再次点当前展开段 → 收起
+  ✅ 切到 AI 工具 → 自动展开 AI 段
+  ✅ 切到文件 → 自动展开文件段
+  ✅ 切到知识图谱 → 自动展开知识段
+  ✅ 切到管理控制台（不属于任何段）→ 保留现有展开状态
+  ✅ 未选项目 → syncOpen 开不出任何段（无二级可开）
+
+── 高亮判定 ──
+  ✅ 项目内、activeView=files → 文件高亮
+  ✅ 未切到回收站 → 回收站不高亮
+  ✅ trashView=true → 回收站高亮
+  ✅ 回收站打开时文件不跟着亮
+  ✅ 视图型条目按 activeView 高亮
+
+── 悬停说明气泡 ──
+  ✅ 四个分类把手都带 desc（悬停可见分类说明）
+  ✅ 分类把手都指向一份说明文档（NN-名称.md）
+  ✅ 没有 desc 的条目：不弹自定义气泡（退回原生 title）
+  ✅ 有 desc 的条目：弹出气泡并记录条目
+  ✅ 气泡定位取自被悬停元素的 boundingRect（右缘 +10px）
+  ✅ 「查看完整说明」把该条目的 doc 交给 nav.openHelp
+  ✅ 跳转后立即收起气泡
+  ✅ 条目没写 doc 时回落到总览文档
+  ✅ 刚离开时气泡仍在（留出滑到气泡上的宽限）
+  ✅ 滑到气泡上（keepHelp）→ 收起被取消，气泡留在原地
+  ✅ 离开气泡后延迟收起生效
+
+── 低频下沉：常用位有限、全量仍在、深层可达 ──
+  ✅ 常用位数量已声明（2）
+  ✅ 文件段常用位不超过 2 个（低频不占首层）
+  ✅ 文件段 primary + more 逐项等于 items（一条不删、不重、不改序）
+  ✅ 知识段常用位不超过 2 个（低频不占首层）
+  ✅ 知识段 primary + more 逐项等于 items（一条不删、不重、不改序）
+  ✅ 协作段常用位不超过 2 个（低频不占首层）
+  ✅ 协作段 primary + more 逐项等于 items（一条不删、不重、不改序）
+  ✅ AI段常用位不超过 2 个（低频不占首层）
+  ✅ AI段 primary + more 逐项等于 items（一条不删、不重、不改序）
+  ✅ 文件段常用位＝文件/搜索（每日必用）
+  ✅ 文件段低频位＝收藏/回收站（偶尔用，下沉一层）
+  ✅ 知识段有 3 个低频条目被下沉（实际 3）
+  ✅ 低频区默认收起
+  ✅ 点「更多」→ 展开本段低频区
+  ✅ 展开低频区不影响一级手风琴的展开段
+  ✅ 别的段的低频区不受影响
+  ✅ 再点一次 → 收起
+  ✅ 低频区的条目点击后原样交给分发器（深层功能仍可达）
+  ✅ 切到回收站 → 自动展开文件段
+  ✅ 当前视图在低频区 → 自动展开低频区（高亮项不能被折叠藏起来）
+  ✅ moreHasActive 认出「当前视图在低频区」（据此点提示红点）
+  ✅ 当前视图在常用位 → 不必展开低频区
+  ✅ 切到标签 → 自动展开知识段
+  ✅ 标签在低频区 → 自动展开（不靠镜像标志的视图同样生效）
+
+========================================================
+  左栏两级导航回归：69 通过 / 0 失败
+========================================================
+
+── 单一真源 ──
+  ✅ 四个类别与既有竖栏一致（新旧导航同源，不会归属漂移）
+  ✅ 项目层恰好四个主 tab，顺序为 文件/看板/任务/日程（2026-11-13：进项目先看见文件）
+  ✅ 四个 tab 的中文名正确
+  ✅ 搜索归「文件」tab（同族视图不掉高亮）
+  ✅ 回收站归「文件」tab
+  ✅ 收藏归「文件」tab
+  ✅ 任务日历归「日程」tab
+  ✅ 管理视图不属任何项目 tab
+  ✅ 全局组顺序未变（不挤走既有入口）
+
+── 项目层四 tab ──
+  ✅ 四个 tab 都装得上时全部渲染（文件在首）
+  ✅ 「文件」落到文件视图（首 tab）
+  ✅ 「看板」落到项目看板
+  ✅ 当前视图 = 项目看板 → 看板 tab 高亮
+  ✅ currentTab 由 activeView 反查（不另存 tab 状态）
+  ✅ 在「search」里时主 tab 仍停在「文件」（同族不掉高亮）
+  ✅ 「search」作为文件族的子入口出现（不占别处版面）
+  ✅ 在「favorites」里时主 tab 仍停在「文件」（同族不掉高亮）
+  ✅ 「favorites」作为文件族的子入口出现（不占别处版面）
+  ✅ 在「trash」里时主 tab 仍停在「文件」（同族不掉高亮）
+  ✅ 「trash」作为文件族的子入口出现（不占别处版面）
+  ✅ 点当前 tab 停在它的落地页（不 toggle 回文件视图）
+
+── 一条不删：更多抽屉覆盖全部剩余功能 ──
+  ✅ 项目内功能全部有归属，无家可归 0 个
+  ✅ 知识族五项都在「更多」里（低频下沉，不是删除）
+  ✅ AI 工具在「更多」里
+  ✅ 未登记 group 的新功能也进「更多」（宁可多显，不静默吞掉）
+  ✅ 控制台侧栏专用条目不混进项目导航
+  ✅ 「更多」里知识族按既定频率排序（不是输入顺序）
+  ✅ 「更多」默认收起（首层只留四 tab）
+  ✅ 点「更多」展开
+  ✅ 「更多」里的条目点击后交给骨架分发器（真的能打开）
+  ✅ 打开后收起抽屉，让内容区完整可见
+  ✅ 当前视图藏在「更多」里时能被认出（据此点提示点）
+  ✅ mount 时自动展开，保证高亮项可见
+  ✅ 切项目后当前视图仍在更多里 → 依旧展开（高亮项始终可见）
+  ✅ 切到主 tab 的视图后不再强制展开更多
+
+── 功能缺席：不渲染死入口，也不静默丢弃 ──
+  ✅ 协作功能关闭后只剩文件 tab（不留点了没反应的死入口）
+  ✅ 项目看板缺席 → 看板 tab 不渲染
+  ✅ 任务 tab 不受影响
+  ✅ 默认落地页缺席时退到同族第一个可用视图（族不整块消失）
+
+── 层级条 ──
+  ✅ 未选项目 + 工作台视图 → 总览层
+  ✅ 总览层不重复写末级标签
+  ✅ 选了项目 → 项目层
+  ✅ 落在 tab 落地页时只显示 tab 名（不写「看板 · 项目看板」）
+  ✅ 同族子视图显示「tab · 功能」，路径清楚
+  ✅ 个人视图 → 个人层
+  ✅ 管理视图 → 管理层（暖色带区分）
+  ✅ 管理条目被开关/角色过滤掉后，层级条不渲染管理入口
+  ✅ 没有管理入口时 goAdmin 不做任何跳转（不靠兜底硬跳）
+  ✅ 点项目名回到该项目落地页
+  ✅ 点「总览」回到项目总览
+  ✅ 点「我的」进个人层
+
+── 个人层「我的」──
+  ✅ 个人层五个 tab：任务/日程/文件/规则/偏好（issue #3 原型个人层含「我的规则」）
+  ✅ 未完成任务 3 项（已完成的不催）
+  ✅ 已完成单列，不混进待办
+  ✅ 日程按 逾期/今天/接下来 分组（无日期的这组为空被剔除）
+  ✅ 逾期组排在最前（最该先处理）
+  ✅ 已完成的任务不进日程（做完的不该继续催）
+  ✅ 逾期天数按自然日算，与总览同一口径
+  ✅ 今天到期有独立样式（不只靠颜色，文案也写「今天到期」）
+  ✅ 目录条目数未取到显示「—」，不显示 0
+  ✅ 点任务进「它所属项目」的任务看板（数字与跳转目标一致）
+  ✅ 偏好里切到紧凑竖栏 → 写进骨架状态（不是只改本地变量）
+  ✅ 再切回层级导航
+  ✅ 任务功能关闭时给出说明态（不是显示 0 项）
+
+── 骨架接线 ──
+  ✅ 骨架挂载 layer-bar（层级条）
+  ✅ 骨架挂载 project-nav（项目层主导航）
+  ✅ 项目层导航只在选中项目后出现
+  ✅ 骨架挂载 me-view 且认得 view=me
+  ✅ 分发白名单认得 me（不认得就点了没反应）
+  ✅ 两套导航形态可切换，状态与持久化都在骨架
+  ✅ 旧图标竖栏仍在渲染链里（紧凑模式可切回，不是删除）
+  ✅ manifest 声明了新槽 layer-bar（不声明骨架拿不到组件）
+  ✅ manifest 声明了新槽 project-nav（不声明骨架拿不到组件）
+  ✅ manifest 声明了新槽 me-view（不声明骨架拿不到组件）
+  ✅ 「我的」有 barItem 入口（进 cap 过滤链，可被管理员统一关掉）
+
+── L0 原型框架（左 rail）──
+  ✅ 骨架顶栏用原型 .ph-top（品牌+身份+偏好）
+  ✅ 骨架有原型 .ph-shell（左 rail + 内容区）框架
+  ✅ 骨架挂载 app-rail（原型左导航栏）
+  ✅ 内容收进原型 .ph-content 唯一渲染出口
+  ✅ 骨架挂载 project-head（项目层头部：返回总览+项目名）
+  ✅ rail 从 ia.js 引入归组数据（与竖栏/项目导航同源，不另造名单）
+  ✅ rail 驾驶舱组含 项目总览 / 我的
+  ✅ rail 管理组只在 hasAdmin 时渲染（非 admin 不显示，安全契约）
+  ✅ rail 底部有设计哲学注脚（以项目为中心）
+  ✅ admin 的 rail 有管理入口
+  ✅ 驾驶舱组 = 项目总览 + 我的（场景入口，不按技术模块）
+  ✅ 非 admin 的 rail 不渲染管理入口（不是禁用可见，安全契约）
+  ✅ rail 覆盖全部全局/系统入口，无家可归 0 个
+  ✅ manifest 声明了原型新槽 app-rail
+  ✅ manifest 声明了原型新槽 project-head
+
+========================================================
+  新层级导航回归：90 通过 / 0 失败
+========================================================
+
+── 角色类型 ──
+  ✅ ROLE_RANK 定义 user=0 < admin=1 < system_admin=2（统一强弱次序，单一来源 roles.ts）
+  ✅ core 导出 isRole（单一来源 roles.ts）
+  ✅ core 导出 roleAtLeast（单一来源 roles.ts）
+  ✅ core 导出 isManagerRole（单一来源 roles.ts）
+  ✅ 三个角色中文名：系统管理员 / 管理员 / 用户
+  ✅ Role 类型是三层（并兼容新值域）
+  ✅ system_admin ≥ admin ≥ user
+  ✅ admin 不满足 system_admin
+  ✅ user 不满足 admin
+  ✅ 未知角色不满足任何要求（最小权限）
+
+── 功能清单的角色归属 ──
+  ✅ minRole 取值合法（非法 0 个）
+  ✅ admin.settings 需要系统管理员（系统本体，管理员无权）
+  ✅ admin.update 需要系统管理员（系统本体，管理员无权）
+  ✅ admin.storage 需要系统管理员（系统本体，管理员无权）
+  ✅ admin.audit 需要系统管理员（系统本体，管理员无权）
+  ✅ admin.webhook 需要系统管理员（系统本体，管理员无权）
+  ✅ admin.rag 需要系统管理员（系统本体，管理员无权）
+  ✅ admin.agent.keys 需要系统管理员（系统本体，管理员无权）
+  ✅ admin.agent.trash 需要系统管理员（系统本体，管理员无权）
+  ✅ admin.office.ai 需要系统管理员（系统本体，管理员无权）
+  ✅ admin.users 管理员就够（业务与用户）
+  ✅ admin.project.create 管理员就够（业务与用户）
+  ✅ admin.project.delete 管理员就够（业务与用户）
+  ✅ admin.invite 管理员就够（业务与用户）
+  ✅ admin.acl 管理员就够（业务与用户）
+  ✅ admin.template 管理员就够（业务与用户）
+  ✅ admin.trash.clean 管理员就够（业务与用户）
+  ✅ admin.console 管理员就够（业务与用户）
+
+── levelFor：按角色分级 ──
+  ✅ 未登录 → 任何功能都 none
+  ✅ actor 为 undefined 同样 none
+  ✅ 未登记功能对系统管理员也是 none（默认关闭）
+  ✅ 系统管理员对全部已登记功能都是 write
+  ✅ 管理员拿不到「系统设置」（系统本体）
+  ✅ 管理员拿不到「系统更新」
+  ✅ 管理员拿不到「存储维护」
+  ✅ 管理员拿不到「审计日志」
+  ✅ 管理员拿不到「智能体密钥」
+  ✅ 管理员能管用户
+  ✅ 管理员能建项目
+  ✅ 管理员能管文件权限规则
+  ✅ 管理员能管模板
+  ✅ 管理员能用协作功能
+  ✅ 普通用户按开关表取值（task.write）
+  ✅ 普通用户拿不到用户管理
+  ✅ 普通用户拿不到系统设置
+  ✅ 未知角色一律 none（不猜）
+  ✅ 空角色一律 none
+  ✅ 普通用户对 admin.audit=read 生效（minRole 不挡普通用户）
+  ✅ 普通用户对 admin.webhook=read 生效
+  ✅ 管理员仍因 minRole 拿不到系统设置（表改不动角色闸）
+  ✅ 即便表里给 admin.settings 写了 write，管理员依旧 none（角色闸优先于表）
+  ✅ 系统管理员则恒有系统设置
+  ✅ 管家伪身份（role=agent）按开关表取值，不被判 none（否则整条车道 403）
+  ✅ 管家内容整理默认可用
+  ✅ 真正的未知角色（root）仍是 none（只有登记过的非人类身份放行）
+
+── visibleFor：入口可见性 ──
+  ✅ 系统管理员看得见系统设置
+  ✅ 管理员看不见系统设置
+  ✅ 管理员看得见用户管理
+  ✅ 普通用户看不见用户管理
+  ✅ 未登录看不见搜索入口
+
+── 源码接线（防回退） ──
+  ✅ 服务端不再写死 role === 'admin'（越界 0 处）
+  ✅ 骨架暴露 isManager（管理层判定单点）
+  ✅ 骨架暴露 isSystemAdmin（系统管理员判定单点）
+  ✅ 骨架暴露 roleLabel（角色中文名单点）
+  ✅ 骨架里角色强弱来自 ROLE_RANK（不是散落的字符串比较）
+  ✅ 用户管理接受三种角色（isRole 校验）
+  ✅ 用户管理认得 system_admin
+  ✅ 防呆：不能修改自己的角色（否则立刻失去管理入口）
+  ✅ 防呆：不能降级最后一位系统管理员
+  ✅ 防呆：只有系统管理员能分配 system_admin（杜绝自我提权）
+
+── 老数据迁移 ──
+  ✅ core 有一次性角色迁移逻辑
+  ✅ 迁移条件：库里没有任何 system_admin 才提升
+  ✅ 提升动作包在 !hasSys 分支里（已存在系统管理员则完全不动）
+  ✅ 迁移是幂等的（重启不会反复提权）
+  ✅ 新库初始账号直接是 system_admin
+  ✅ 迁移优先提升用户名为 admin 的账号（admin 默认即系统管理员）
+  ✅ 没有 admin 账号时退而提升最早的管理员（保证系统始终有人管得住）
+  ✅ 迁移日志写明该口径（便于运维核对）
+  ✅ core 载入角色走单一来源 normalizeRole（新值域不被降级）
+  ✅ core 暴露 attachAuthStore（与 I1 共享账号表，修复快照 401）
+  ✅ svc-acl roleMatches 走共享 roleRank（老 deny 规则对 project_admin 生效）
+  ✅ svc-acl 不再只按老值 admin/system_admin 精确匹配
+  ✅ 审计查询面门槛为 sys_admin（仅超管）
+  ✅ 状态看板门槛为 sys_admin（仅超管）
+  ✅ svc-crypto 缺密钥守卫：有密文时拒绝生成新密钥
+
+── 谁来分配角色 ──
+  ✅ 服务端：分配「系统管理员」仅系统管理员可做
+  ✅ 服务端同时校验「操作者够不够格」与「目标是不是系统管理员」
+  ✅ 界面提供「用户」选项
+  ✅ 界面提供「管理员」选项（系统管理员据此设置其他管理员）
+  ✅ 界面「系统管理员」选项只对系统管理员渲染（不给越权入口）
+  ✅ canAssignSystem 走 PrivHub.isSystemAdmin（单点判定）
+  ✅ 三个选项各自写清了职责（避免管理员误以为自己和系统管理员同级）
+
+── 环境事实：系统自报家底 ──
+  ✅ 存储卷：启动时自动登记「库根卷」（不靠人工挂载）
+  ✅ 库根卷有稳定 id（重启幂等，不会重复添加）
+  ✅ 装载后还会自动修正「默认写入卷指向不存在的卷」
+  ✅ 库根卷不可卸载（那是本实例的数据所在地）
+  ✅ 有明确的「是否系统卷」判定（选卷/卸载都据此分流）
+  ✅ 只有系统卷时仍走「落库根」的老路径（补登记不改变既有写入行为）
+  ✅ 界面把系统卷标出来（主库（系统自动识别））
+  ✅ 界面不给系统卷卸载按钮（卸载按钮仅在 !isSystemRoot 时渲染）
+  ✅ 界面不再重复展示库根的容量/文件数（它已在卷列表里，避免两处各说一遍）
+
+========================================================
+  三层角色回归：101 通过 / 0 失败
+========================================================
+  ⏭️  跳过：privhub-project-dashboard 已归档（G:\program\dsh-SQL\privhub\plugins\privhub-project-dashboard\src\overview.ts 不存在）
+
+── 完全相同（大小写不敏感）⇒ exact ──
+  ✅ 整名相同判 exact 且带撞上的名字（exact/会议记录.md）
+  ✅ 大小写不敏感，conflict 返回原样大小写的名字
+  ✅ 整名相同优先判 exact（不给 prefix 计数）
+
+── 基名相同（扩展名不同）⇒ exact（报告 / 报告.md 这类包含关系）──
+  ✅ 「报告」撞上既有「报告.md」——整名前缀只有 2 字也要提示（基名兜底）
+  ✅ 「报告.md」撞上「报告.txt」——同基名不同扩展名
+  ✅ 短前缀但基名不同（报告甲 vs 报告.md）不提示——避免 2 字前缀就乱报
+  ✅ 点开头的隐藏文件不算扩展名，不因同名前缀误报
+
+── 整名公共前缀 ≥ 8 字 ⇒ prefix ──
+  ✅ 前缀正好 8 字命中（n=8）
+  ✅ 前缀 7 字不命中（阈值是 8）
+  ✅ 整名长前缀命中（n=9，基数在整名上算）
+
+── 中文按【字符】算，不按 UTF-16 码元 ──
+  ✅ 中文 9 字前缀命中（n=9，若按字节/Buffer 会算错）
+  ✅ 中文 7 字前缀不命中（按字符数不到 8）
+
+── 空输入 / 无冲突 ──
+  ✅ 空字符串不提示
+  ✅ 纯空白不提示
+  ✅ 毫无关系的名字不提示
+  ✅ 空目录列表不提示
+  ✅ value 为 null 不报错、不提示
+  ✅ names 缺失不报错、不提示
+
+── 多个候选取前缀最长的那一个 ──
+  ✅ 取前缀最长的候选（conflict=abcdefghiYY, n=9）
+  ✅ 结果与候选顺序无关（始终取最长前缀）
+
+── 调用方契约：names 须先排除被改名的自己 ──
+  ✅ 自己原名的条目已被调用方排除时，不把自己判成冲突
+
+========================================================
+  标题碰撞纯函数回归：21 通过 / 0 失败
+========================================================
+
+── MCP 转接器协议（mcp-protocol） ──
+  ✅ initialize：给出协议版本与服务器信息  (30ms)
+  ✅ 通知（无 id）不回响应，紧随的 ping 才对上号  (0ms)
+  ✅ tools/list：工具齐全且每个都有 name/description/inputSchema  (0ms)
+  ✅ tools/call health：不带密钥也能通，且请求真的到了后端  (31ms)
+  ✅ tools/call butler_status：携带 X-Agent-Key 转成 HTTP  (11ms)
+  ✅ 未配置钥匙：需要鉴权的工具明确报错，而不是静默失败  (1ms)
+  ✅ 未知工具 → isError；未知方法 → JSON-RPC -32601  (1ms)
+
+========================================================
+  结果：7 通过 / 0 失败 / 共 7
+========================================================
+  ⏭️  跳过：privhub-mindmap 已归档（G:\program\dsh-SQL\privhub\plugins\privhub-mindmap\client\outline.js 不存在）
+
+── 稳定层：只依赖 Node 内置模块 ──
+  ✅ runtime/control.mjs 存在且非空
+  ✅ runtime/control.mjs 只 import node: 内置模块
+  ✅ runtime/update.mjs 存在且非空
+  ✅ runtime/update.mjs 只 import node: 内置模块
+  ✅ scripts/build-release.mjs 存在且非空
+  ✅ scripts/build-release.mjs 只 import node: 内置模块
+
+── 控制层：槽进程与切换顺序 ──
+  ✅ 槽进程显式继承共享数据根 PRIVHUB_DATA_ROOT
+  ✅ 稳定层读取代码树之外的 config/store.json（升级不丢配置）
+  ✅ 文件库根可独立配置（PRIVHUB_DATA_FILES / store.json dataFiles）
+  ✅ 只有显式配置库根时才下发 PRIVHUB_DATA_FILES（避免首装被误判为显式路径）
+  ✅ 显式库根不存在时拒绝启动（不再静默给空库）
+  ✅ 无 store/data/data-files 时创建空 store 必须先告警（保守探测）
+  ✅ 切换前对新槽执行存储自检
+  ✅ 存储自检失败会中止切换并保留旧槽
+  ✅ 存储自检发生在冻结旧槽之前（失败时旧槽完全不受影响）
+  ✅ 槽只监听回环（对外入口是 nginx）
+  ✅ 待命态由 PRIVHUB_STANDBY 显式传入
+  ✅ 槽进程拿到控制令牌（冻结/重读/激活接口的准入）
+  ✅ 切换前先在目标槽待命预热（冷启动不占冻结窗口）
+  ✅ 按 release 能力协商是否可预热
+  ✅ 冻结旧槽前先探测它是否真支持 freeze（首次升级不炸）
+  ✅ 顺序①预热在冻结之前
+  ✅ 顺序②冻结/排空 → 重读状态 → 激活
+  ✅ 顺序③激活后才落盘 active.json
+  ✅ 顺序④先落盘切换意图，再切 nginx
+  ✅ 顺序⑤nginx 生效后广播 SSE
+  ✅ 顺序⑥切换完成才停旧槽
+  ✅ 切换失败路径会解冻旧槽
+  ✅ 旧槽写请求排不空时取消切换（不带着在途写切流）
+  ✅ 强杀后确认进程真的结束（否则端口假释放）
+  ✅ 存在 update.json 时控制层随启动拉起更新守护
+  ✅ 停机时先停更新守护，再停槽（避免停机中途发起切换）
+
+── 存储根 / 密钥安全（GitHub issue #2）──
+  ✅ 存在统一存储根解析模块 src/store-paths.mjs
+  ✅ 解析模块区分系统数据根与文件库根
+  ✅ 显式库根不存在时拒绝启动（不制造空库假象）
+  ✅ 支持代码树之外的 store.json 配置
+  ✅ store.json 容忍 UTF-8 BOM（记事本 / PowerShell 5.1 写出的文件不会被当成坏配置）
+  ✅ main.ts 先解析存储根，再加载任何插件（否则插件读不到配置）
+  ✅ main.ts 的存储相关行没有盘符硬编码
+  ✅ core 的 dataRoot 来自解析模块（不是写死字符串）
+  ✅ 默认根为空时提示如何指向已有旧库（新端口看不到老库的现场指引）
+  ✅ 已有密文且缺密钥时拒绝生成新密钥
+  ✅ 生成密钥前探测既有密文（PHENC1 / PHAUD1）
+  ✅ 密钥错配错误可被上层识别（避免静默回退空配置）
+  ✅ readJsonEnc 不会把密钥错配吞成「文件不存在」
+  ✅ 迁移前校验目标根等于配置的系统数据根（根指错时拒绝，而不是改另一棵树）
+  ✅ git 备份镜像使用配置的文件库根（不是写死 data-files）
+  ✅ 文件库根缺失时显式告警（避免「备份在跑、实际为空」）
+  ✅ 提供只读体检命令 scripts/verify-store.mjs
+  ✅ 提供存储根/密钥安全回归套件
+  ✅ 健康/控制端点声明 store-check 能力
+
+── 控制层：对外版本端点与安全 ──
+  ✅ SSE 端点 /privhub/_version/stream
+  ✅ 版本查询端点 /privhub/_version
+  ✅ SSE 发 hello 与 version 两种事件
+  ✅ 控制层版本响应标记 managed:true
+  ✅ 控制接口要求令牌
+  ✅ 控制接口限制回环来源
+
+── 槽进程：待命语义与冻结 ──
+  ✅ core 从 PRIVHUB_STANDBY 进入待命
+  ✅ core 提供 onActivate / activate
+  ✅ 激活时发 runtime:activated（挂载早于 core 的 L2 服务靠它解待命）
+  ✅ 待命槽跳过会话清扫（不写共享数据）
+  ✅ health 声明运行能力，供控制层协商
+  ✅ health 暴露冻结态与在途写数（排空判定依据）
+  ✅ core 提供 reload / activate 控制端点
+  ✅ reload 仅待命槽可用（不能覆盖正在服务进程的内存态）
+  ✅ 控制端点不受冻结拦截（否则无法解冻）
+
+── 待命槽延后的后台写任务 ──
+  ✅ 回收站清理在待命期间不运行（plugins/privhub-trash/src/index.ts）
+  ⏭️  跳过：RAG 重建（plugins/privhub-svc-rag/src/index.ts 已归档）
+  ⏭️  跳过：全文索引全量构建（plugins/privhub-files-fulltext/src/index.ts 已归档）
+  ✅ git 备份定时器在待命期间不运行（plugins/privhub-git-backup/src/index.ts）
+  ⏭️  跳过：文件 Agent 配额/限速落盘（plugins/privhub-files-agent/src/m2.ts 已归档）
+  ✅ 审计清理定时器在待命期间不运行（plugins/privhub-svc-audit/src/index.ts）
+
+── 状态重读清单（src/main.ts） ──
+  ✅ reload 覆盖：loadUsers
+  ✅ reload 覆盖：loadSessions
+  ✅ reload 覆盖：ctx.acl.load
+  ✅ reload 覆盖：ctx.cap.load
+  ✅ reload 覆盖：ctx.meta.load
+  ✅ reload 覆盖：loadTemplates
+  ✅ reload 覆盖：ctx.links.reload
+  ✅ reload 覆盖：ctx.dup.reload
+  ✅ reload 覆盖：ctx.model.loadConfig
+
+── nginx：版本门 / 静态 / 会话校验 ──
+  ✅ nginx 不限制上传体积（2GB/200MB 契约由 Node 路由各自校验）
+  ✅ 插件/前端静态由 nginx 直读当前 release
+  ✅ 非 auth 插件静态文件经 Node 校验会话
+  ✅ auth_request 复用业务会话校验
+  ✅ 版本 Cookie 与本次 HTML 响应原子绑定
+  ✅ HTML 响应带版本身份头
+  ✅ nginx 比较客户端 Cookie 与当前版本
+  ✅ 旧页面的写请求收到 409 版本门
+  ✅ 登录/注册/Agent 写路径豁免版本门（避免旧页死锁）
+  ✅ 版本端点由常驻控制层应答（切换时不断连）
+
+── 前端：版本握手与阻断层 ──
+  ✅ 前端有版本状态
+  ✅ 启动时执行版本握手
+  ✅ 订阅切换事件
+  ✅ 读取 nginx 写入的版本 Cookie
+  ✅ 前端识别 409 版本门
+  ✅ 阻断态下 api() 本地拒绝写请求
+  ✅ 登录/注册在阻断态下仍可发（可重新登录）
+  ✅ 阻断层带「立即刷新」出口
+  ✅ 刷新动作存在
+
+── 发布包 / 更新器 ──
+  ✅ package.json 声明完整运行能力
+  ✅ release 构建器存在
+  ✅ 构建器只复制白名单，不带 data/ 与 data-files/
+  ✅ 构建器拒绝覆盖正在服务的 release
+  ✅ 构建器在目录被占用时重试 rename 并退化为复制（杀毒/索引不会让打包失败）
+  ✅ 更新器放置 release 同样重试并退化为复制（一键更新不被外部占用打断）
+  ✅ 更新器只通过控制层切换（不直接停进程）
+  ✅ 依赖清单变化时拒绝复用旧 node_modules
+  ✅ 更新器有单实例锁
+  ✅ git 源使用浅克隆
+  ✅ 更新器会清理旧 release（keepReleases）
+  ✅ update.json 解析失败时报错（不静默按默认值跑）
+  ✅ 更新器提供手动清理命令（prune）
+  ✅ 清理旧 release 时保留当前与上一版本（回滚目标不被删）
+  ✅ 只有切换成功后才清理旧 release
+  ✅ 运行时说明文档存在
+  ✅ 蓝绿启动器存在
+  ✅ nginx 安装脚本存在
+
+── 纯使用版：HTTP 更新源 / 一键更新 / 自包含打包 ──
+  ✅ 更新器支持 http 源（使用版机器不再需要 git / 共享盘）
+  ✅ http 源按 manifestUrl 读取清单并挑选候选版本
+  ✅ 整包下载边下边算 sha256（不需要额外工具，且能校验完整性）
+  ✅ 清单带 sha256 时强制校验；无 sha256 默认拒绝（除非显式放行）
+  ✅ 解包用系统自带 tar.exe（稳定层不引第三方依赖）
+  ✅ 解包后识别应用根并校验版本（压缩包多套一层目录也能处理）
+  ✅ 更新阶段写入 update-state.json（管理界面才能显示下载/解包/切换进度）
+  ✅ autoApply=false 时守护只检查不更新（企业内网默认安全姿势）
+  ✅ 更新守护的定时器保持引用（unref 会让守护启动后立刻退出，自动检查形同虚设）
+  ✅ 命令分发器不提前 exit 守护进程（否则控制层拉起的 daemon 启动即退出）
+  ✅ 控制层提供 status / check / apply / config / rollback 五个更新接口
+  ✅ 并发更新被拒绝（不会两个 apply 同时切槽）
+  ✅ 回滚交给独立进程执行（否则发起回滚的槽会把自己算作在途写，排空必然超时）
+  ✅ 更新器提供 rollback 子命令（回滚不依赖即将被停掉的槽进程）
+  ✅ 更新源可从管理界面改写（保存后重启守护，无需重启服务）
+  ✅ 槽进程拿到 PRIVHUB_HOME / PRIVHUB_CONTROL_PORT（业务插件才能回连控制层）
+  ✅ 系统更新插件符合服务端插件三件套
+  ✅ 系统更新插件代理 /privhub/api/update/status
+  ✅ 系统更新插件代理 /privhub/api/update/check
+  ✅ 系统更新插件代理 /privhub/api/update/apply
+  ✅ 系统更新插件代理 /privhub/api/update/config
+  ✅ 系统更新插件代理 /privhub/api/update/rollback
+  ✅ 更新接口要求 admin.update 权限（不是只认 admin 角色）
+  ✅ 系统更新面板声明 admin-update slot 与入口
+  ✅ 系统更新入口是 adminOnly
+  ✅ 管理控制台路由表登记「系统更新」（否则侧栏点不进去）
+  ✅ admin.update 登记在功能权限表（manifest 的 capFeature 才不会落空）
+  ✅ 纯使用版打包器存在
+  ✅ build-standalone 只 import node: 内置模块
+  ✅ 打包器可内置 Node（使用版机器无需预装）
+  ✅ 打包产物带启动器与使用说明
+  ✅ 打包时可预置更新源（开箱即用，无需手工配置）
+  ✅ 打包产物 = runtime + releases + 启动器（自包含，不需要源码）
+  ✅ 启动器优先使用内置 Node（使用版无系统 Node 也能跑）
+  ✅ 没有 Node 时给出可读错误（不是一句 unknown command）
+  ✅ 发布构建器可产出 latest.json 清单（配 http 更新源）
+  ✅ 依赖变化时有明确出路：--with-modules 打整包；否则更新器拒绝复用旧模块
+  ✅ （REQ-5）core 存在回收站根守卫函数
+  ✅ （REQ-5）守卫以配置的库根（PRIVHUB_DATA_FILES）为权威
+  ✅ （REQ-5）purgeTrash 物理删除前先过守卫
+  ✅ （REQ-5）定时清理 purgeExpiredTrash 前也过守卫（无人盯着的最危险）
+  ✅ （REQ-5）storeCheck 回报 trash 一致性（启动自检即可发现根错配）
+  ✅ （REQ-6）控制层存在旧布局探测函数
+  ✅ （REQ-6）控制层存在沿用落盘函数
+  ✅ （REQ-6）沿用支持 dry-run（只报告不落盘）
+  ✅ （REQ-6）已配置过时不覆盖人的决定
+  ✅ （REQ-6）库在别处时明确拒绝猜测库根
+  ✅ （REQ-6）提供 adopt-legacy 显式子命令
+  ✅ （REQ-6）serve 时自动沿用（不是模块加载期，避免只读命令产生副作用）
+  ✅ （REQ-6）库根改为函数求值（沿用结果能被后续代码看到，不是常量快照）
+  ✅ （REQ-6）不再有模块级 DATA_FILES_DIR/DATA_FILES_EXPLICIT 常量快照
+  ✅ （REQ-6）可沿用旧实例的对外端口
+
+========================================================
+  运行时契约：167 通过 / 0 失败
+========================================================
+
+
+── ① HTTP 清单发现（check 不下载整包）──
+  ✅ check 退出码为 0
+  ✅ check 输出 ok:true
+  ✅ 识别当前版本 9.9.8
+  ✅ 识别清单候选版本 9.9.9
+  ✅ 候选版本高于当前 → newer/accepted 均为 true
+  ✅ 候选来源标记为 http
+  ✅ 清单 sha256 透传（界面可显示校验值）
+  ✅ 清单 notes 透传（更新说明可见）
+  ✅ check 只读清单、不下载整包
+  ✅ 检查结果写入 update-state.json（界面轮询的数据源）
+
+── ② sha256 不匹配必须拒绝 ──
+  ✅ apply 退出码为 1
+  ✅ 错误码为 PRIVHUB_CHECKSUM_MISMATCH
+  ✅ 错误信息可读（说明是校验失败，不是「网络错误」）
+  ✅ 状态落成 error + errorCode（面板能显示失败原因）
+  ✅ apply 确实下载了整包后才校验（不是凭空报错）
+  ✅ 校验失败不会产生 releases/9.9.9（失败不污染版本目录）
+
+── ③ 清单缺 sha256 默认拒绝 ──
+  ✅ check 退出码为 1
+  ✅ 错误码为 PRIVHUB_UNVERIFIED_RELEASE
+
+── ④ 显式放行才接受无校验值的清单 ──
+  ✅ allowUnverified=true 时接受无 sha256 的清单（显式风险自负）
+
+── ⑤ 不进行中的版本只检查、不更新（requireNewer）──
+  ✅ 同版本 → newer/accepted 均为 false（避免重复切换）
+
+── ⑥ status 暴露界面所需的配置字段 ──
+  ✅ status 正常返回
+  ✅ status 带 source / manifestUrl
+  ✅ status 带 autoApply（界面区分「只检查」与「自动更新」）
+  ✅ status 带当前活跃版本
+
+── ⑦ 更新包结构：顶层目录也能识别 ──
+  ✅ 发布包带单层目录（build-standalone 的形态），update.mjs 会向下找应用根
+
+========================================================
+  HTTP 更新源：25 通过 / 0 失败
+========================================================
+
+[run-all] 跳过不存在的测试脚本：migrator-verify.mjs（对应功能已卸载）

@@ -25,8 +25,9 @@
 
 import { randomBytes, createCipheriv, createDecipheriv, createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { readFile, writeFile, mkdir } from 'node:fs/promises'
+import { readFile, writeFile, mkdir, readdir, open } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import type { Dirent } from 'node:fs'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 
@@ -37,6 +38,7 @@ export const TAG_LEN = 16
 
 const msgOf = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 const dataRootDir = process.env.PRIVHUB_DATA_ROOT?.trim() || process.env.PRIVHUB_ROOT?.trim() || process.cwd()
+const dataFilesDir = process.env.PRIVHUB_DATA_FILES?.trim() || join(dataRootDir, 'data-files')
 const defaultKeyFile = process.env.PRIVHUB_SECRET_KEY_FILE?.trim() || join(dataRootDir, 'data', 'secret.key')
 
 /** 是否 PHENC1 密文头（只读前 8 字节）。 */
@@ -61,7 +63,6 @@ export interface Config {
   /** 项目级密钥环文件；空 = data/crypto-project-keys.json。 */
   projectKeyFile: string
 }
-
 export const Config: z<Config> = z.object({
   keyFile: z.string().default(''),
   projectKeyFile: z.string().default(''),
@@ -81,6 +82,46 @@ function roleAtLeast(a: unknown, b: 'project_admin' | 'sys_admin'): boolean {
 
 /** 密钥环落盘形状（明文只在内存，落盘整体 PHENC1 包裹）。 */
 interface KeyRing { version: number; keys: Record<string, string> } // project → base64(32B)
+
+/**
+ * 在目录树里找第一个密文文件（有界：最多看 maxFiles 个文件，符号链接一律跳过）。
+ *
+ * 用途与 storage 的 findCiphertextFile **完全一致**：密钥缺失时判断「这里是不是
+ * 已经有密文」。crypto 是 L3 自动装配、且先于 storage 的密钥守卫执行
+ * （storage.ensureKey 是 fire-and-forget，crypto.apply 里同样 fire-and-forget，
+ * 但 crypto 的 doEnsureKey 无守卫会先 `writeFile(...,'wx')` 成功），
+ * 所以必须在 crypto 这一侧也做同样的检查，否则 REQ-2 的保护会被旁路：
+ * 旧密文从此永久解不开，而服务看起来一切正常（不可逆，比看不见库更糟）。
+ */
+async function findCiphertextFile(root: string, maxFiles = 500): Promise<string | null> {
+  let seen = 0
+  const stack = [root]
+  while (stack.length > 0) {
+    const dir = stack.pop() as string
+    let entries: Dirent[]
+    try { entries = await readdir(dir, { withFileTypes: true }) } catch { continue }
+    for (const ent of entries) {
+      if (ent.isSymbolicLink()) continue // 与 storage 同口径：防跑出数据根
+      const full = join(dir, ent.name)
+      if (ent.isDirectory()) {
+        if (ent.name === 'node_modules' || ent.name === '.git') continue
+        stack.push(full)
+        continue
+      }
+      if (!ent.isFile()) continue
+      if (++seen > maxFiles) return null
+      try {
+        const fh = await open(full, 'r')
+        try {
+          const head = Buffer.alloc(8)
+          const { bytesRead } = await fh.read(head, 0, 8, 0)
+          if (bytesRead >= 6 && isCipherHead(head)) return full
+        } finally { await fh.close() }
+      } catch { /* 单个文件读不了不影响判断 */ }
+    }
+  }
+  return null
+}
 
 export class CryptoService extends Service {
   private readonly keyFile: string
@@ -166,6 +207,33 @@ export class CryptoService extends Service {
       return this.key
     }
     await mkdir(dirname(this.keyFile), { recursive: true })
+    /* 【数据生死线 · REQ-2】密钥缺失时，先确认这里是不是「已经有密文」。
+     *
+     * 此前本插件（I6，L3 自动装配）**没有** storage 的那道守卫，无条件
+     * `writeFile(...,'wx')` 生成新密钥；两把 key 文件同路径，crypto 先写成功，
+     * 于是「storage 拒绝启动」变成了「日志拒绝、但 secret.key 已被换成新密钥」
+     * —— 旧密文从此永久不可解（不可逆）。这里补上与 storage 完全一致的守卫：
+     *   有密文 + 没密钥 ⇒ 拒绝生成新密钥并明确报错；
+     *   确认没有任何密文才允许初始化。显式覆盖：PRIVHUB_ALLOW_NEW_KEY=1。 */
+    if (!existsSync(this.keyFile)) {
+      const override = ['1', 'true', 'yes'].includes((process.env.PRIVHUB_ALLOW_NEW_KEY || '').toLowerCase())
+      if (!override) {
+        const found = (await findCiphertextFile(join(dataRootDir, 'data'), 2000))
+          ?? (dataFilesDir !== join(dataRootDir, 'data') ? await findCiphertextFile(dataFilesDir, 500) : null)
+        if (found) {
+          throw new Error(
+            '[crypto] 检测到已有加密数据，但找不到对应密钥，拒绝自动生成新密钥。\n'
+            + '  密文样本：' + found + '\n'
+            + '  期望密钥：' + this.keyFile + '（系统数据根的 data/secret.key）\n'
+            + '新密钥无法解开旧密文，一旦写入会让数据永久不可恢复。请：\n'
+            + '  1) 把原部署的 data/secret.key 放回上面的位置；或\n'
+            + '  2) 设置环境变量 PRIVHUB_SECRET（内容与原密钥一致）；或\n'
+            + '  3) 用 PRIVHUB_DATA_ROOT 指向原系统数据根。\n'
+            + '确认这是一个没有任何密文的全新库、仍要初始化时，设置 PRIVHUB_ALLOW_NEW_KEY=1。',
+          )
+        }
+      }
+    }
     let created = false
     try {
       await writeFile(this.keyFile, randomBytes(32), { mode: 0o600, flag: 'wx' })

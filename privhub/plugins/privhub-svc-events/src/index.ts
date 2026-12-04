@@ -237,6 +237,22 @@ export class EventsRegistry extends Service {
       this.ctx.logger?.warn(`[events] ${from ?? '匿名'} publish '${type}'：不在蓝图事件类型表中（照常广播）`)
     }
     const key = `${type}\u0000`
+    /* ── P0-4：转发到 cordis `ctx.emit` ────────────────────────────────────────
+     * 总线有两个消费面：`eventBus.subscribe(type, ...)`（本服务自己的 handler 表）
+     * 与 `ctx.on(type, ...)`（cordis 事件；全仓大量既有消费方：Webhook、svc-meta、
+     * svc-dup、storeops 编排器…）。
+     *
+     * 旧实现只投递第一面，于是凡走 `bus.publish` 的业务事件（file:changed /
+     * file:saved / task:changed / file:moved / meta:changed…）都到不了 `ctx.on`
+     * 监听者 —— Webhook 订阅形同虚设，标签/查重索引的改名跟随也静默失效。
+     * `audit:logged` 之所以「看起来正常」，是因为 svc-audit 自己额外 ctx.emit 过一次。
+     *
+     * 转发**同步且吞异常**，与下面总线投递同一军规：发布失败绝不冒回发布方。 */
+    try {
+      ;(this.ctx.emit as unknown as (name: string, payload: unknown) => void)(type, payload)
+    } catch (e) {
+      this.ctx.logger?.warn(`[events] 转发 '${type}' 到 ctx.emit 失败（不影响发布方）: ${msgOf(e)}`)
+    }
     let delivered = 0
     for (const [k, hs] of this.handlers) {
       if (!k.startsWith(key)) continue

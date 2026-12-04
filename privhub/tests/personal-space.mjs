@@ -102,6 +102,28 @@ export function build() {
     eq(r.status, 403, `非本人访问应 403（实际 ${r.status}）`)
   })
 
+  /* P0-1 回归：/api/files/* 八条新 API 曾经只有 requireUser、无 canAccess。
+   * 这里用「他人个人空间里的文件 id」直击：管理员/其他用户按 id 读、写、删都必须 403。 */
+  s.test('P0-1 /api/files/* 按文件 id 判权：他人个人空间一律 403', async () => {
+    const ents = await listDir(token, realName)
+    const target = ents.find((e) => e.name === PFX + 'mine.txt')
+    ok(target && target.id, '个人空间文件应带主索引 id：' + JSON.stringify(ents.slice(0, 3)))
+    const id = target.id
+    for (const who of [admin, user1]) {
+      const rd = await GET('/privhub/api/files/read?id=' + encodeURIComponent(id), { token: who })
+      eq(rd.status, 403, `他人 files/read 个人空间应 403（实际 ${rd.status}）`)
+      const sv = await POST('/privhub/api/files/save', {
+        token: who, body: { id, bytesBase64: Buffer.from('x').toString('base64') },
+      })
+      eq(sv.status, 403, `他人 files/save 个人空间应 403（实际 ${sv.status}）`)
+      const del = await POST('/privhub/api/files/delete', { token: who, body: { id } })
+      eq(del.status, 403, `他人 files/delete 个人空间应 403（实际 ${del.status}）`)
+    }
+    /* 本人仍然可读（证明判权不是一刀切封死） */
+    const self = await GET('/privhub/api/files/read?id=' + encodeURIComponent(id), { token })
+    eq(self.status, 200, `本人 files/read 应 200（实际 ${self.status}）`)
+  })
+
   s.test('管理员不可访问、且列表中看不到（核心设计）', async () => {
     const r = await GET('/privhub/api/list?' + new URLSearchParams({ project: realName }), { token: admin })
     eq(r.status, 403, `管理员访问他人个人空间应 403（实际 ${r.status}）`)

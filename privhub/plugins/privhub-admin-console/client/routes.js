@@ -12,7 +12,7 @@
  * @module privhub-admin-console/client/routes
  */
 
-import { barItems, manifests } from './deps.js'
+import { barItems, manifests, AUTH } from './deps.js'
 
 /** 侧栏分组（顺序即渲染顺序）。 */
 const SECTIONS = [
@@ -43,15 +43,15 @@ const ROUTES = [
   { key: 'access/projects', label: '项目权限', short: '项目权限', section: 'access', icon: '📁', view: '', builtin: 'projects', adminOnly: true, primary: true },
   { key: 'access/acl', label: 'ACL 规则', short: 'ACL 规则', section: 'access', icon: '🔒', view: 'acl', slot: 'acl', entryOf: 'acl', implemented: true },
   /* 功能权限开关：视图与 slot 由 privhub-admin-cap 声明（本文件只认 slot 名）。 */
-  { key: 'access/features', label: '功能权限', short: '功能权限', section: 'access', icon: '🔐', view: 'admin-cap', slot: 'admin-cap', entryOf: 'admin-cap', implemented: true },
+  { key: 'access/features', label: '功能权限', short: '功能权限', section: 'access', icon: '🔐', view: 'admin-cap', slot: 'admin-cap', entryOf: 'admin-cap', implemented: true, deprecated: true, deprecatedReason: '功能权限开关已停用，后续开放时间以系统内公告为准。' },
   { key: 'access/agents', label: '智能体密钥', short: '智能体密钥', section: 'access', icon: '🔌', view: 'agent', slot: 'agent-view', entryOf: 'agent', implemented: true },
 
   /* G16 槽位裁剪：标签 / 模板 / 水印属废弃功能入口（蓝图修订批次1：水印挂点不实现、
    * 模板由知识域承载），第一期从概览卡「直达按钮」里撤下并标记 deprecated；
    * 侧栏路由保留（tests/admin-console 断言 nav 主项数 >=8 且水印项在册），
    * 旧书签/旧 hash 仍可打开（面板组件保留），不 404，不删代码。 */
-  { key: 'content/tags', label: '标签管理', short: '标签管理', section: 'content', icon: '🏷️', view: 'tags', slot: 'admin-tags', entryOf: 'tags', implemented: true, primary: true, deprecated: true },
-  { key: 'content/templates', label: '模板管理', short: '模板管理', section: 'content', icon: '📄', view: 'template', slot: 'admin-template', entryOf: 'template', implemented: true, deprecated: true },
+  { key: 'content/tags', label: '标签管理', short: '标签管理', section: 'content', icon: '🏷️', view: 'tags', slot: 'admin-tags', entryOf: 'tags', implemented: true, primary: true, deprecated: true, deprecatedReason: '标签管理已停用，相关能力由知识域承载。后续开放时间以系统内公告为准。' },
+  { key: 'content/templates', label: '模板管理', short: '模板管理', section: 'content', icon: '📄', view: 'template', slot: 'admin-template', entryOf: 'template', implemented: true, deprecated: true, deprecatedReason: '模板管理已停用，相关能力由知识域承载。后续开放时间以系统内公告为准。' },
   { key: 'content/publish', label: '发布链接', short: '发布链接', section: 'content', icon: '🔗', view: '', builtin: 'publish', adminOnly: true },
   { key: 'content/trash', label: '回收站', short: '回收站', section: 'content', icon: '🗑️', view: 'trash', slot: 'admin-trash', entryOf: 'trash', implemented: true, primary: true },
 
@@ -59,8 +59,12 @@ const ROUTES = [
   { key: 'ops/settings', label: '系统设置', short: '系统设置', section: 'ops', icon: '⚙️', view: 'settings', slot: 'settings', entryOf: 'settings', implemented: true, primary: true },
   { key: 'ops/audit', label: '审计日志', short: '审计日志', section: 'ops', icon: '🧾', view: 'audit', slot: 'audit', entryOf: 'audit', implemented: true, primary: true },
   /* G13 状态看板：系统级任务进度/失败重试界面，本插件自渲染（builtin: status）。
-   * 数据源 = I4（ctx.ledger.progress/listIncomplete/replayPlan），job_id 仅作关联键。 */
-  { key: 'ops/status', label: '状态看板', short: '状态看板', section: 'ops', icon: '📶', view: '', builtin: 'status', adminOnly: true },
+   * 数据源 = I4（ctx.ledger.progress/listIncomplete/replayPlan），job_id 仅作关联键。
+   *
+   * `systemOnly`：三级权限映射表把「状态看板」列为 🔴系统级（仅超管）。后端
+   * privhub-status-board 已把门槛收紧到 sys_admin；这里同步在**前端导航**上隐藏，
+   * 否则项目管理员会看到一个点进去必然 403 的入口。`adminOnly` 保留以兼容旧判据。 */
+  { key: 'ops/status', label: '状态看板', short: '状态看板', section: 'ops', icon: '📶', view: '', builtin: 'status', adminOnly: true, systemOnly: true },
   /* Webhook 订阅：视图与 slot 都由 privhub-webhook 插件声明（本文件不认识插件 id，
    * 只认这个名字；插件没装载时该条目自动显示「未安装」而不是点开空白）。 */
   { key: 'webhook', label: 'Webhook 订阅', short: 'Webhook', section: 'ops', icon: '🪝', view: 'admin-webhook', slot: 'admin-webhook', entryOf: 'admin-webhook', implemented: true },
@@ -94,7 +98,7 @@ const ROUTES = [
   { key: 'ops/doctor', label: '系统自检', short: '自检', section: 'ops', icon: '🩺', view: '', builtin: 'doctor', adminOnly: true },
   /* G16 槽位裁剪：水印入口废弃——概览卡直达按钮已撤下，侧栏仍保留但标记 deprecated
    * （tests/admin-console.mjs 断言该条必须在册且 available，故不能用 hidden）。 */
-  { key: 'ops/watermark', label: '水印配置', short: '水印配置', section: 'ops', icon: '💧', view: '', builtin: 'watermark', adminOnly: true, deprecated: true },
+  { key: 'ops/watermark', label: '水印配置', short: '水印配置', section: 'ops', icon: '💧', view: '', builtin: 'watermark', adminOnly: true, deprecated: true, deprecatedReason: '水印功能已停用，旧链接保留仅作兼容；当前没有可用的水印配置。' },
 ]
 
 /** key → 条目。 */
@@ -154,6 +158,11 @@ function viewSet() {
 /** 某条路由当前是否可用（视图已装载 / 面板自渲染，且未被 adminOnly 挡下）。 */
 function isAvailable(route) {
   if (!route) return false
+  /* 系统级专属路由：非超管一律不可用（避免手改 hash 直达一个必然 403 的面板）。 */
+  if (route.systemOnly && !isSystemAdmin()) return false
+  /* 已停用的入口保留可达（旧书签/侧栏点开给「已停用」空态），不再被判 pending
+   * 而落回概览——否则用户会以为功能坏了。 */
+  if (route.deprecated) return true
   if (route.view === '') return true            // 本插件自渲染，恒可用
   if (!route.entryOf) return true
   return viewSet().has(route.entryOf)
@@ -197,10 +206,36 @@ function hashToKey(hash) {
 /** 该 key 是否是合法路由。 */
 function isValidKey(key) { return !!ROUTE_MAP[key] }
 
+/**
+ * 当前用户是否系统管理员（系统级路由的唯一判据）。
+ *
+ * 优先走骨架的单点判定 `window.PrivHub.isSystemAdmin`（与 cap / settings 同口径）；
+ * 取不到时退回本地角色判定（新老值域并列兼容）。**不在这里另造一套角色表**。
+ */
+function isSystemAdmin() {
+  try {
+    const P = window.PrivHub
+    if (P && typeof P.isSystemAdmin === 'function') return P.isSystemAdmin()
+  } catch { /* 骨架未就绪：走本地兜底 */ }
+  const r = AUTH && AUTH.user && AUTH.user.role
+  return r === 'sys_admin' || r === 'system_admin'
+}
+
+/**
+ * 当前用户可见的路由（去掉系统级专属项）。
+ *
+ * `systemOnly` 对齐三级权限映射表：状态看板等 🔴系统级功能仅超管可见。
+ * 后端已按 sys_admin 拦截，前端同步隐藏 —— 否则项目管理员会看到一个点进去必然 403 的入口。
+ */
+function visibleRoutes() {
+  const sys = isSystemAdmin()
+  return ROUTES.filter((r) => !(r.systemOnly && !sys))
+}
+
 /** 分组 + 组内条目（含可用性标记），侧栏直接用。 */
 function navModel() {
   return SECTIONS.map((s) => {
-    const all = ROUTES
+    const all = visibleRoutes()
       /* `hidden:true` 的条目不进侧栏，但仍可通过 hash 直达 ——
        * 用于「已合并进别处的旧入口」保留旧书签不 404（如 ops/migrate → 存储页）。 */
       .filter((r) => r.section === s.id && r.hidden !== true)
@@ -238,7 +273,7 @@ function searchRoutes(q) {
   const s = String(q || '').trim().toLowerCase()
   if (s === '') return []
   const hits = []
-  for (const r of ROUTES) {
+  for (const r of visibleRoutes()) {
     const label = String(r.label || '').toLowerCase()
     const hay = [label, String(r.short || '').toLowerCase(), String(r.key || '').toLowerCase(), SEARCH_ALIASES[r.key] || ''].join(' ')
     if (!hay.includes(s)) continue

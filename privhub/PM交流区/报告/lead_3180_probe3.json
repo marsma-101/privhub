@@ -1,0 +1,40 @@
+{
+  "console_errors": [],
+  "page_errors": [],
+  "http_errors": [],
+  "steps": [
+    {
+      "step": "dismiss_guide",
+      "selector": "text=跳过"
+    },
+    {
+      "step": "after_store",
+      "url": "http://127.0.0.1:3180/#/admin/ops/storage"
+    },
+    {
+      "step": "store_body",
+      "body": "▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\n.pool\n1\nAI小说研究\n_refcheck_reg\ndsh-tag-memory\ndsh插件开发\nmemory-tap-mcp\nprivhub\ntpadminblc8z-F测试\n公共\n引擎班组\n零度数字人\n＋\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n📊\n项目总览\n🗂\n我的\n🔌\n智能体接入\n控制区 · 管\n🛡\n管理控制台\nadmin\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n☰\n«\n管理控制台\n/\n系统运维\n/\n存储\n🔍\n?\n↻\n← 返回文件\n📊\n概览\n📊\n管理概览\n👥\n用户与权限\n👥\n用户管理\n📁\n项目权限\n+ 更多 3 项\n🗂️\n内容治理\n🏷️\n标签管理\n待接入\n🗑️\n回收站\n+ 更多 2 项\n⚙️\n系统运维\n🗄️\n存储\n⚙️\n系统设置\n🧾\n审计日志\n+ 更多 7 项"
+    },
+    {
+      "step": "kw",
+      "kw": "物理搬移",
+      "count": 0
+    },
+    {
+      "step": "kw",
+      "kw": "搬迁与整理",
+      "count": 0
+    },
+    {
+      "step": "kw",
+      "kw": "分层搬移",
+      "count": 0
+    },
+    {
+      "step": "kw",
+      "kw": "开始搬移",
+      "count": 0
+    }
+  ],
+  "red_texts": []
+}

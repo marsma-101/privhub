@@ -1,0 +1,18 @@
+S3 搜索片段转义：用户内容不得原样进入 HTML
+S3 搜索片段转义：高亮标记本身保留
+S4 语料 badge 转义：type 注入不得形成标签
+comments 的节点（mark 锚点）不带归属标记 → 宿主的清理不会碰它
+（自证）回读确实被调用了 0 次 —— 否则下面这条是假绿
+回读不一致 → 报 failed（不假装成功）
+失败原因说清了是回读校验（实测「undefined」）
+并且说明了「已还原明文」—— 让调用方知道原文件现在是什么状态
+失败后文件**回到明文状态**（没有留下半截密文）
+失败后内容与迁移前逐字节一致（数据没丢）
+加密未启用时文件内容原样未动
+全仓源码里没有备案外的手写扩展名字面量数组（越界 4 处）
+5 个有备案的出处都还在（index.js / utils.js / index.js / file-exts.ts）
+加载 KG 客户端模块失败：Cannot find module 'G:\program\dsh-SQL\privhub\plugins\privhub-files-kg\client\index.js' imported from G:\program\dsh-SQL\privhub\tests\kg-layout.mjs
+界面不给系统卷卸载按钮
+RAG 重建在待命期间不运行（plugins/privhub-svc-rag/src/index.ts）
+全文索引全量构建在待命期间不运行（plugins/privhub-files-fulltext/src/index.ts）
+文件 Agent 配额/限速落盘在待命期间不运行（plugins/privhub-files-agent/src/m2.ts）

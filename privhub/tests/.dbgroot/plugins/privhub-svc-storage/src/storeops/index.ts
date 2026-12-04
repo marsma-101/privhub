@@ -89,6 +89,23 @@ function roleAtLeast(role: string | undefined, min: 'system_admin'): boolean {
   return (rank[String(role ?? '')] ?? -1) >= rank[min]
 }
 
+/**
+ * B-04/B-05：把归一后的目标卷 id 反查成「用户能看懂的」label 与 root。
+ * id=null → 默认库根（就地），label 固定文案、root 取 volumes.defaultRoot。
+ * id 非空但查不到卷 → 回退成 id 本身（不抛、不阻断，受理前已先验存在性）。
+ */
+function describeTarget(
+  volumes: StoreOpsDeps['volumes'] | null | undefined,
+  id: string | null,
+): { label: string; root: string | null } {
+  if (!volumes) {
+    return { label: id === null ? '默认库根（就地）' : id, root: null }
+  }
+  if (id === null) return { label: '默认库根（就地）', root: volumes.defaultRoot ?? null }
+  const v = volumes.get?.(id) ?? volumes.list().find((x) => x.id === id)
+  return { label: v?.label || id, root: v?.root ?? null }
+}
+
 /* ---- G7-FIX-01 I2 判权：复用 ctx.acl.can（文件级）+ privhub.canAccess（项目级），不直读 acl.json ---- */
 interface AclLike {
   can(user: { username: string; role?: string }, action: string, project: string, path?: string): { allow: boolean } | null | undefined
@@ -181,6 +198,31 @@ export function registerRoutes(ctx: Context, _svc: StoreOpsService, _hooks?: unk
     return
   }
 
+  /* ---------------- 候选明细预览（W-SCAN-BE-01 / I3，只读，system_admin） ----------------
+   * GET /privhub/api/storeops/move-preview?ids=id1,id2[&ids=id3][&project=xx]
+   * 返回逐条 P-RESOLVE 明细 + 排除计数；不启动搬移、不改任何字节/索引。
+   * 新路由不在 admin-acl GUARD_PATHS 表内（与 storeops/* 既有口径一致：本路由自带
+   * method→auth→authz 守卫，且只读，不碰项目内文件）。 */
+  ph.route('/privhub/api/storeops/move-preview', async (req, res) => {
+    const u = guard(req, res, 'GET', ph)
+    if (!u) return
+    const deps = resolveDeps()
+    if (!deps) { json(res, 503, { ok: false, error: 'G7 编排依赖未就绪（J1/J2/I3/I4 未挂载）' }); return }
+    const url = new URL(req.url ?? '/', 'http://x')
+    const ids = url.searchParams.getAll('ids').flatMap((s) => s.split(',')).map((s) => s.trim()).filter((s) => s !== '')
+    const project = url.searchParams.get('project') ?? undefined
+    try {
+      const r = await orch.preview(deps, {
+        ids, project, targetVolumeId: null, mode: 'keep',
+        includePersonal: url.searchParams.get('includePersonal') === '1',
+        gapMs: 0, actor: u.username,
+      })
+      json(res, 200, { ok: true, candidates: r.candidates, excludedCounts: r.excludedCounts, candidateCount: r.candidateCount })
+    } catch (e) {
+      json(res, 500, { ok: false, error: e instanceof Error ? e.message : String(e) })
+    }
+  }, 'storeops-move-preview')
+
   /* ---------------- 启动搬移 ---------------- */
   ph.route('/privhub/api/storeops/move', async (req, res) => {
     const u = guard(req, res, 'POST', ph)
@@ -190,13 +232,18 @@ export function registerRoutes(ctx: Context, _svc: StoreOpsService, _hooks?: unk
     const body = await readJsonBody<{
       targetVolumeId?: string | null; mode?: string; project?: string
       includePersonal?: boolean; deleteSource?: boolean; setDefault?: boolean; gapMs?: number
+      ids?: string[]
     }>(req, res)
     if (body === null) return
+    /* I3：显式候选 ids（前端始终传）；不传 ids 完全走旧语义（兼容直调方零回归）。 */
+    const ids = Array.isArray(body.ids) ? body.ids.map((x) => String(x)).filter((x) => x !== '') : undefined
 
     /* I2 判权（源+目标）：move 是批量操作，逐文件/逐项目判定，任一拒绝即整批 403。
      * 复用 ctx.acl.can（文件级 edit）+ privhub.canAccess（项目级），不直读 acl.json。 */
     const projFilter = typeof body.project === 'string' && body.project.trim() !== '' ? body.project.trim() : undefined
+    const idSet = ids && ids.length > 0 ? new Set(ids) : null
     const affected = deps.fileindex.all().filter((e) => !e.isDir
+      && (!idSet || idSet.has(e.id))
       && (!projFilter || e.project === projFilter)
       && (body.includePersonal === true || !(e as unknown as { personal?: boolean }).personal))
     for (const e of affected) {
@@ -224,15 +271,24 @@ export function registerRoutes(ctx: Context, _svc: StoreOpsService, _hooks?: unk
       deleteSource: body.deleteSource === true,
       setDefault: body.setDefault === true,
       gapMs, actor: u.username,
+      ...(ids ? { ids } : {}),
     })
     if (r === null) { json(res, 503, { ok: false, error: 'G7 编排依赖未就绪' }); return }
     if (!r.started) {
       json(res, 200, { ok: true, started: false, pending: 0, message: '没有可搬移的条目（或已有搬移在进行中）' })
       return
     }
+    /* B-04/B-07：受理回显——把「所选目标」翻译成人读得懂的 label/root 并冻结受理时刻。
+     * 所有字段均为附加，旧字段 mode/targetVolumeId/note 原样保留（直调方零回归）。 */
+    const desc = describeTarget(deps.volumes, targetVolumeId)
+    const requestedAt = Date.now()
     json(res, 202, {
       ok: true, started: true, queued: r.queued, jobId: r.jobId,
       mode, targetVolumeId,
+      targetLabel: desc.label, targetRoot: desc.root, requestedAt,
+      ...(targetVolumeId === null
+        ? { warning: '未选择目标卷：就地搬移不换盘，文件仍落在默认库根' }
+        : {}),
       note: '进度见 GET /privhub/api/storeops/move-status；G13 可按 job_id 查看逐原子状态',
     })
   }, 'storeops-move')
@@ -298,6 +354,19 @@ export function registerRoutes(ctx: Context, _svc: StoreOpsService, _hooks?: unk
       failed: st.failedCount, cancelRequested: st.cancelRequested,
       lastPath: st.lastPath, lastError: st.lastError || null,
       targetVolumeId: st.targetVolumeId, mode: st.mode,
+      /* B-05/B-07：进度回显——意图 vs 实际分开暴露，intentMatch 供前端结果核对。
+       * 字段名与 W-FE-01 消费端逐字一致；均为附加字段，旧字段不动。 */
+      requestedTargetVolumeId: st.requestedTargetVolumeId,
+      intentMatch: st.requestedTargetVolumeId === st.targetVolumeId,
+      /* W-SCAN-BE-01 / I3+I5：候选计数、排除项、三阶段子阶段（均为附加字段）。 */
+      candidateCount: st.candidateCount,
+      excludedCounts: st.excludedCounts,
+      stagePhase: st.stagePhase,
+      mirrorFailed: st.mirrorFailed,
+      ...(() => {
+        const d = describeTarget(deps?.volumes, st.targetVolumeId ?? null)
+        return { targetLabel: d.label, targetRoot: d.root }
+      })(),
       startedAt: st.startedAt || null, finishedAt: st.finishedAt || null,
       poolPending: pending, poolTotal: all.length, dangling,
       personalTotal: all.filter((e) => (e as unknown as { personal?: boolean }).personal === true).length,

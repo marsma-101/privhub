@@ -80,6 +80,8 @@ export interface FileIndexLike {
   get(id: string): FileIndexEntryLike | null
   all(): ReadonlyArray<FileIndexEntryLike>
   resolvePhysical(e: FileIndexEntryLike): string | null
+  /** 阶段二事务：在同一逻辑事务内写 source/encrypted/size 等字段（内部 reindex+markDirty，不落盘）。 */
+  bridgeMutate?(id: string, mutate: (e: FileIndexEntryLike) => void): FileIndexEntryLike | null
   /** 单一落盘路径：每条落位后调用一次。 */
   commit(): Promise<void>
 }

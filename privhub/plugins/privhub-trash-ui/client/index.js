@@ -141,27 +141,31 @@ const TrashView = {
             <span class="col-time">删除时间</span>
             <span class="col-time">操作</span>
           </div>
-          <div v-for="t in shown" :key="t.id" class="file-table-row" style="grid-template-columns:1fr 110px 130px 140px 170px;cursor:default">
-            <span class="col-name" :title="t.relPath === '' ? '整个项目' : ('原路径：' + (t.relPath || '项目根目录'))"><span class="tico">{{ t.relPath === '' ? '📦' : (t.isDir ? '📁' : '📄') }}</span>{{ t.name }}</span>
-            <span class="col-size">{{ t.relPath === '' ? '（项目本身）' : t.project }}</span>
-            <span class="col-type">{{ t.deletedBy }}</span>
-            <span class="col-time">{{ nav.fmtTime(t.deletedAt) }}</span>
-            <span>
-              <button class="small-btn" @click="restore(t)">↩ 恢复</button>
-              <button class="small-btn danger" style="margin-left:6px" @click="purge(t)">彻底删除</button>
-            </span>
-          </div>
-          <!-- F-P0-4：同名冲突时的改名重试输入框（行内展开，不遮挡其它行）。 -->
-          <div v-if="renameFor === t.id" class="file-table-row" style="grid-template-columns:1fr 110px 130px 140px 170px;cursor:default;background:var(--bg-2,rgba(0,0,0,.03))">
-            <span style="grid-column:1/5;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-              <span style="color:var(--warn,#c90)">{{ renameError || '原位置已有同名，请输入新名称后重试' }}</span>
-              <input v-model="renameValue" aria-label="恢复后的新名称"
-                     @keydown.enter.prevent="confirmRename(t)"
-                     style="min-width:160px;padding:3px 8px;border:1px solid var(--line);border-radius:var(--r-1);background:transparent;color:var(--text)" />
-              <button class="small-btn" :disabled="renameBusy" @click="confirmRename(t)">{{ renameBusy ? '恢复中…' : '改名并恢复' }}</button>
-              <button class="small-btn" :disabled="renameBusy" @click="cancelRename">取消</button>
-            </span>
-          </div>
+          <template v-for="t in shown" :key="t.id">
+            <div class="file-table-row" style="grid-template-columns:1fr 110px 130px 140px 170px;cursor:default">
+              <span class="col-name" :title="t.relPath === '' ? '整个项目' : ('原路径：' + (t.relPath || '项目根目录'))"><span class="tico">{{ t.relPath === '' ? '📦' : (t.isDir ? '📁' : '📄') }}</span>{{ t.name }}</span>
+              <span class="col-size">{{ t.relPath === '' ? '（项目本身）' : t.project }}</span>
+              <span class="col-type">{{ t.deletedBy }}</span>
+              <span class="col-time">{{ nav.fmtTime(t.deletedAt) }}</span>
+              <span>
+                <button class="small-btn" @click="restore(t)">↩ 恢复</button>
+                <button class="small-btn danger" style="margin-left:6px" @click="purge(t)">彻底删除</button>
+              </span>
+            </div>
+            <!-- F-P0-4：同名冲突时的改名重试输入框（行内展开，不遮挡其它行）。
+                 必须在 v-for 作用域内（旧写法把它放在 v-for 之外，循环变量 t 不可达：
+                 renameFor === t.id 里的 t 是 undefined，恢复冲突时改名框永不渲染）。 -->
+            <div v-if="renameFor === t.id" class="file-table-row" style="grid-template-columns:1fr 110px 130px 140px 170px;cursor:default;background:var(--bg-2,rgba(0,0,0,.03))">
+              <span style="grid-column:1/5;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                <span style="color:var(--warn,#c90)">{{ renameError || '原位置已有同名，请输入新名称后重试' }}</span>
+                <input v-model="renameValue" aria-label="恢复后的新名称"
+                       @keydown.enter.prevent="confirmRename(t)"
+                       style="min-width:160px;padding:3px 8px;border:1px solid var(--line);border-radius:var(--r-1);background:transparent;color:var(--text)" />
+                <button class="small-btn" :disabled="renameBusy" @click="confirmRename(t)">{{ renameBusy ? '恢复中…' : '改名并恢复' }}</button>
+                <button class="small-btn" :disabled="renameBusy" @click="cancelRename">取消</button>
+              </span>
+            </div>
+          </template>
         </div>
       </div>
     </div>

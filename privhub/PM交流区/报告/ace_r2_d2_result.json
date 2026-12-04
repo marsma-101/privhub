@@ -1,0 +1,79 @@
+{
+  "search": {
+    "empty": true,
+    "head": "该功能暂未开放\nsearch 视图的界面组件当前未提供；后续开放时间以系统内公告为准。\n返回文件视图"
+  },
+  "kg": {
+    "empty": true,
+    "head": "该功能暂未开放\nkg 视图的界面组件当前未提供；后续开放时间以系统内公告为准。\n返回文件视图"
+  },
+  "rag": {
+    "empty": true,
+    "head": "该功能暂未开放\nrag 视图的界面组件当前未提供；后续开放时间以系统内公告为准。\n返回文件视图"
+  },
+  "wiki": {
+    "empty": true,
+    "head": "该功能暂未开放\nwiki 视图的界面组件当前未提供；后续开放时间以系统内公告为准。\n返回文件视图"
+  },
+  "tags": {
+    "empty": true,
+    "head": "该功能暂未开放\ntags 视图的界面组件当前未提供；后续开放时间以系统内公告为准。\n返回文件视图"
+  },
+  "template": {
+    "empty": true,
+    "head": "该功能暂未开放\ntemplate 视图的界面组件当前未提供；后续开放时间以系统内公告为准。\n返回文件视图"
+  },
+  "refcheck": {
+    "empty": true,
+    "head": "该功能暂未开放\nrefcheck 视图的界面组件当前未提供；后续开放时间以系统内公告为准。\n返回文件视图"
+  },
+  "files": {
+    "wrong_empty": false,
+    "len": 197,
+    "head": "欢迎使用私域枢纽 · 公司文件管理系统\n选择一个项目开始浏览文件\n📂 S11测试l30ibq\n📂 S9测试u64r6x\n📂 SS测试65pztv\n📂 _linkid_reg\n📂 _refcheck_reg\n📂 _smoke_prod_\n📂 "
+  },
+  "home": {
+    "wrong_empty": false,
+    "len": 758,
+    "head": "项目总览\n系统管理员 · 只统计你有权访问的项目\n刷新\n\n以项目为中心：进度与卡点都来自项目的任务看板，个人视图是它的派生镜像。\n\n可见项目\n13个\n0 个已建任务\n卡点合计\n0处\n0 个项目需要处理\n平均进度\n—\n按已建任务的项目取平均\n"
+  },
+  "me": {
+    "wrong_empty": false,
+    "len": 180,
+    "head": "🗂 我的 · 系统管理员\n任务与日程来自各项目，这里只把指派给你的横切出来；规则与偏好仅本人可见\n📋\n我的任务\n📅\n我的日程\n🗂️\n我的文件\n📝\n我的规则\n🎛️\n我的偏好\n📋 我的任务\n0 项未完成 · 共指派 0 项\n当前没有指派给你的未"
+  },
+  "_LOGS": [
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-shell [project-tabs, user-area, app-iconbar, welcome, layer-bar, project-nav, me-view, app-rail, project-head, fav-view, settings, admin-settings, agent-view]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-shell-home [home]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-store-ops [admin-storeops]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-task-board [taskboard-view]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-task-calendar [calendar-view]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-trash-ui [trash-view, admin-trash]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-update [admin-update]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-webhook [admin-webhook]"
+    ]
+  ]
+}

@@ -18,6 +18,9 @@ const UserAdmin = {
       editUser: null,
       resetPwdUser: null,
       resetPwdValue: '',
+      /* 🟡项目级「新建用户」表单（管理员 + 系统管理员）。null = 关闭。 */
+      createUser: null,
+      createBusy: false,
     }
   },
   computed: {
@@ -56,6 +59,44 @@ const UserAdmin = {
       else window.PrivHub.toast(r.error || '删除失败', 'error')
     },
     openResetPwd(u) { this.resetPwdUser = u; this.resetPwdValue = '' },
+    /* 新建用户（🟡项目级）：打开空白表单，角色默认「用户」。 */
+    openCreateUser() {
+      this.createUser = {
+        username: '', password: '', displayName: '', role: 'user', projects: ['公共'],
+      }
+    },
+    toggleCreateProject(p) {
+      if (!this.createUser) return
+      const i = this.createUser.projects.indexOf(p)
+      if (i >= 0) this.createUser.projects.splice(i, 1)
+      else this.createUser.projects.push(p)
+    },
+    async submitCreateUser() {
+      if (!this.createUser || this.createBusy) return
+      const f = this.createUser
+      if (f.username.trim() === '') { window.PrivHub.toast('请填写用户名', 'error'); return }
+      if (f.password.length < 6) { window.PrivHub.toast('密码至少6位', 'error'); return }
+      if (f.displayName.trim() === '') { window.PrivHub.toast('请填写真实姓名（会建同名文件夹）', 'error'); return }
+      this.createBusy = true
+      const r = await api('/privhub/api/admin/users/create', {
+        method: 'POST',
+        body: JSON.stringify({
+          username: f.username.trim(),
+          password: f.password,
+          displayName: f.displayName.trim(),
+          role: f.role,
+          projects: f.projects,
+        }),
+      })
+      this.createBusy = false
+      if (r.ok) {
+        this.createUser = null
+        window.PrivHub.toast('用户已创建')
+        await this.load()
+      } else {
+        window.PrivHub.toast(r.error || '创建失败', 'error')
+      }
+    },
     async submitResetPwd() {
       const u = this.resetPwdUser
       if (!u) return
@@ -68,7 +109,11 @@ const UserAdmin = {
   template: `
     <div class="view-page">
       <div class="view-inner">
-        <h2>👥 用户管理</h2>
+        <div style="display:flex;align-items:center;gap:12px">
+          <h2 style="flex:1">👥 用户管理</h2>
+          <!-- 🟡项目级：管理员 + 系统管理员可见（服务端再校验 admin.users） -->
+          <button class="btn btn-primary" style="width:auto" @click="openCreateUser">＋ 创建用户</button>
+        </div>
         <div class="modal-body">
           <table class="u-table">
             <thead><tr><th>用户名</th><th>显示名</th><th>角色</th><th>负责项目</th><th>操作</th></tr></thead>
@@ -134,6 +179,46 @@ const UserAdmin = {
           <div class="modal-foot">
             <button class="btn btn-ghost" @click="editUser = null">取 消</button>
             <button class="btn btn-primary" style="width:auto" @click="saveUser">保 存</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 新建用户（🟡项目级） -->
+      <div v-if="createUser" class="modal-mask" @click.self="createUser = null">
+        <div class="modal" style="width:460px">
+          <h2>＋ 创建用户</h2>
+          <div class="modal-body">
+            <div class="field">
+              <label>用户名（登录名，2~32 位字母数字下划线）</label>
+              <input v-model="createUser.username" placeholder="例如 zhangsan" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label>初始密码（至少6位）</label>
+              <input v-model="createUser.password" type="text" placeholder="创建后请告知本人" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label>真实姓名（会以此建一个同名文件夹）</label>
+              <input v-model="createUser.displayName" placeholder="例如 张三" />
+            </div>
+            <div class="field">
+              <label>角色</label>
+              <select v-model="createUser.role" style="width:100%;padding:9px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--text)">
+                <option value="user">用户 — 只能动文件</option>
+                <option value="admin">管理员 — 管数据文件与用户权限</option>
+                <!-- 系统管理员选项只有系统管理员能分配（服务端另有校验） -->
+                <option v-if="canAssignSystem" value="system_admin">系统管理员 — 账号与系统本体</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>负责的项目（勾选其可访问的项目）</label>
+              <div style="display:flex;flex-wrap:wrap;gap:8px">
+                <span v-for="p in adminAllProjects" :key="p" class="u-project-chip" style="cursor:pointer;padding:4px 10px" :style="createUser.projects.includes(p) ? 'background:var(--accent-soft-2, rgba(90,130,200,.25))' : ''" @click="toggleCreateProject(p)">{{ p }}</span>
+              </div>
+            </div>
+          </div>
+          <div class="modal-foot">
+            <button class="btn btn-ghost" @click="createUser = null">取 消</button>
+            <button class="btn btn-primary" style="width:auto" :disabled="createBusy" @click="submitCreateUser">{{ createBusy ? '创建中…' : '创建' }}</button>
           </div>
         </div>
       </div>

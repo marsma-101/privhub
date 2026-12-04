@@ -35,23 +35,31 @@ const dataFilesDir = process.env.PRIVHUB_DATA_FILES?.trim() || join(dataRootDir,
 
 /* ============ role 三档（P0-2 值域）与老数据归一 ============ */
 
-export type Role = 'user' | 'project_admin' | 'sys_admin'
+/* 角色判定与归一**统一到 core 的单一来源**（./roles）：此前 auth 自持一份、
+ * core 一份、svc-cap 一份，三处漂移导致 project_admin 在 core 被判非法降级。
+ * 这里只做再导出，保持 I1 既有对外签名不变（其它插件仍可从 auth 取）。 */
+import {
+  ROLE_RANK as SHARED_ROLE_RANK, isRole as sharedIsRole,
+  roleAtLeast as sharedRoleAtLeast, isManagerRole as sharedIsManagerRole,
+  canonicalRole,
+} from '../../privhub-core/src/roles'
 
-/** 角色强弱排序（数字越大权限越高）。判定一律用 rank，别写 `=== 'admin'`。 */
-export const ROLE_RANK: Record<Role, number> = { user: 0, project_admin: 1, sys_admin: 2 }
+/* I1 对外值域固定为新三档（user / project_admin / sys_admin）；这里显式声明，
+ * 而不是再导出 core 的宽联合（宽联合含老值，会让调用方以为 role 可能是 'admin'）。 */
+export type Role = 'user' | 'project_admin' | 'sys_admin'
+export const ROLE_RANK: Record<Role, number> = SHARED_ROLE_RANK
 
 export function isRole(x: unknown): x is Role {
-  return x === 'user' || x === 'project_admin' || x === 'sys_admin'
+  return sharedIsRole(x)
 }
 
 export function roleAtLeast(a: Role | string | null | undefined, b: Role): boolean {
-  const r = (x: unknown): number => (isRole(x) ? ROLE_RANK[x] : -1)
-  return r(a) >= ROLE_RANK[b]
+  return sharedRoleAtLeast(a, b)
 }
 
 /** 是否算「管理层」（项目管理员 / 系统管理员）。 */
 export function isManagerRole(role: Role | string | null | undefined): boolean {
-  return roleAtLeast(role, 'project_admin')
+  return sharedIsManagerRole(role)
 }
 
 /**
@@ -59,13 +67,14 @@ export function isManagerRole(role: Role | string | null | undefined): boolean {
  *   · 老三层值 `system_admin` → `sys_admin`；`admin` → `project_admin`（语义平移）；
  *   · 非法/未知值一律按 `user` 处理（最小权限）并告警。
  * 只在内存归一，users.json 里原值保留到下次自然落盘——不破坏既有数据。
+ * 实现统一走 core/roles 的 canonicalRole（单一来源，不再各写一份）。
  */
 function normalizeRole(raw: unknown, username: string, warn: (s: string) => void): Role {
-  if (raw === 'user') return 'user'
-  if (raw === 'project_admin' || raw === 'admin') return raw === 'admin' ? 'project_admin' : 'project_admin'
-  if (raw === 'sys_admin' || raw === 'system_admin') return 'sys_admin'
-  warn('[auth] 账号 ' + username + ' 的角色值非法（' + String(raw) + '），按「用户」处理。')
-  return 'user'
+  if (!sharedIsRole(raw)) {
+    warn('[auth] 账号 ' + username + ' 的角色值非法（' + String(raw) + '），按「用户」处理。')
+    return 'user'
+  }
+  return canonicalRole(raw)
 }
 
 /* ============ 数据模型（与 core 时代 users.json / sessions.json 同构，可加列不可破坏） ============ */
@@ -272,7 +281,9 @@ export class PrivHubAuthService {
         '该文件已保持原样未改动，请先备份并人工修复后再启动。',
       )
     }
-    this.users = new Map()
+    /* 接上 core 后 `this.users` 是**共享 Map**：必须原地清空重填，不能换新引用，
+     * 否则 core 会脱离共享表，运行期注册的用户又会对 core 不可见（快照缺陷复发）。 */
+    this.users.clear()
     for (const u of parsed.users) {
       if (!u || typeof u.username !== 'string') continue
       this.users.set(u.username, {
@@ -281,6 +292,10 @@ export class PrivHubAuthService {
         role: normalizeRole(u.role, u.username, (s) => this.warn(s)),
       })
     }
+    /* 退休个人空间名必须一并载入：此前 loadRetired 从未被调用，导致 I1 侧的
+     * retiredDirs 恒为空 —— 改过名的旧目录在 I1 眼里退回普通项目身份。
+     * （core 的越权防护依赖这张表，两边共享后必须由 I1 负责填充。） */
+    this.loadRetired(parsed)
     /* sys_admin 兜底：归一后若一个系统管理员都没有，把 admin 账号（或最早的管理员）提升，
      * 保证系统有人管得住（幂等：已有 sys_admin 则完全不动）。 */
     if (this.users.size > 0 && ![...this.users.values()].some((u) => u.role === 'sys_admin')) {
@@ -342,7 +357,7 @@ export class PrivHubAuthService {
   private retiredDirs: Map<string, string> = new Map()
 
   private loadRetired(parsed: { retiredPersonalDirs?: Record<string, string> }): void {
-    this.retiredDirs = new Map()
+    this.retiredDirs.clear()
     const retired = parsed?.retiredPersonalDirs
     if (retired && typeof retired === 'object') {
       for (const [dir, owner] of Object.entries(retired)) {
@@ -512,6 +527,40 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
    * 用 provide 后 ctx.privhubAuth 由 cordis 代理提供，各消费方写法不变。 */
   ctx.provide('privhubAuth', svc)
 
+  /* 账号/会话载入只跑一次：attachToCore 与路由初始化共用同一个 promise，
+   * 避免「core.ready 里再 loadUsers 一次」与 I1 自己的 init 竞争写同一张表。 */
+  const init = svc.loadUsers().then(async () => {
+    await svc.loadSessions()
+  })
+
+  /* 【用户表快照回流 · 根修】把 I1 的账号表接进 core —— 共享同一个 Map 实例。
+   * 装配顺序：core 先于 auth 挂载，所以这里 reflect 取 core 实例；core 若尚未就绪
+   * （极少数装配异常），延后重试（与 crypto 的 registerDeferred 同款）。
+   * 接上后：注册/改密/停用/删除对 core 立即可见（不再全站 401），
+   * admin 写操作落盘也写同一张表（不再用启动快照覆盖运行期改动）。 */
+  const attachToCore = (tries = 100): void => {
+    const ph = (ctx as unknown as { reflect?: { get?: (k: string, d?: unknown) => unknown } })
+      .reflect?.get?.('privhub', false) as {
+        attachAuthStore?: (s: unknown) => void
+      } | null | undefined
+    if (ph && typeof ph.attachAuthStore === 'function') {
+      ph.attachAuthStore({
+        users: svc.users,
+        /* retiredDirs 是私有字段；I1 自己与 core 共享同一引用（见 auth 的
+         * loadRetired/renameHandler，均原地改这张 Map）。 */
+        retiredDirs: (svc as unknown as { retiredDirs: Map<string, string> }).retiredDirs,
+        saveUsers: () => svc.saveUsers(),
+        loadUsers: () => svc.loadUsers(),
+        /* 首次载入复用 init（已在进行中）；core.ready 因此能等「表真的填好」。 */
+        initialLoad: () => init,
+      })
+      return
+    }
+    if (tries <= 0) { console.warn('[auth] 等待 core 超时，用户表未接上（将退回单表行为）'); return }
+    setTimeout(() => attachToCore(tries - 1), 50).unref?.()
+  }
+  attachToCore()
+
   /* [I4 记账占位] I4 改造完成后接入。统一埋点形状：
    *   ledger.entry({ actor, action, target, detail })
    * I4 未就绪期间本函数为空操作，调用点全部保留。 */
@@ -539,10 +588,6 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
   const userView = (u: UserRecord): Record<string, unknown> => ({
     username: u.username, displayName: u.displayName, role: u.role,
     projects: [...u.projects], personalDir: u.personalDir ?? null,
-  })
-
-  const init = svc.loadUsers().then(async () => {
-    await svc.loadSessions()
   })
 
   /* ==================== 蓝图六 API（新路径） ==================== */
@@ -724,6 +769,17 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
       try { await rename(oldAbs, newAbs); renamedDir = true }
       catch (e) { return json(res, 500, { ok: false, error: '改名失败：' + (e instanceof Error ? e.message : String(e)) }) }
     }
+    /* 扁平池下「个人空间」主要是索引条目上的 project 字段，磁盘上通常没有目录可
+     * rename。不同步索引的话，改名后「文件夹还在、文件全没了」（实测：列目录空）。
+     * core 的 changeDisplayName 已有这一步，I1 的 /me/display-name 此前漏了，
+     * 这里补齐（索引是纯内存操作，失败不阻断改名）。 */
+    if (willRename) {
+      const fiRen = svc.fileIndexOrNull() as
+        { renameProject?: (a: string, b: string) => number } | null
+      if (fiRen && typeof fiRen.renameProject === 'function') {
+        try { fiRen.renameProject(oldDir, next) } catch { /* 索引异常不阻断改名 */ }
+      }
+    }
     const prevDisplay = u.displayName
     const prevPersonal = u.personalDir
     const retiredSnapshot = new Map((svc as unknown as { retiredDirs: Map<string, string> }).retiredDirs)
@@ -741,6 +797,14 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
       u.personalDir = prevPersonal
       ;(svc as unknown as { retiredDirs: Map<string, string> }).retiredDirs = retiredSnapshot
       if (renamedDir) await rename(newAbs, oldAbs).catch(() => { /* 回滚尽力而为 */ })
+      /* 索引也要回滚，避免「磁盘叫旧名、索引叫新名」的半改状态。 */
+      if (willRename) {
+        const fiRb = svc.fileIndexOrNull() as
+          { renameProject?: (a: string, b: string) => number } | null
+        if (fiRb && typeof fiRb.renameProject === 'function') {
+          try { fiRb.renameProject(next, oldDir) } catch { /* 尽力而为 */ }
+        }
+      }
       return json(res, 500, { ok: false, error: '保存账号失败：' + (e instanceof Error ? e.message : String(e)) })
     }
     /* 目录真的改了才广播：各插件据此同步自己存储里的旧目录名引用 */

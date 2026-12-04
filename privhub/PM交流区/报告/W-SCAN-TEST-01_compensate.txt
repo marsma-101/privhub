@@ -1,0 +1,15 @@
+[comp-start] {"started":true,"queued":1,"jobId":"J1"}
+  OK C4 搬移受理 started=true
+[comp-failedRecent] [{"id":"Fcomp001","path":"Mcomp001.txt","error":"阶段二事务失败已补偿（索引未变）：模拟阶段二 commit 失败","sourcePath":"C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\wscantest01-comp-PBKltt\\src\\Mcomp001.txt","via":"resolvePhysical","phase":"phase-two","reason":"阶段二事务失败已补偿（索引未变）：模拟阶段二 commit 失败"}]
+  OK C4 阶段二失败记入 failedRecent（搬移记为失败）
+  OK C4 失败原因含阶段二/补偿标记
+  OK C4 failedRecent.phase=phase-two
+  OK C4 索引 source 回滚（仍为 legacy）
+  OK C4 索引 physicalPath 回滚（仍指向源）
+  OK C4 索引 volumeId 未变
+[comp-target-files] []
+  OK C4 目标字节已删（补偿，目标目录无 Mcomp* 文件）
+  OK C4 未发生任何索引 commit（绝不部分提交）
+  OK C4 阶段二确实走到 repoint（随后因 commit 失败回滚）
+  OK C4 原子账本记录 repoint fail（含 compensated 标记）
+RESULT pass=11 fail=0

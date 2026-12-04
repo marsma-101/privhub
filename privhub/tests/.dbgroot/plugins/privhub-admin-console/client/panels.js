@@ -617,7 +617,12 @@ const BackupPanel = {
   name: 'admin-backup-panel',
   components: { AdminSkeleton, AdminErrorState, AdminEmptyState },
   data() {
-    return { loading: true, error: '', status: null, busy: false, lastResult: '' }
+    return {
+      loading: true, error: '', status: null, busy: false, lastResult: '',
+      /* 备份恢复（P1-6）：快照列表 + 恢复操作。恢复是**覆盖写**，不可撤销 ——
+       * 必须二次确认（第一道说明影响范围，第二道要求逐字输入关键词）。 */
+      snapshots: [], snapLoading: false, snapError: '', restoring: '',
+    }
   },
   computed: {
     rows() {
@@ -662,8 +667,76 @@ const BackupPanel = {
       adminToast(this.lastResult)
       await this.load()
     },
+    /** 读取可恢复的快照列表（GET /backup/list）。 */
+    async loadSnapshots() {
+      this.snapLoading = true
+      this.snapError = ''
+      const r = await get('/privhub/api/backup/list')
+      if (!r.ok) {
+        this.snapError = r.error || '快照列表读取失败'
+        this.snapshots = []
+      } else {
+        this.snapshots = Array.isArray(r.data.snapshots) ? r.data.snapshots : []
+      }
+      this.snapLoading = false
+    },
+    /** 快照时刻格式化（毫秒时间戳）。 */
+    fmtAt(ms) {
+      const n = Number(ms)
+      if (!n) return '—'
+      return relTime(n)
+    },
+    /** 快照项目显示（'*' = 全库快照）。 */
+    projectLabel(p) { return !p || p === '*' ? '全库' : p },
+    /**
+     * 从快照恢复（覆盖写回）。**UI 层安全包装**（后端接口不变）：
+     *   ① 第一道：说明恢复范围与不可撤销性，确认后才进入下一步；
+     *   ② 第二道：要求逐字输入「恢复」二字（confirm 的 require 机制），
+     *      避免手滑/连点把生产文件整片覆盖。
+     */
+    async restoreSnapshot(s) {
+      if (!s || this.restoring) return
+      const commit = String(s.commit || s.id || '')
+      const scope = (!s.project || s.project === '*')
+        ? '整个文件库（全部项目）'
+        : '项目「' + s.project + '」'
+      const first = await confirmAction({
+        title: '从备份恢复（第 1 / 2 步）',
+        danger: true,
+        message: '即将用快照 ' + commit.slice(0, 8) + '（' + this.fmtAt(s.at) + '）'
+          + '覆盖恢复' + scope + '。\n\n'
+          + '⚠ 恢复会**覆盖磁盘上现有的同名文件**，此操作不可撤销。'
+          + '建议先点「立即备份」把当前状态存一份，再执行恢复。',
+        detail: '快照来源：' + (s.source === 'manual' ? '手动备份' : '自动备份')
+          + '；包含文件数：' + (s.files != null ? s.files : '—')
+          + '；提交信息：' + (s.message || '—'),
+        confirmText: '我已了解，继续',
+        cancelText: '取消',
+      })
+      if (!first) return
+      const second = await confirmAction({
+        title: '从备份恢复（第 2 / 2 步 · 最终确认）',
+        danger: true,
+        message: '这是最后一道确认。恢复' + scope + '会覆盖现有文件，且无法通过界面撤销。',
+        detail: '如需回退，只能再次从更早的快照恢复。请确认你已做好当前状态的备份。',
+        require: '恢复',
+        confirmText: '确认恢复',
+        cancelText: '取消',
+      })
+      if (!second) return
+      this.restoring = commit
+      const r = await send('/privhub/api/backup/restore', {
+        method: 'POST',
+        body: JSON.stringify({ point: commit, project: s.project || '*' }),
+      })
+      this.restoring = ''
+      if (!r.ok) { adminToast(r.error || '恢复失败', 'error'); return }
+      adminToast('已从快照 ' + commit.slice(0, 8) + ' 恢复完成', 'ok')
+      await this.load()
+      await this.loadSnapshots()
+    },
   },
-  mounted() { void this.load() },
+  mounted() { void this.load(); void this.loadSnapshots() },
   template: `
     <div class="ad-panel">
       <AdminSkeleton v-if="loading" variant="card" :rows="3"></AdminSkeleton>
@@ -687,6 +760,33 @@ const BackupPanel = {
         <div class="ad-hint-block">
           备份仓库位于服务器 <code>data/git-backup</code>（镜像为加密文件，不落明文）。
           自动备份每 60 秒检测一次文件变更；此处可随时手动触发一次提交。
+        </div>
+
+        <!-- 备份恢复（P1-6）：列出可恢复快照，恢复前经两道确认（说明影响范围 + 逐字输入）。 -->
+        <div class="ad-section-card">
+          <div class="ad-section-card-head">
+            <span class="ad-section-card-title">♻️ 从备份恢复</span>
+            <button class="ad-btn ad-btn-sm" :disabled="snapLoading" @click="loadSnapshots">{{ snapLoading ? '读取中…' : '刷新快照' }}</button>
+          </div>
+          <div class="ad-danger-desc">
+            ⚠ 恢复会用历史快照<b>覆盖现有文件</b>，无法通过界面撤销。执行前建议先「立即备份」保存当前状态。
+          </div>
+          <div v-if="snapError" class="ad-warn-block">{{ snapError }}</div>
+          <div v-else-if="snapLoading" class="ad-dim">正在读取快照列表…</div>
+          <div v-else-if="!snapshots.length" class="ad-dim">暂无可用快照。先做一次「立即备份」，或等待自动备份产生快照。</div>
+          <div v-else>
+            <div v-for="s in snapshots" :key="s.id || s.commit" class="ad-kv" style="align-items:center">
+              <span class="ad-kv-k" style="flex:1">
+                {{ String(s.commit || s.id || '').slice(0, 8) }} · {{ projectLabel(s.project) }} · {{ fmtAt(s.at) }}
+                <span class="ad-dim" style="margin-left:6px">{{ s.source === 'manual' ? '手动' : '自动' }} · {{ s.files != null ? s.files + ' 个文件' : '—' }}</span>
+              </span>
+              <span class="ad-kv-v">
+                <button class="ad-btn ad-btn-danger ad-btn-sm" :disabled="!!restoring" @click="restoreSnapshot(s)">
+                  {{ restoring === (s.commit || s.id) ? '恢复中…' : '恢复此快照' }}
+                </button>
+              </span>
+            </div>
+          </div>
         </div>
       </template>
     </div>
@@ -799,13 +899,16 @@ const DoctorPanel = {
     async run() {
       this.busy = 'check'
       this.error = ''
-      const r = await get('/privhub/api/doctor/check')
-      if (!r.ok) {
-        this.error = r.error || '自检失败'
-        this.report = null
-      } else {
-        this.report = r.data
-      }
+      /* doctor/check 的 ok:false 表示「检查出问题」，业务报告完整。这里必须直接用 api()：
+       * get()(:35-43) 在 r.ok===false 时只回 {ok:false,error}，会把报告体丢掉。 */
+      let r
+      try { r = await api('/privhub/api/doctor/check') }
+      catch (e) { r = { ok: false, error: String((e && e.message) || e) } }
+      const report = (r && r.data && Array.isArray(r.data.checks))
+        ? r.data
+        : ((r && Array.isArray(r.checks)) ? r : null)
+      if (!report) { this.error = (r && r.error) || '自检失败（未拿到检查报告）'; this.report = null }
+      else { this.report = report; this.error = '' }
       this.busy = ''
       this.loading = false
     },

@@ -36,6 +36,10 @@ const StatusPanel = {
       jobs: [],
       health: null,
       drain: null,
+      jobsLimit: 20,       // 与后端 /status/jobs 默认分页一致（阿后已加 limit/offset/total）
+      jobsOffset: 0,
+      jobsTotal: 0,
+      jobsError: '',       // jobs 单独失败只提示这一块，不挡 health/drain
       loading: false,
       error: '',
       busyId: '',          // 正在提交重试的 job_id（逐任务禁重点击）
@@ -49,10 +53,6 @@ const StatusPanel = {
   computed: {
     running() { return this.jobs.filter((j) => j.status === 'running') },
     failed() { return this.jobs.filter((j) => j.status === 'failed' || Number(j.failed) > 0) },
-    percent(j) {
-      const total = Number(j.total) || 0
-      return total > 0 ? Math.round((Number(j.ok) / total) * 100) : 0
-    },
   },
   mounted() {
     this.load()
@@ -70,17 +70,30 @@ const StatusPanel = {
         + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds())
     },
     statusLabel(s) { return STATUS_LABEL[s] || s || '未知' },
+    /* percent 必须是不带参数的 computed 缓存值，而模板按 percent(j) 调用——
+     * 放在 computed 下会先求成数字再被调用，抛 TypeError: percent is not a function。 */
+    percent(j) {
+      const total = Number(j && j.total) || 0
+      return total > 0 ? Math.round((Number(j.ok) / total) * 100) : 0
+    },
     async load(silent = false) {
       if (!silent) { this.loading = true; this.error = '' }
       const [jobs, health, drain] = await Promise.all([
-        req('/privhub/api/status/jobs'),
+        req('/privhub/api/status/jobs?limit=' + this.jobsLimit + '&offset=' + this.jobsOffset),
         req('/privhub/api/status/health'),
         req('/privhub/api/status/drain'),
       ])
       this.loading = false
-      if (!jobs.ok) { this.error = jobs.error; return }
-      this.jobs = jobs.jobs || []
-      this.note = jobs.note || ''
+      /* jobs 慢/失败不再挡住已返回的 health/drain —— 三块各自独立赋值。 */
+      if (jobs.ok) {
+        this.jobs = jobs.jobs || []
+        this.note = jobs.note || ''
+        this.jobsTotal = Number(jobs.total) || 0
+        this.jobsError = ''
+      } else {
+        this.jobs = []
+        this.jobsError = jobs.error || '任务列表读取失败'
+      }
       this.health = health.ok ? health : null
       this.drain = drain.ok ? drain : null
       this.lastRefresh = Date.now()
@@ -139,6 +152,7 @@ const StatusPanel = {
       </div>
 
       <div v-if="error" class="ad-status-err">{{ error }}</div>
+      <div v-if="jobsError" class="ad-status-hint">任务列表：{{ jobsError }}（下方账本健康 / 排空状态不受影响）</div>
 
       <div class="ad-status-cards">
         <div class="ad-status-card">
@@ -165,6 +179,7 @@ const StatusPanel = {
       <div v-if="drain && !drain.drained" class="ad-status-hint">{{ drain.hint }}</div>
 
       <div v-if="loading && !jobs.length" class="ad-status-empty">加载中…</div>
+      <div v-else-if="jobsError && !jobs.length" class="ad-status-empty">任务列表暂不可用，上方账本健康与排空状态仍正常显示。</div>
       <div v-else-if="!jobs.length" class="ad-status-empty">当前没有未完成的任务。失败且已收口的任务可在审计日志中按 job_id 查询。</div>
       <div v-else class="ad-status-body">
         <div v-for="j in jobs" :key="j.jobId" class="ad-status-job" :class="'st-' + j.status">
@@ -201,6 +216,11 @@ const StatusPanel = {
             </template>
           </div>
         </div>
+      </div>
+      <div v-if="jobsTotal > jobsLimit" class="ad-status-pager">
+        <button class="ad-btn ad-btn-sm" :disabled="jobsOffset === 0" @click="jobsOffset = Math.max(0, jobsOffset - jobsLimit); load(true)">上一页</button>
+        <span class="ad-status-meta">第 {{ jobsOffset + 1 }}–{{ Math.min(jobsOffset + jobsLimit, jobsTotal) }} / {{ jobsTotal }} 条</span>
+        <button class="ad-btn ad-btn-sm" :disabled="jobsOffset + jobsLimit >= jobsTotal" @click="jobsOffset += jobsLimit; load(true)">下一页</button>
       </div>
       <div v-if="note" class="ad-status-foot">{{ note }}</div>
     </div>
@@ -246,6 +266,7 @@ const STYLE = `
 .ad-status-step-status{margin-left:auto}
 .ad-status-step-err{color:#f85149}
 .ad-status-foot{margin-top:14px;font-size:11px;color:var(--ad-dim,var(--muted))}
+.ad-status-pager{display:flex;align-items:center;gap:10px;justify-content:center;margin-top:14px}
 .ad-status .ad-btn{padding:5px 11px;border-radius:6px;border:1px solid var(--ad-border,var(--line));background:var(--ad-bg,var(--bg));color:inherit;cursor:pointer;font-size:12px}
 .ad-status .ad-btn:disabled{opacity:.5;cursor:not-allowed}
 .ad-status .ad-btn-sm{padding:3px 9px;font-size:11px}

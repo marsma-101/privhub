@@ -40,14 +40,17 @@ console.log('\n── 角色类型 ──')
    * strip-only 跑不了。这里改用源码断言 + 本地等价实现验证语义，
    * 真正的运行时行为由 HTTP 套件（security / cap / admin-console）覆盖。 */
   const coreSrc = readFileSync(join(ROOT, 'plugins', 'privhub-core', 'src', 'index.ts'), 'utf8')
-  ok(/export const ROLE_RANK[^=]*=\s*\{[^}]*user:\s*0[^}]*admin:\s*1[^}]*system_admin:\s*2/.test(coreSrc),
-    'ROLE_RANK 定义 user=0 < admin=1 < system_admin=2（统一强弱次序）')
-  ok(/export function isRole/.test(coreSrc), 'core 导出 isRole')
-  ok(/export function roleAtLeast/.test(coreSrc), 'core 导出 roleAtLeast')
-  ok(/export function isManagerRole/.test(coreSrc), 'core 导出 isManagerRole')
+  /* 2026-12-03 角色值域统一：定义集中在单一来源 roles.ts（core / auth / cap / acl 共用）。
+   * 断言随之指向该文件，并额外钉住「core 仍再导出同名符号」（既有调用方零改动）。 */
+  const rolesSrc = readFileSync(join(ROOT, 'plugins', 'privhub-core', 'src', 'roles.ts'), 'utf8')
+  ok(/export const ROLE_RANK[^=]*=\s*\{[^}]*user:\s*0[^}]*admin:\s*1[^}]*system_admin:\s*2/.test(rolesSrc),
+    'ROLE_RANK 定义 user=0 < admin=1 < system_admin=2（统一强弱次序，单一来源 roles.ts）')
+  ok(/export function isRole/.test(rolesSrc) && /isRole/.test(coreSrc), 'core 导出 isRole（单一来源 roles.ts）')
+  ok(/export function roleAtLeast/.test(rolesSrc) && /roleAtLeast/.test(coreSrc), 'core 导出 roleAtLeast（单一来源 roles.ts）')
+  ok(/export function isManagerRole/.test(rolesSrc) && /isManagerRole/.test(coreSrc), 'core 导出 isManagerRole（单一来源 roles.ts）')
   ok(/export const ROLE_LABEL[^=]*=\s*\{[\s\S]{0,160}system_admin:\s*'系统管理员'[\s\S]{0,120}admin:\s*'管理员'[\s\S]{0,80}user:\s*'用户'/.test(coreSrc),
     '三个角色中文名：系统管理员 / 管理员 / 用户')
-  ok(/export type Role = 'system_admin' \| 'admin' \| 'user'/.test(coreSrc), 'Role 类型是三层')
+  ok(/export type Role = 'system_admin' \| 'admin' \| 'user'/.test(coreSrc), 'Role 类型是三层（并兼容新值域）')
 
   /* 语义等价实现：与 core 里那段逻辑同构，用来把「强弱次序」钉死 */
   const RANK = { user: 0, admin: 1, system_admin: 2 }
@@ -214,6 +217,29 @@ console.log('\n── 老数据迁移 ──')
   ok(/find\(\(u\) => \(u\.role as string\) === 'admin'\)/.test(coreSrc),
     '没有 admin 账号时退而提升最早的管理员（保证系统始终有人管得住）')
   ok(/admin 默认即系统管理员/.test(coreSrc), '迁移日志写明该口径（便于运维核对）')
+
+  /* 2026-12-03 值域统一：core 不得再把 project_admin 判非法降级为 user。
+   * 磁盘上的新值域必须原样保留（由单一来源 normalizeRole 处理）。 */
+  ok(/normalizeRole\(/.test(coreSrc), 'core 载入角色走单一来源 normalizeRole（新值域不被降级）')
+  ok(/attachAuthStore/.test(coreSrc), 'core 暴露 attachAuthStore（与 I1 共享账号表，修复快照 401）')
+
+  /* ACL 老规则对新值域生效：roleMatches 必须走共享 rank，而不是字符串精确相等。 */
+  const aclSrc = readFileSync(join(ROOT, 'plugins', 'privhub-svc-acl', 'src', 'index.ts'), 'utf8')
+  ok(/roleRank/.test(aclSrc) && /roleMatches/.test(aclSrc),
+    'svc-acl roleMatches 走共享 roleRank（老 deny 规则对 project_admin 生效）')
+  ok(!/ruleRole === 'admin'\) return userRole === 'admin' \|\| userRole === 'system_admin'/.test(aclSrc),
+    'svc-acl 不再只按老值 admin/system_admin 精确匹配')
+
+  /* 审计 / 状态看板门槛：三级权限映射要求仅超管。 */
+  const auditSrc = readFileSync(join(ROOT, 'plugins', 'privhub-svc-audit', 'src', 'index.ts'), 'utf8')
+  ok(/roleAtLeast\(u\.role, 'sys_admin'\)/.test(auditSrc), '审计查询面门槛为 sys_admin（仅超管）')
+  const statusSrc = readFileSync(join(ROOT, 'plugins', 'privhub-status-board', 'src', 'index.ts'), 'utf8')
+  ok(/roleAtLeast\(u\.role, 'sys_admin'\)/.test(statusSrc), '状态看板门槛为 sys_admin（仅超管）')
+
+  /* crypto 缺密钥守卫：有密文但无 secret.key 时不得生成新密钥（与 storage 同口径）。 */
+  const cryptoSrc = readFileSync(join(ROOT, 'plugins', 'privhub-svc-crypto', 'src', 'index.ts'), 'utf8')
+  ok(/检测到已有加密数据，但找不到对应密钥，拒绝自动生成新密钥/.test(cryptoSrc),
+    'svc-crypto 缺密钥守卫：有密文时拒绝生成新密钥')
 }
 
 /* ══════════ 7. 其余管理员由系统管理员在管理界面设置 ══════════ */
@@ -257,7 +283,11 @@ console.log('\n── 环境事实：系统自报家底 ──')
 
   const panelSrc = readFileSync(join(ROOT, 'plugins', 'privhub-admin-console', 'client', 'storage-panel.js'), 'utf8')
   ok(/v\.isSystemRoot/.test(panelSrc), '界面把系统卷标出来（主库（系统自动识别））')
-  ok(/不可卸载/.test(panelSrc), '界面不给系统卷卸载按钮')
+  /* 2026-12-03：实现用的是「系统卷行不渲染卸载按钮」（`v-if="!v.isSystemRoot"`），
+   * 不是一句「不可卸载」文案。断言改钉**行为**：卸载按钮必须被 `!isSystemRoot` 排除。 */
+  ok(/v-if="!v\.isSystemRoot"[^>]*@click="remove\(v\)"/.test(panelSrc)
+    || /v-if="!v\.isSystemRoot"[^>]*>\s*卸载/.test(panelSrc),
+    '界面不给系统卷卸载按钮（卸载按钮仅在 !isSystemRoot 时渲染）')
   ok(!/默认库根[\s\S]{0,300}def\.files/.test(panelSrc),
     '界面不再重复展示库根的容量/文件数（它已在卷列表里，避免两处各说一遍）')
 }

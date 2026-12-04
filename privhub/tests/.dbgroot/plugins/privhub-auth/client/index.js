@@ -66,7 +66,7 @@ const AuthView = {
              详细接入说明在登录后的「🔌 智能体接入」面板。按展示权重规则收成一行小字。 -->
         <div class="auth-hint">
           智能体 / 自动化接入：请求头带 <code>X-Agent-Key</code>，端点前缀 <code>/privhub/api/agent/v1/</code>。
-          密钥由登录后「🔌 智能体接入」面板签发。
+          具体开放时间以系统内公告为准。
         </div>
       </div>
     </div>

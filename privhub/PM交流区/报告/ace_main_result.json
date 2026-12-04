@@ -1,0 +1,388 @@
+{
+  "steps": [
+    {
+      "seq": 1,
+      "name": "登录",
+      "url": "http://127.0.0.1:3190/",
+      "dom_head": "▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\n＋\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n📊\n项目总览\n🗂\n我的\n🔌\n智能体接入\n控制区 · 管\n🛡\n管理控制台\nadmin\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n📊\n总览\n总览\n项目总览\n系统管理员 · 只统计你有权访问的项目\n刷新\n\n以项目为中心：进度与卡点都来自项目的任务看板，个人视图是它的派生镜像。\n\n还没有你可访问的项目。\n先建一个项目，任务与文件都挂在项目下。\n＋ 新建项目\n▶\n🧰 个人工作面\n快捷入口 · AI 连接状态 · 最近打开 · 我的收藏",
+      "screenshot": "ace_m1_login.png"
+    },
+    {
+      "seq": 2,
+      "name": "新建项目",
+      "dom_head": "▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\nACE卷迁移测试\n＋\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n📊\n项目总览\n🗂\n我的\n🔌\n智能体接入\n控制区 · 管\n🛡\n管理控制台\nadmin\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n📊\n总览\n总览\n项目总览\n系统管理员 · 只统计你有权访问的项目\n刷新\n\n以项目为中心：进度与卡点都来自项目的任务看板，个人视图是它的派生镜像。\n\n还没有你可访问的项目。\n先建一个项目，任务与文件都挂在项目下。\n＋ 新建项目\n▶\n🧰 个人工作面\n快捷入口 · AI 连接状态 · 最近打开 · 我的收藏",
+      "net_tail": [
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/projects",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/project-create",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/projects",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "seq": 3,
+      "name": "打开存储页",
+      "dom_head": "▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\nACE卷迁移测试\n＋\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n📊\n项目总览\n🗂\n我的\n🔌\n智能体接入\n控制区 · 管\n🛡\n管理控制台\nadmin\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n☰\n«\n管理控制台\n/\n系统运维\n/\n存储\n🔍\n?\n↻\n← 返回文件\n📊\n概览\n📊\n管理概览\n👥\n用户与权限\n👥\n用户管理\n📁\n项目权限\n+ 更多 3 项\n🗂️\n内容治理\n🏷️\n标签管理\n待接入\n🗑️\n回收站\n+ 更多 2 项\n⚙️\n系统运维\n🗄️\n存储\n⚙️\n系统设置\n🧾\n审计日志\n+ 更多 7 项\n数据存放1 块盘 · 0 个文件 · 0 B\n加密形态明文落盘（最快，可直读）\n程序与库未分离（库根在程序目录内）\n去分离 →\n💾总览🔐加密形态🚚搬迁与整理\n💾 存储卷\n＋ 挂载新卷\n💾主库（系统）主库设为默认\nG:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\data-files\n0 个文件 · 0 B | 盘已用 2.6 TB / 3.6 TB（70.5%），剩余 1.1 TB\n库根位置与布局原理（技术细节）",
+      "net_tail": [
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/projects",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/project-create",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/projects",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/projects",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/volumes/list",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/volumes/list",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "seq": 4,
+      "name": "挂载热卷+冷卷",
+      "dom_has_hot": true,
+      "dom_has_cold": true,
+      "dom_head": "▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\nACE卷迁移测试\n＋\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n📊\n项目总览\n🗂\n我的\n🔌\n智能体接入\n控制区 · 管\n🛡\n管理控制台\nadmin\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n☰\n«\n管理控制台\n/\n系统运维\n/\n存储\n🔍\n?\n↻\n← 返回文件\n📊\n概览\n📊\n管理概览\n👥\n用户与权限\n👥\n用户管理\n📁\n项目权限\n+ 更多 3 项\n🗂️\n内容治理\n🏷️\n标签管理\n待接入\n🗑️\n回收站\n+ 更多 2 项\n⚙️\n系统运维\n🗄️\n存储\n⚙️\n系统设置\n🧾\n审计日志\n+ 更多 7 项\n数据存放3 块盘 · 0 个文件 · 0 B\n加密形态明文落盘（最快，可直读）\n程序与库未分离（库根在程序目录内）\n去分离 →\n💾总览🔐加密形态🚚搬迁与整理\n💾 存储卷\n＋ 挂载新卷\n💾主库（系统）主库设为默认\nG:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\data-files\n0 个文件 · 0 B | 盘已用 2.6 TB / 3.6 TB（70.5%），剩余 1.1 TB\n⚡ACE测试热卷编辑卸载\nG:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\vol-hot\n0 个文件 · 0 B | 盘已用 2.6 TB / 3.6 TB（70.5%），剩余 1.1 TB\n🧊ACE测试冷卷编辑卸载\nG:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\vol-cold\n0 个文件 · 0 B | 盘已用 2.6 TB / 3.6 TB（70.5%），剩余 1.1 TB\n库根位置与布局原理（技术细节）\n✅\n已挂载\n✕",
+      "net_tail": [
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/projects",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/project-create",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/projects",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/projects",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/volumes/list",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/volumes/list",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/volumes/probe?path=G%3A%5Cprogram%5Cdsh-SQL%5Cprivhub%5Ctests%5C.ace-test-20261130%5Cvol-hot",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/volumes/add",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/volumes/probe?path=G%3A%5Cprogram%5Cdsh-SQL%5Cprivhub%5Ctests%5C.ace-test-20261130%5Cvol-cold",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/volumes/add",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "seq": 5,
+      "name": "环境准备-设热卷为默认写入",
+      "hot_id": "V1167683a5e8e447c9550dc16ebd0bd59",
+      "set_status": 200,
+      "note": "前端无此按钮（仅系统库根显示『设为默认』），用管理API做环境准备；被测功能仍走前端"
+    },
+    {
+      "seq": 6,
+      "name": "进入项目",
+      "dom_head": "▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\nACE卷迁移测试\n＋\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n📊\n项目总览\n🗂\n我的\n🔌\n智能体接入\n控制区 · 管\n🛡\n管理控制台\nadmin\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n📊\n总览\n›\n📂\nACE卷迁移测试\n总览\n›\nACE卷迁移测试\n🗄️\n文件\n📋\n任务\n📅\n日程\n⋯\n更多\n📂\n此文件夹为空\n用右侧「上传文件 / 上传文件夹 / 新建文件夹」添加内容，或直接拖拽文件到页面\n⬆ 上传文件📁 新建文件夹\n⚡\n提示：长按文件或文件夹可呼出操作菜单",
+      "net_tail": [
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/volumes/probe?path=G%3A%5Cprogram%5Cdsh-SQL%5Cprivhub%5Ctests%5C.ace-test-20261130%5Cvol-hot",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/volumes/add",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/volumes/probe?path=G%3A%5Cprogram%5Cdsh-SQL%5Cprivhub%5Ctests%5C.ace-test-20261130%5Cvol-cold",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/volumes/add",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/list?project=ACE%E5%8D%B7%E8%BF%81%E7%A7%BB%E6%B5%8B%E8%AF%95",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/list?project=ACE%E5%8D%B7%E8%BF%81%E7%A7%BB%E6%B5%8B%E8%AF%95",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "seq": 7,
+      "name": "上传两个测试文件",
+      "clicked_upload": true,
+      "chooser_got": true,
+      "uploaded": true,
+      "upload_request_count": 0,
+      "dom_head": "▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\nACE卷迁移测试\n＋\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n📊\n项目总览\n🗂\n我的\n🔌\n智能体接入\n控制区 · 管\n🛡\n管理控制台\nadmin\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n📊\n总览\n›\n📂\nACE卷迁移测试\n总览\n›\nACE卷迁移测试\n🗄️\n文件\n4\n📋\n任务\n📅\n日程\n⋯\n更多\n名称↑\n大小\n类型\n修改时间\n0 夹 · 4 件\nℹ\n⋯\n📄\nM.md\n102 B\nMD\n2026-11-30 04:03\n📄\nM.md\n67 B\nMD\n2026-11-30 04:03\n📄\n卷迁移测试A.md\n102 B\nMD\n2026-11-30 04:03\n📄\n文件迁移测试B.md\n67 B\nMD\n2026-11-30 04:03\n⋯\n⚡\n📥 上传队列\n收起\n✅\n卷迁移测试A.md\n✅\n文件迁移测试B.md",
+      "net_tail": [
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/projects",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/project-create",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/projects",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/projects",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/volumes/list",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/volumes/list",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/volumes/probe?path=G%3A%5Cprogram%5Cdsh-SQL%5Cprivhub%5Ctests%5C.ace-test-20261130%5Cvol-hot",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/volumes/add",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/volumes/probe?path=G%3A%5Cprogram%5Cdsh-SQL%5Cprivhub%5Ctests%5C.ace-test-20261130%5Cvol-cold",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/volumes/add",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/list?project=ACE%E5%8D%B7%E8%BF%81%E7%A7%BB%E6%B5%8B%E8%AF%95",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/list?project=ACE%E5%8D%B7%E8%BF%81%E7%A7%BB%E6%B5%8B%E8%AF%95",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/list?project=ACE%E5%8D%B7%E8%BF%81%E7%A7%BB%E6%B5%8B%E8%AF%95",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "seq": 8,
+      "name": "卷迁移-立即搬移一轮",
+      "clicked": false,
+      "can_tier_hint": false,
+      "dom_head": "▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\nACE卷迁移测试\n＋\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n📊\n项目总览\n🗂\n我的\n🔌\n智能体接入\n控制区 · 管\n🛡\n管理控制台\nadmin\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n☰\n«\n管理控制台\n/\n系统运维\n/\n存储\n🔍\n?\n↻\n← 返回文件\n📊\n概览\n📊\n管理概览\n👥\n用户与权限\n👥\n用户管理\n📁\n项目权限\n+ 更多 3 项\n🗂️\n内容治理\n🏷️\n标签管理\n待接入\n🗑️\n回收站\n+ 更多 2 项\n⚙️\n系统运维\n🗄️\n存储\n⚙️\n系统设置\n🧾\n审计日志\n+ 更多 7 项\n数据存放3 块盘 · 4 个文件 · 338 B\n加密形态明文落盘（最快，可直读）\n程序与库已分离（数据在独立盘）\n💾总览🔐加密形态🚚搬迁与整理\n🧬 存储搬迁已统一入口\n已合并\n全量扫描建库与全库搬移（换盘 / 转明文 / 转密文 / 收敛进池）已统一到 控制台侧栏的『存储运维（超管）』页。 外部老库目录里的旧文件也在那里：扫描登记后搬移会自动收敛进池。\n入口：管理控制台 → 系统运维 → 存储运维（超管）。 分层搬移（热卷 → 冷卷）仍在本页下方（它是自动任务，与全库搬移职责不同）。\n分层搬移（热卷 → 冷卷）—— 已开启\n📥 上传队列\n收起\n✅\n卷迁移测试A.md\n✅\n文件迁移测试B.md",
+      "net": [],
+      "screenshot": "ace_m7_tiering.png"
+    },
+    {
+      "seq": 9,
+      "name": "打开存储运维(超管)",
+      "dom_head": "▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\nACE卷迁移测试\n＋\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n📊\n项目总览\n🗂\n我的\n🔌\n智能体接入\n控制区 · 管\n🛡\n管理控制台\nadmin\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n☰\n«\n管理控制台\n/\n系统运维\n/\n存储运维（超管）\n🔍\n?\n↻\n← 返回文件\n📊\n概览\n📊\n管理概览\n👥\n用户与权限\n👥\n用户管理\n📁\n项目权限\n+ 更多 3 项\n🗂️\n内容治理\n🏷️\n标签管理\n待接入\n🗑️\n回收站\n+ 更多 2 项\n⚙️\n系统运维\n🗄️\n存储\n⚙️\n系统设置\n🧾\n审计日志\n📶\n状态看板\n🪝\nWebhook 订阅\n⬆️\n系统更新\n💾\n自动备份\n🧬\n存储运维（超管）\n🩺\n系统自检\n💧\n水印配置\n已废弃\n− 收起\n🧬 扫描与建库（物理搬移见下方第二块）\n空闲\n对选定卷做全量扫描登记：递归扫出卷上实际存在的全部文件（含个人空间条目，仅本页可见）， 按实际存储位置登记进主索引并写入 physicalPath 快照。扫描只登记、不搬字节。\n扫描卷\n默认库根\n主库（系统） — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\data-files\nACE测试热卷 — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\vol-hot\nACE测试冷卷 — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\vol-cold\n扫描登记\n一键扫描+建库+搬移\n该卷登记统计：条目 2 · 路径漂移 0 · 抽样 2 条中密文 0\n该卷还没有扫描结果：点「扫描登记」开始。\n文件清单（不含已删除/目录行；共 0 条 · 本页 0 条 · 第 0–0 条） 刷新清单\n清单为空：先「扫描登记」或点「刷新清单」。\n上一页\n第 0 页 / 共 1 页（每页 100 条）\n下一页\n🚚 物理搬移（把文件字节搬到目标卷 · 可选变换形态）\n空闲\n超管全库操作：按范围把登记在库里的文件字节搬到目标卷，并可选解密 / 加密 / 保持不变。 老库收敛进池布局、程序与库分离、为速度转明文 —— 用这里。\n源范围（筛选要搬谁）\n包含个人空间条目（\n超管全库操作\n；不勾则只搬项目文件）\n目标卷（搬到哪）\n默认库根\n主库（系统） — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\data-files\nACE测试热卷 — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\vol-hot\nACE测试冷卷 — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\vol-cold\n加密形态\n解密成明文\n加密成密文\n保持不变\n保持不变：源是密文就仍密文、源是明文就仍明文，原样字节复制。\n搬完删除源文件（真正的移动；不勾则保留源，可回退）\n搬完把默认写入卷切到目标卷（实现程序与库分离，新文件直接落新盘）\n开始搬移\n📥 上传队列\n收起\n✅\n卷迁移测试A.md\n✅\n文件迁移测试B.md",
+      "screenshot": "ace_m8_storeops.png"
+    },
+    {
+      "seq": 10,
+      "name": "文件迁移-选择目标卷",
+      "selected": true
+    },
+    {
+      "seq": 11,
+      "name": "文件迁移-开始搬移",
+      "clicked": true,
+      "selected_target": true,
+      "dom_head": "▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\nACE卷迁移测试\n＋\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n📊\n项目总览\n🗂\n我的\n🔌\n智能体接入\n控制区 · 管\n🛡\n管理控制台\nadmin\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n☰\n«\n管理控制台\n/\n系统运维\n/\n存储运维（超管）\n🔍\n?\n↻\n← 返回文件\n📊\n概览\n📊\n管理概览\n👥\n用户与权限\n👥\n用户管理\n📁\n项目权限\n+ 更多 3 项\n🗂️\n内容治理\n🏷️\n标签管理\n待接入\n🗑️\n回收站\n+ 更多 2 项\n⚙️\n系统运维\n🗄️\n存储\n⚙️\n系统设置\n🧾\n审计日志\n📶\n状态看板\n🪝\nWebhook 订阅\n⬆️\n系统更新\n💾\n自动备份\n🧬\n存储运维（超管）\n🩺\n系统自检\n💧\n水印配置\n已废弃\n− 收起\n🧬 扫描与建库（物理搬移见下方第二块）\n空闲\n对选定卷做全量扫描登记：递归扫出卷上实际存在的全部文件（含个人空间条目，仅本页可见）， 按实际存储位置登记进主索引并写入 physicalPath 快照。扫描只登记、不搬字节。\n扫描卷\n默认库根\n主库（系统） — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\data-files\nACE测试热卷 — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\vol-hot\nACE测试冷卷 — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\vol-cold\n扫描登记\n一键扫描+建库+搬移\n该卷登记统计：条目 2 · 路径漂移 0 · 抽样 2 条中密文 0\n该卷还没有扫描结果：点「扫描登记」开始。\n文件清单（不含已删除/目录行；共 0 条 · 本页 0 条 · 第 0–0 条） 刷新清单\n清单为空：先「扫描登记」或点「刷新清单」。\n上一页\n第 0 页 / 共 1 页（每页 100 条）\n下一页\n🚚 物理搬移（把文件字节搬到目标卷 · 可选变换形态）\n空闲\n超管全库操作：按范围把登记在库里的文件字节搬到目标卷，并可选解密 / 加密 / 保持不变。 老库收敛进池布局、程序与库分离、为速度转明文 —— 用这里。\n源范围（筛选要搬谁）\n包含个人空间条目（\n超管全库操作\n；不勾则只搬项目文件）\n目标卷（搬到哪）\n默认库根\n主库（系统） — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\data-files\nACE测试热卷 — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\vol-hot\nACE测试冷卷 — G:\\program\\dsh-SQL\\privhub\\tests\\.ace-test-20261130\\vol-cold\n加密形态\n解密成明文\n加密成密文\n保持不变\n保持不变：源是密文就仍密文、源是明文就仍明文，原样字节复制。\n搬完删除源文件（真正的移动；不勾则保留源，可回退）\n搬完把默认写入卷切到目标卷（实现程序与库分离，新文件直接落新盘）\n开始搬移\n已启动：4 个条目 → 默认库根（就地）（保持不变）\n文件迁移测试B.md：源字节不存在（各卷池均未找到）\n上次搬移：成功 2，跳过 0，失败 2（共 4）\n失败明细（最近 2 条）：\n卷迁移测试A.md — 源字节不存在（各卷池均未找到）\n文件迁移测试B.md — 源字节不存在（各卷池均未找到）\n📥 上传队列\n收起\n✅\n卷迁移测试A.md\n✅\n文件迁移测试B.md",
+      "net": [
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/storeops/move",
+          "status": 202
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/storeops/move-status",
+          "status": 200
+        },
+        {
+          "url": "http://127.0.0.1:3190/privhub/api/storeops/move-status",
+          "status": 200
+        }
+      ],
+      "screenshot": "ace_m9_move.png"
+    }
+  ],
+  "net": [
+    {
+      "url": "http://127.0.0.1:3190/privhub/api/projects",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:3190/privhub/api/project-create",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:3190/privhub/api/projects",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:3190/privhub/api/projects",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:3190/privhub/api/volumes/list",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:3190/privhub/api/volumes/list",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:3190/privhub/api/volumes/probe?path=G%3A%5Cprogram%5Cdsh-SQL%5Cprivhub%5Ctests%5C.ace-test-20261130%5Cvol-hot",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:3190/privhub/api/volumes/add",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:3190/privhub/api/volumes/probe?path=G%3A%5Cprogram%5Cdsh-SQL%5Cprivhub%5Ctests%5C.ace-test-20261130%5Cvol-cold",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:3190/privhub/api/volumes/add",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:3190/privhub/api/list?project=ACE%E5%8D%B7%E8%BF%81%E7%A7%BB%E6%B5%8B%E8%AF%95",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:3190/privhub/api/list?project=ACE%E5%8D%B7%E8%BF%81%E7%A7%BB%E6%B5%8B%E8%AF%95",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:3190/privhub/api/list?project=ACE%E5%8D%B7%E8%BF%81%E7%A7%BB%E6%B5%8B%E8%AF%95",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:3190/privhub/api/volumes/list",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:3190/privhub/api/volumes/list",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:3190/privhub/api/storeinfo/status?volumeId=",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:3190/privhub/api/storeops/move",
+      "status": 202
+    },
+    {
+      "url": "http://127.0.0.1:3190/privhub/api/storeops/move-status",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:3190/privhub/api/storeops/move-status",
+      "status": 200
+    }
+  ],
+  "console": [],
+  "pageerror": [],
+  "http_ge400": [],
+  "reqfail": [],
+  "disk_after_upload": {
+    "hot": [],
+    "cold": [],
+    "data_files": [
+      {
+        "path": "\\.pool\\M20261130hy3smg.md",
+        "size": 102,
+        "md5": "eb1cde91e29b230947a0c49708c0b812"
+      },
+      {
+        "path": "\\.pool\\M20261130hy3t11.md",
+        "size": 67,
+        "md5": "60ca4893bdc05ecdb3bfe772df1809d0"
+      }
+    ]
+  },
+  "disk_after_tiering": {
+    "hot": [],
+    "cold": [],
+    "data_files": [
+      {
+        "path": "\\.pool\\M20261130hy3smg.md",
+        "size": 102,
+        "md5": "eb1cde91e29b230947a0c49708c0b812"
+      },
+      {
+        "path": "\\.pool\\M20261130hy3t11.md",
+        "size": 67,
+        "md5": "60ca4893bdc05ecdb3bfe772df1809d0"
+      }
+    ]
+  },
+  "disk_after_move": {
+    "hot": [],
+    "cold": [],
+    "data_files": [
+      {
+        "path": "\\.library-view\\ACE卷迁移测试\\M.md",
+        "size": 67,
+        "md5": "60ca4893bdc05ecdb3bfe772df1809d0"
+      },
+      {
+        "path": "\\.pool\\M20261130hyegt0.md",
+        "size": 102,
+        "md5": "eb1cde91e29b230947a0c49708c0b812"
+      },
+      {
+        "path": "\\.pool\\M20261130hyeima.md",
+        "size": 67,
+        "md5": "60ca4893bdc05ecdb3bfe772df1809d0"
+      }
+    ]
+  }
+}

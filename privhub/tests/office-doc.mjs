@@ -58,6 +58,15 @@ import { createContext, runInContext } from 'node:vm'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(HERE, '..')
+
+/* 2026-12-03：svc-office 已移入 plugins/_deprecated-review/（Office 转换/读取随 12-01 定案搁置），
+ * 本套件要 import 的真身不在产品树里。缺文件时整批跳过并明确标注，不让 ERR_MODULE_NOT_FOUND
+ * 打断整轮回归。文件保留，功能复活时移回目录即恢复。 */
+const OFFICE_SRC = join(ROOT, 'plugins', 'privhub-svc-office', 'src', 'index.ts')
+if (!existsSync(OFFICE_SRC)) {
+  console.log('  ⏭️  跳过：privhub-svc-office 已归档（' + OFFICE_SRC + ' 不存在）')
+  process.exit(0)
+}
 /** 端口不与既有套件冲突：3190(run-all) / 3193(matrix) / 3195(rag) / 3196(preview-limits) / 3197(file-exts) */
 const PORT = Number(process.env.PRIVHUB_DOCTEST_PORT || 3198)
 const BASE = `http://127.0.0.1:${PORT}`
@@ -195,8 +204,10 @@ console.log('\n══ ③ `svc-office.read()` 契约（失败与成功必须真�
  * 构造函数要一个真 `ctx`（注册服务用），但 `read()` 本身只用到
  * `this.ctx.privhub.resolveReal` 与 `this.ctx.storage.readBuffer` 两个注入点。
  * ⇒ 这里用 `Object.create(prototype)` 造一个**未注册的实例**、手工挂 `ctx`，
- *   于是断言打的是产品代码里那个 `read()`，而不是测试里另写一遍的分支逻辑。 */
-import { OfficeService } from '../plugins/privhub-svc-office/src/index.ts'
+ *   于是断言打的是产品代码里那个 `read()`，而不是测试里另写一遍的分支逻辑。
+ * （2026-12-03：由静态 import 改为动态 import —— 静态 import 会在模块求值前就解析路径，
+ *   归档缺文件时会绕过上面的「已归档则整批跳过」守卫直接 ERR_MODULE_NOT_FOUND。） */
+const { OfficeService } = await import('../plugins/privhub-svc-office/src/index.ts')
 
 let storedBuf = RTF_DISGUISED
 function makeSvc(over = {}) {

@@ -26,6 +26,15 @@ import { Context, Service } from '@deepseek-ai/cordis'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const TESTROOT = join(HERE, '.testroot-links')
 
+/* 2026-12-03：svc-links 已移入 plugins/_deprecated-review/（双链/知识图谱随 12-01 定案搁置），
+ * 本套件要 import 的真身不在产品树里。缺文件时整批跳过并明确标注，不让 ERR_MODULE_NOT_FOUND
+ * 打断整轮回归。文件保留，功能复活时移回目录即恢复。 */
+const LINKS_DIR = join(HERE, '..', 'plugins', 'privhub-svc-links', 'src')
+if (!existsSync(join(LINKS_DIR, 'linkparse.ts'))) {
+  console.log('  ⏭️  跳过：privhub-svc-links 已归档（' + LINKS_DIR + ' 不存在）')
+  process.exit(0)
+}
+
 let pass = 0
 let fail = 0
 const failures = []

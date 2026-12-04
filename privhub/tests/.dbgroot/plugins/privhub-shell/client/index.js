@@ -66,7 +66,7 @@ const ProjectTabs = {
           <option v-for="p in nav.projectsList" :key="p" :value="p">{{ p }}</option>
         </select>
       </span>
-      <div v-if="isAdmin" class="plus-btn" title="添加项目" @click="nav.newProject">＋</div>
+      <div v-if="isAdmin" class="plus-btn" title="新建项目（不是上传文件；上传请在文件页面右侧操作栏）" aria-label="新建项目" @click="nav.newProject">＋</div>
     </div>
   `,
 }
@@ -77,12 +77,21 @@ const TopbarUser = {
   data() { return { auth: AUTH, nav, theme: THEME } },
   computed: {
     isAdmin() { return !!(window.PrivHub && window.PrivHub.isManager && window.PrivHub.isManager()) },
-    /** 三层角色的徽标文案（系统管理员 / 管理员 / 用户）。 */
+    /** 三层角色的徽标文案（系统管理员 / 管理员 / 用户）。
+     *  2026-12-03 值域统一：I1 登录返回新值 sys_admin / project_admin，
+     *  此前这里只认老值 system_admin / admin → 超管被显示成「用户」。
+     *  改走骨架的 PrivHub.roleLabel（单点判定，新老两套值都认）。 */
     roleBadgeText() {
       const u = this.auth.user
       const role = u && u.role
-      if (role === 'system_admin') return '🛡 系统管理员'
-      if (role === 'admin') return '👑 管理员'
+      if (window.PrivHub && typeof window.PrivHub.roleLabel === 'function') {
+        const label = window.PrivHub.roleLabel(role)
+        if (label === '系统管理员') return '🛡 系统管理员'
+        if (label === '管理员') return '👑 管理员'
+        return '👤 用户'
+      }
+      if (role === 'system_admin' || role === 'sys_admin') return '🛡 系统管理员'
+      if (role === 'admin' || role === 'project_admin') return '👑 管理员'
       return '👤 用户'
     },
     displayName() {

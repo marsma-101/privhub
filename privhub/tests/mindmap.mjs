@@ -54,6 +54,14 @@ if (FORBIDDEN.has(String(PORT))) {
 const P = (...segs) => join(ROOT, 'plugins', 'privhub-mindmap', 'client', ...segs)
 const urlOf = (rel) => new URL('../plugins/privhub-mindmap/client/' + rel, import.meta.url).href
 
+/* 2026-12-03：privhub-mindmap 已移入 plugins/_deprecated-review/（随 12-01 定案搁置）。
+ * 真身不在产品树里时整批跳过并明确标注，不让 ERR_MODULE_NOT_FOUND 打断整轮回归。
+ * 文件保留，功能复活时移回目录即恢复。 */
+if (!existsSync(P('outline.js'))) {
+  console.log('  ⏭️  跳过：privhub-mindmap 已归档（' + P('outline.js') + ' 不存在）')
+  process.exit(0)
+}
+
 /* ---------------- 断言（计数器式：一条失败不中断后面几组） ---------------- */
 let pass = 0
 let fail = 0

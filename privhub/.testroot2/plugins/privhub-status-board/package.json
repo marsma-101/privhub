@@ -1,0 +1,7 @@
+{
+  "name": "privhub-status-board",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "G13 状态看板后端只读查询面：进度/重放计划读 I4（ctx.ledger），job_id 仅作关联键；逐任务重试请求记账并广播。"
+}

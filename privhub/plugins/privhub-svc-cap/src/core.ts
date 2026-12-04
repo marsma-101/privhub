@@ -198,8 +198,17 @@ export interface Actor {
   role: string
 }
 
-/** 角色强弱（与 core 的 ROLE_RANK 同口径；这里独立一份避免 svc-cap 反向依赖 core）。 */
-const ROLE_LEVEL: Record<string, number> = { user: 0, admin: 1, system_admin: 2 }
+/**
+ * 角色强弱 —— **与 core 的单一来源同口径**（plugins/privhub-core/src/roles.ts）。
+ *
+ * 2026-12-03 修：此前只认老三值 `user/admin/system_admin`，而 I1 落盘的是新值域
+ * `user/project_admin/sys_admin` —— 运行期新建的 sys_admin 在 cap 判 rank=-1（none），
+ * 项目管理员也被当成普通用户。现在直接取共享定义（两套值并列兼容），
+ * 保证 core / auth / cap / acl 判定完全一致，值域再漂移也只改一处。
+ */
+import { ROLE_RANK as SHARED_ROLE_RANK } from '../../privhub-core/src/roles'
+
+const ROLE_LEVEL: Record<string, number> = SHARED_ROLE_RANK
 
 /**
  * 求 actor 的权限档位。

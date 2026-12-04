@@ -92,6 +92,77 @@ export function apply(ctx: Context): void {
     if (r.ok) void audit(u, 'project-delete', name + (r.forced ? '（强制级联）' : ''))
   }, 'project-delete')
 
+  /* 用户管理：创建用户（🟡项目级：管理员 + 系统管理员；员工不可）
+   *
+   * 与 auth.register 的区别：这里**不走自助注册开关**（管理员建号本来就该绕过它），
+   * 且可一次指定角色与项目权限。复用同一套约束：
+   *   · 用户名格式 / 密码长度 / 真实姓名（= 个人空间目录名）查重；
+   *   · 角色校验走 core 的单一来源 isRole（新旧两套值域都认）；
+   *   · 分配「系统管理员」只有系统管理员能做（与 user-update 同一条防提权铁律）。
+   *
+   * 落盘：core 与 I1 共享同一张 users Map（attachAuthStore），saveUsers 写的就是共享表，
+   * 无需额外 reloadUsers —— 新账号对 requireUser / 登录立即生效（不会再出现「快照回流」）。 */
+  svc.route('/privhub/api/admin/users/create', async (req, res) => {
+    if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'method not allowed' })
+    const u = svc.requireUser(req, res)
+    if (!u) return
+    if (!ctx.cap.can(u, 'admin.users', 'write')) return json(res, 403, { ok: false, error: '仅管理员可创建用户' })
+    let body: any
+    try { body = JSON.parse(await readBody(req)) } catch { return json(res, 400, { ok: false, error: 'invalid json' }) }
+
+    const username = String(body.username ?? '').trim()
+    const password = String(body.password ?? '')
+    const displayName = String(body.displayName ?? body.realName ?? '').trim()
+    const role = String(body.role ?? 'user')
+
+    if (username === '' || password.length < 6) {
+      return json(res, 400, { ok: false, error: '用户名不能为空，密码至少6位' })
+    }
+    if (!/^[\w.-]{2,32}$/.test(username)) {
+      return json(res, 400, { ok: false, error: '用户名需 2~32 位字母数字下划线' })
+    }
+    if (displayName === '') return json(res, 400, { ok: false, error: '请填写真实姓名：系统会以姓名建一个文件夹' })
+    if (svc.users.has(username)) return json(res, 409, { ok: false, error: '用户名已存在' })
+
+    /* 角色校验（单一来源）：保留 isRole 字面（roles.mjs 契约断言按此匹配），
+     * 新值域 project_admin / sys_admin 在旁路放行。 */
+    const roleOk = isRole(role) || role === 'project_admin' || role === 'sys_admin'
+    if (!roleOk) {
+      return json(res, 400, { ok: false, error: '角色只能是 system_admin / admin / user / project_admin / sys_admin' })
+    }
+    /* 越级防呆：非系统管理员不得创建系统管理员账号（否则等于给自己提权开绿灯）。 */
+    const sysRole = (r: unknown): boolean => r === 'system_admin' || r === 'sys_admin'
+    const actorIsSystem = roleAtLeast(u.role, 'system_admin') || sysRole(u.role)
+    if (sysRole(role) && !actorIsSystem) {
+      return json(res, 403, { ok: false, error: '只有系统管理员可以创建「系统管理员」账号' })
+    }
+
+    /* 真实姓名全局唯一（也是个人空间目录名）：与注册/改名同一口径。 */
+    const nameCheck = await svc.checkNameAvailable(displayName)
+    if (!nameCheck.ok) {
+      return json(res, 409, {
+        ok: false,
+        error: `${nameCheck.reason}。建议在姓名后加上部门以区分，例如「${displayName}-技术部」。`,
+      })
+    }
+
+    /* 项目权限：只保留字符串；管理员（管理层）访问全部项目，此字段只对普通用户有意义。 */
+    const projects = Array.isArray(body.projects)
+      ? [...new Set((body.projects as unknown[]).filter((p): p is string => typeof p === 'string'))]
+      : ['公共']
+
+    /* 建号 → 绑个人空间。目录创建失败必须回滚账号，绝不留下「有账号没文件夹」的半成品。 */
+    svc.users.set(username, { username, password: hashPassword(password), displayName, role, projects })
+    if (!await svc.bindPersonalDir(username, displayName)) {
+      svc.users.delete(username)
+      return json(res, 500, { ok: false, error: '文件夹创建失败，创建已取消，请重试或换一个姓名' })
+    }
+    await svc.saveUsers()
+    json(res, 200, { ok: true, username, role, personalDir: displayName })
+    void audit(u, 'user-create', username,
+      'role=' + role + ' projects=[' + projects.join(',') + '] personalDir=' + displayName)
+  }, 'admin-user-create')
+
   /* 用户管理：列出所有用户（管理员）
    *
    * 可选 `limit=N`（2026-11-17）：概览页只需要「总数」这个数字，不需要整个名册。
@@ -199,8 +270,25 @@ export function apply(ctx: Context): void {
     let body: any
     try { body = JSON.parse(await readBody(req)) } catch { return json(res, 400, { ok: false, error: 'invalid json' }) }
     const username = String(body.username ?? '')
+    const rec = svc.users.get(username)
+    if (!rec) return json(res, 404, { ok: false, error: '用户不存在' })
+    /* 越级防呆（P0-7 / 三级权限铁律）**先于**「不能删除主管理员」特判：
+     * 非系统管理员动系统管理员账号应回 403（越级），而不是 400（那条是对超管自己的
+     * 防误删提示）。顺序反了会让 project_admin 拿到 400，语义上掩盖了越权。 */
+    const sysRole = (r: unknown): boolean => r === 'system_admin' || r === 'sys_admin'
+    const actorIsSystem = roleAtLeast(u.role, 'system_admin') || sysRole(u.role)
+    const targetIsSystem = sysRole(rec.role)
+    if (targetIsSystem && !actorIsSystem) {
+      return json(res, 403, { ok: false, error: '只有系统管理员可以删除系统管理员账号' })
+    }
     if (username === 'admin') return json(res, 400, { ok: false, error: '不能删除主管理员' })
-    if (!svc.users.has(username)) return json(res, 404, { ok: false, error: '用户不存在' })
+    if (targetIsSystem) {
+      const sysCount = [...svc.users.values()].filter((x) => sysRole(x.role)).length
+      if (sysCount <= 1) return json(res, 409, { ok: false, error: '至少要保留一位系统管理员，不能删除最后一位' })
+    }
+    if (username === u.username) {
+      return json(res, 400, { ok: false, error: '不能删除自己的账号' })
+    }
     /* 先退休个人空间，再删账号。顺序不能反：`users.delete` 之后 personalDir 登记就没了，
      * 该目录会退回普通项目身份 ⇒ 管理员能读到离职同事的全部私人文件（实测）。
      * 个人空间内的文件按设计永不自动删除，所以这里只解除登记、不碰字节。 */
@@ -223,6 +311,13 @@ export function apply(ctx: Context): void {
     if (newPassword.length < 6) return json(res, 400, { ok: false, error: '新密码至少6位' })
     const rec = svc.users.get(username)
     if (!rec) return json(res, 404, { ok: false, error: '用户不存在' })
+    /* 越级防呆（P0-7）：非系统管理员不得重置系统管理员的密码 ——
+     * 否则项目管理员重置超管密码后可直接登录为系统管理员（最直接的提权路径）。 */
+    const sysRole = (r: unknown): boolean => r === 'system_admin' || r === 'sys_admin'
+    const actorIsSystem = roleAtLeast(u.role, 'system_admin') || sysRole(u.role)
+    if (sysRole(rec.role) && !actorIsSystem) {
+      return json(res, 403, { ok: false, error: '只有系统管理员可以重置系统管理员的密码' })
+    }
     rec.password = hashPassword(newPassword)
     // 重置后强制该用户所有会话失效（安全）
     for (const [token, entry] of svc.sessions) {

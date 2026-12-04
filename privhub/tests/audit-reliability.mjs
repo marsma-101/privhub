@@ -174,6 +174,17 @@ async function main() {
     ok(newOnes >= 18, `新写入的审计记录齐全（期望 ≥18，实际 ${newOnes}）`)
     ok(entries.every((e) => typeof e.at === 'number' && !Number.isNaN(e.at)), '所有记录时间戳合法（无二次编码损坏）')
 
+    /* P0-3 回归：审计 action 必须用**裸名**落盘（`mkdir`），不得带 `audit:` 前缀 ——
+     * 否则管理面板/查询接口按裸名筛选查不到。同时验证查询接口按裸名过滤能命中
+     * （查询侧对历史 `audit:*` 记录也做了归一）。 */
+    const prefixed = entries.filter((e) => typeof e.action === 'string' && e.action.startsWith('audit:')).length
+    ok(prefixed === 0, `审计 action 不得带 audit: 前缀（实际 ${prefixed} 条带前缀）`)
+    const filtered = await req('GET', '/privhub/api/audit?action=mkdir&limit=100000', { token })
+    if (filtered.json && filtered.json.ok) {
+      ok((filtered.json.entries || []).length >= 18,
+        `按裸名 action=mkdir 查询应命中新写入的记录（实际 ${(filtered.json.entries || []).length}）`)
+    }
+
     /* ---- D1 关键断言：文件必须是加密块格式，且体积合理 ---- */
     const auditPath = join(TESTROOT, 'data', 'audit.jsonl')
     ok(existsSync(auditPath), '审计文件存在')

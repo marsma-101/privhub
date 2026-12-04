@@ -28,7 +28,7 @@
  * @module tests/production-smoke
  */
 
-import { createSuite, ok, eq, includes, login, loginOk, uploadFile, GET, POST, DEL } from './lib.mjs'
+import { createSuite, ok, eq, includes, login, loginOk, uploadFile, GET, POST, PUT, DEL } from './lib.mjs'
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -109,6 +109,35 @@ export function build() {
      * 若误记成密文长度（+36），用户看到的大小会比真实值大，Range 也会错位。 */
     eq(ent.size, Buffer.byteLength(body, 'utf8'),
       '索引登记的大小应等于明文字节数（多 36 说明记成了密文长度）')
+  })
+
+  /* P0-2 回归：每次上传不得在索引里留下 J1 领名占位行（项目根出现 `M` / `M.txt`
+   * 幽灵条目、统计翻倍）。判据按行为写：同一逻辑文件只应出现一次；且目录里不得有
+   * 以裸 `M` 开头的占位名（真实文件是用户起的名字，物理 M 名只活在池里）。 */
+  s.test('上传后索引无幽灵占位行（同一文件只有一条）', async () => {
+    const admin = await loginOk('admin', 'admin123')
+    await POST('/privhub/api/projects', { token: admin, body: { name: PROJ } }).catch(() => null)
+    const up = await putFile(admin, 'ghost.txt', '幽灵行回归 ' + 'g'.repeat(100))
+    eq(up.status, 200, '上传应成功')
+    const entries = await listRoot(admin)
+    eq(entries.filter((e) => e.name === 'ghost.txt').length, 1, '同一文件在列表里只应有一条（重复即幽灵行）')
+    const ghosts = entries.filter((e) => /^M(\.[^/]*)?$/.test(String(e.name ?? '')))
+    ok(ghosts.length === 0, '项目根不应出现 M / M.<ext> 占位行（实际 ' + ghosts.map((e) => e.name).join(',') + '）')
+  })
+
+  s.test('保存后索引无幽灵占位行（repoint 不留旧占位）', async () => {
+    const admin = await loginOk('admin', 'admin123')
+    await POST('/privhub/api/projects', { token: admin, body: { name: PROJ } }).catch(() => null)
+    const up = await putFile(admin, 'save-ghost.md', '# 第一版')
+    eq(up.status, 200, '上传应成功')
+    /* 走 G2 文档保存（PUT /api/doc）触发 J2.save → J1.store.write 再领名 + repoint。 */
+    const sv = await PUT('/privhub/api/doc', { token: admin, body: { project: PROJ, path: 'save-ghost.md', doc: '# 第二版' } })
+    if (sv.json && sv.json.ok) {
+      const entries = await listRoot(admin)
+      const ghosts = entries.filter((e) => /^M(\.[^/]*)?$/.test(String(e.name ?? '')))
+      ok(ghosts.length === 0, '保存后不应留下 M.<ext> 占位行（实际 ' + ghosts.map((e) => e.name).join(',') + '）')
+      eq(entries.filter((e) => e.name === 'save-ghost.md').length, 1, '保存后同一文档仍只应有一条')
+    }
   })
 
   s.test('下载返回的字节与上传内容逐字节一致', async () => {

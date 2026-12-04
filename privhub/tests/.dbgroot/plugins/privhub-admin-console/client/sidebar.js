@@ -36,8 +36,8 @@ const AdminSidebar = {
     /** 折叠态下鼠标悬停的提示（含「暂未接入」说明） */
     tip(it) {
       if (it.pending) return it.label + '（所属插件未装载）'
-      /* G16 槽位裁剪：废弃入口仍可达（保留旧书签），但明确提示已不推荐使用。 */
-      if (it.deprecated) return it.label + '（已废弃入口：保留兼容旧链接，不推荐使用）'
+      /* G16 槽位裁剪：停用入口仍可达（保留旧书签），但明确提示已停用。 */
+      if (it.deprecated) return it.label + '（已停用：保留兼容旧链接，当前暂不可用）'
       return it.label + (it.provider ? ' · ' + it.provider : '')
     },
     /**
@@ -74,7 +74,7 @@ const AdminSidebar = {
             <span class="ad-nav-icon">{{ it.icon }}</span>
             <span class="ad-nav-text">{{ it.label }}</span>
             <span v-if="it.pending" class="ad-nav-pending">待接入</span>
-            <span v-else-if="it.deprecated" class="ad-nav-deprecated">已废弃</span>
+            <span v-else-if="it.deprecated" class="ad-nav-deprecated">已停用</span>
           </div>
           <!-- 组内低频项：默认收起，点「更多 N 项」展开 -->
           <template v-if="(g.more || []).length > 0">
@@ -89,7 +89,7 @@ const AdminSidebar = {
               <span class="ad-nav-icon">{{ it.icon }}</span>
               <span class="ad-nav-text">{{ it.label }}</span>
               <span v-if="it.pending" class="ad-nav-pending">待接入</span>
-              <span v-else-if="it.deprecated" class="ad-nav-deprecated">已废弃</span>
+              <span v-else-if="it.deprecated" class="ad-nav-deprecated">已停用</span>
             </div>
             <button class="ad-nav-more" @click="toggle(g)">
               {{ isOpen(g) ? '− 收起' : '+ 更多 ' + g.more.length + ' 项' }}

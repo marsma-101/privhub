@@ -1888,15 +1888,23 @@
       const nr = need === 'write' ? 2 : (need === 'none' ? 0 : 1)
       return (CAP_RANK[lv] || 0) >= nr
     }
-    /* 功能级权限表：/privhub/api/cap/me 的服务端实现仍在 _deprecated-review
-     * （privhub-admin-cap，未装配）。每次登录都调只会得到 404，console 常驻红字
-     * 并掩盖真实错误（B 组 P2-1）。已经与角色判定对齐后，这里直接按角色降级：
-     * 管理层走 capCan 的角色分支放行，普通用户按空表（none）保守处理。
-     * 等该接口恢复时，只需把下面的本地表换成一次 api 调用即可。 */
+    /* 功能级权限表：/privhub/api/cap/me 由 privhub-svc-cap 提供（只读、任意登录用户、
+     * 不设管理门槛），返回「我」对每个功能的有效级别（服务端 levelFor 已按角色 + 开关表
+     * 算好，管理层对系统本体项会是 none）。前端据此隐藏员工不该看的导航项。
+     *
+     * 失败/未登录一律清空按「不可用」处理（最保守）：导航项会消失而不是错误显示。
+     * 注意 capCan 的**管理层分支**：服务端已算好的值优先，本地表缺失时才按「管理层可读」兜底
+     * —— 这条兜底只为网络抖动时不至于把管理员自己的入口也一并摘掉。 */
     window.PrivHub.loadCap = async () => {
       if (!AUTH.user) { window.PrivHub.cap.levels = {}; window.PrivHub.cap.loaded = false; return }
-      window.PrivHub.cap.levels = {}
-      window.PrivHub.cap.loaded = false
+      try {
+        const r = await api('/privhub/api/cap/me')
+        window.PrivHub.cap.levels = (r && r.ok && r.levels) ? r.levels : {}
+        window.PrivHub.cap.loaded = !!(r && r.ok)
+      } catch {
+        window.PrivHub.cap.levels = {}
+        window.PrivHub.cap.loaded = false
+      }
     }
     /* 拉开关表 + 按开关重算图标栏（登录后/恢复登录后调用）。 */
     window.PrivHub.refreshCaps = async () => { await window.PrivHub.loadCap(); window.PrivHub.loadBarItems() }
@@ -2361,6 +2369,13 @@
               </div>
               <!-- 文件面板（F07 files-explorer 提供） -->
               <component v-for="c in slotComps.panel" :is="c" :key="c.name" v-else-if="nav.activeView === 'files' && slotComps.panel && slotComps.panel.length"></component>
+              <!-- 遗留视图（search/kg/rag/wiki/tags/template/refcheck）：provider 已被裁剪，
+                   但 setActiveView 仍可达（旧书签/程序化跳转）。统一空态，避免落到最后的「文件面板加载中…」。 -->
+              <div v-else-if="['search','kg','rag','wiki','tags','template','refcheck'].indexOf(nav.activeView) >= 0" class="main-welcome">
+                <div class="big">该功能暂未开放</div>
+                <div style="font-size:12px">{{ nav.activeView }} 视图的界面组件当前未提供；后续开放时间以系统内公告为准。</div>
+                <button class="btn btn-primary" style="width:auto" @click="nav.setActiveView('files')">返回文件视图</button>
+              </div>
               <!-- 兜底：不再无限「加载中」。插件加载失败时给出可见原因与重试入口，
                    否则用户只会看到一个永远转不完的加载提示。 -->
               <div v-else class="main-welcome">

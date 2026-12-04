@@ -1,0 +1,307 @@
+{
+  "A1_login": {
+    "签发密钥": false,
+    "后续开放": false,
+    "开放时间口径": true,
+    "有agent前缀": true,
+    "正文": "私域枢纽\n公司内部文件管理系统\n用户名\n密码\n登 录\n没有账号？申请注册\n智能体 / 自动化接入：请求头带 X-Agent-Key，端点前缀 /privhub/api/agent/v1/。 具体开放时间以系统内公告为准。"
+  },
+  "A1_sidebar_agent": {
+    "后续开放": true,
+    "签发密钥": false,
+    "接口路径不存在": false,
+    "正在加载": false,
+    "片段": "▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\nA项目\nB项目\n公共\n＋\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n📊\n项目总览\n🗂\n我的\n🔌\n智能体接入\n控制区 · 管\n🛡\n管理控制台\nadmin\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n📊\n总览\n›\n智能体接入\n总览\n🔌 智能体接入\n智能体接入功能后续开放，当前暂不可用。\n关 闭"
+  },
+  "A2": {
+    "功能权限": {
+      "clicked": true,
+      "已停用": true,
+      "后续开放": true,
+      "落回概览": false,
+      "片段": "▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\nA项目\nB项目\n公共\n＋\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n📊\n项目总览\n🗂\n我的\n🔌\n智能体接入\n控制区 · 管\n🛡\n管理控制台\nadmin\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n☰\n«\n管理控制台\n/\n用户与权限\n/\n功能权限\n🔍\n?\n↻\n← 返回文件\n📊\n概览\n📊\n管理概览\n👥\n用户与权限\n👥\n用户管理\n📁\n项目权限\n🔒\nACL 规则\n🔐\n功能权限\n已停用\n🔌\n智能体密钥\n− 收起\n🗂️\n内容治理\n🏷️\n标签管理\n已停用\n🗑️\n回收站\n📄\n模板管理\n已停用\n🔗\n发布链接\n− 收起\n⚙️\n系统运维\n🗄️\n存储\n⚙️\n系统设置\n🧾\n审计日志\n📶\n状态看板\n🪝\nWebhook 订阅\n⬆️\n系统更新\n💾\n自动备份\n🧬\n存储运维（超管）\n🩺\n系统自检\n💧\n水印配置\n已停用\n− 收起\n🚫\n「功能权限」已停用\n功能权限开关已停用，后续开放时间以系统内公告为准。"
+    },
+    "标签管理": {
+      "clicked": true,
+      "已停用": true,
+      "后续开放": true,
+      "落回概览": false,
+      "片段": "▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\nA项目\nB项目\n公共\n＋\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n📊\n项目总览\n🗂\n我的\n🔌\n智能体接入\n控制区 · 管\n🛡\n管理控制台\nadmin\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n☰\n«\n管理控制台\n/\n内容治理\n/\n标签管理\n🔍\n?\n↻\n← 返回文件\n📊\n概览\n📊\n管理概览\n👥\n用户与权限\n👥\n用户管理\n📁\n项目权限\n🔒\nACL 规则\n🔐\n功能权限\n已停用\n🔌\n智能体密钥\n− 收起\n🗂️\n内容治理\n🏷️\n标签管理\n已停用\n🗑️\n回收站\n📄\n模板管理\n已停用\n🔗\n发布链接\n− 收起\n⚙️\n系统运维\n🗄️\n存储\n⚙️\n系统设置\n🧾\n审计日志\n📶\n状态看板\n🪝\nWebhook 订阅\n⬆️\n系统更新\n💾\n自动备份\n🧬\n存储运维（超管）\n🩺\n系统自检\n💧\n水印配置\n已停用\n− 收起\n🚫\n「标签管理」已停用\n标签管理已停用，相关能力由知识域承载。后续开放时间以系统内公告为准。"
+    },
+    "模板管理": {
+      "clicked": true,
+      "已停用": true,
+      "后续开放": true,
+      "落回概览": false,
+      "片段": "▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\nA项目\nB项目\n公共\n＋\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n📊\n项目总览\n🗂\n我的\n🔌\n智能体接入\n控制区 · 管\n🛡\n管理控制台\nadmin\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n☰\n«\n管理控制台\n/\n内容治理\n/\n模板管理\n🔍\n?\n↻\n← 返回文件\n📊\n概览\n📊\n管理概览\n👥\n用户与权限\n👥\n用户管理\n📁\n项目权限\n🔒\nACL 规则\n🔐\n功能权限\n已停用\n🔌\n智能体密钥\n− 收起\n🗂️\n内容治理\n🏷️\n标签管理\n已停用\n🗑️\n回收站\n📄\n模板管理\n已停用\n🔗\n发布链接\n− 收起\n⚙️\n系统运维\n🗄️\n存储\n⚙️\n系统设置\n🧾\n审计日志\n📶\n状态看板\n🪝\nWebhook 订阅\n⬆️\n系统更新\n💾\n自动备份\n🧬\n存储运维（超管）\n🩺\n系统自检\n💧\n水印配置\n已停用\n− 收起\n🚫\n「模板管理」已停用\n模板管理已停用，相关能力由知识域承载。后续开放时间以系统内公告为准。"
+    }
+  },
+  "A10": {
+    "clicked": true,
+    "已停用": true,
+    "空白页": false,
+    "片段": "▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\nA项目\nB项目\n公共\n＋\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n📊\n项目总览\n🗂\n我的\n🔌\n智能体接入\n控制区 · 管\n🛡\n管理控制台\nadmin\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n☰\n«\n管理控制台\n/\n系统运维\n/\n水印配置\n🔍\n?\n↻\n← 返回文件\n📊\n概览\n📊\n管理概览\n👥\n用户与权限\n👥\n用户管理\n📁\n项目权限\n🔒\nACL 规则\n🔐\n功能权限\n已停用\n🔌\n智能体密钥\n− 收起\n🗂️\n内容治理\n🏷️\n标签管理\n已停用\n🗑️\n回收站\n📄\n模板管理\n已停用\n🔗\n发布链接\n− 收起\n⚙️\n系统运维\n🗄️\n存储\n⚙️\n系统设置\n🧾\n审计日志\n📶\n状态看板\n🪝\nWebhook 订阅\n⬆️\n系统更新\n💾\n自动备份\n🧬\n存储运维（超管）\n🩺\n系统自检\n💧\n水印配置\n已停用\n− 收起\n🚫\n「水印配置」已停用\n水印功能已停用，旧链接保留仅作兼容；当前没有可用的水印配置。"
+  },
+  "A9_initial": {
+    "report_visible": true,
+    "对账时间": false,
+    "上次结果": false,
+    "重新检查": true,
+    "片段": "系统自检\n🔍\n?\n↻\n← 返回文件\n📊\n概览\n📊\n管理概览\n👥\n用户与权限\n👥\n用户管理\n📁\n项目权限\n🔒\nACL 规则\n🔐\n功能权限\n已停用\n🔌\n智能体密钥\n− 收起\n🗂️\n内容治理\n🏷️\n标签管理\n已停用\n🗑️\n回收站\n📄\n模板管理\n已停用\n🔗\n发布链接\n− 收起\n⚙️\n系统运维\n🗄️\n存储\n⚙️\n系统设置\n🧾\n审计日志\n📶\n状态看板\n🪝\nWebhook 订阅\n⬆️\n系统更新\n💾\n自动备份\n🧬\n存储运维（超管）\n🩺\n系统自检\n💧\n水印配置\n已停用\n− 收起\n🩺 系统自检\n2 项需要关注，其中 1 项可一键修复\n重新检查\n📋 检查项\n❌\n索引 ↔ 池 一致性\n一键修复\n有 1 个索引条目指向的物理文件已不存在（页面能看见但打开会 404）\n· 公共/G20BC_plain_1795769759585.txt\n处置建议：可自动修复：把这些条目从索引里摘除（字节已经不在了，无法恢复）。\n⚠️\nnginx 直读链路\n未安装 nginx，且当前是直连模式（文件由 Node 转发）\n处置建议：需要 nginx 直读时，把 nginx 解压到 runtime/nginx/。\n✅\n主索引可用性\n索引正常：1 个文件、0 个目录\n✅\n池内孤儿文件\n池内 0 个文件全部有索引引用\n✅\n老库来源可达性\n没有待迁移的老库条目\n✅\n文件库加密模式\n文件库明文模式已开启（系统 JSON 与审计记录仍加密）\n✅\n密钥可用性\n密钥来自 data/secret.key，请确保它与数据一起备份\n✅\n回收站一致性\n回收站为空\n✅\n直读 MIME 类型表\nMIME 表 33 项，nginx types{}覆盖全部声明，直读类型正确\n自检是只读的，随时可以跑，不会改动任何文件。 「一键修复」只在能确定安全时出现，每项都会告诉你它做了什么、影响多少条。\n这里查的是索引与磁盘的不一致 —— 扁平存储下这类问题不会让服务起不来， 只会让某个具体文件打不开，所以必须主动扫出来。\n⚠️ 自检是兜底，不是保险：真正的可靠性来自写入路径本身的严谨（原子落盘、索引与磁盘同步变更）。"
+  },
+  "A9_after_recheck": {
+    "report_visible": true,
+    "重新检查": true,
+    "片段": "系统自检\n🔍\n?\n↻\n← 返回文件\n📊\n概览\n📊\n管理概览\n👥\n用户与权限\n👥\n用户管理\n📁\n项目权限\n🔒\nACL 规则\n🔐\n功能权限\n已停用\n🔌\n智能体密钥\n− 收起\n🗂️\n内容治理\n🏷️\n标签管理\n已停用\n🗑️\n回收站\n📄\n模板管理\n已停用\n🔗\n发布链接\n− 收起\n⚙️\n系统运维\n🗄️\n存储\n⚙️\n系统设置\n🧾\n审计日志\n📶\n状态看板\n🪝\nWebhook 订阅\n⬆️\n系统更新\n💾\n自动备份\n🧬\n存储运维（超管）\n🩺\n系统自检\n💧\n水印配置\n已停用\n− 收起\n🩺 系统自检\n2 项需要关注，其中 1 项可一键修复\n重新检查\n📋 检查项\n❌\n索引 ↔ 池 一致性\n一键修复\n有 1 个索引条目指向的物理文件已不存在（页面能看见但打开会 404）\n· 公共/G20BC_plain_1795769759585.txt\n处置建议：可自动修复：把这些条目从索引里摘除（字节已经不在了，无法恢复）。\n⚠️\nnginx 直读链路\n未安装 nginx，且当前是直连模式（文件由 Node 转发）\n处置建议：需要 nginx 直读时，把 nginx 解压到 runtime/nginx/。\n✅\n主索引可用性\n索引正常：1 个文件、0 个目录\n✅\n池内孤儿文件\n池内 0 个文件全部有索引引用\n✅\n老库来源可达性\n没有待迁移的老库条目\n✅\n文件库加密模式\n文件库明文模式已开启（系统 JSON 与审计记录仍加密）\n✅\n密钥可用性\n密钥来自 data/secret.key，请确保它与数据一起备份\n✅\n回收站一致性\n回收站为空\n✅\n直读 MIME 类型表\nMIME 表 33 项，nginx types{}覆盖全部声明，直读类型正确\n自检是只读的，随时可以跑，不会改动任何文件。 「一键修复」只在能确定安全时出现，每项都会告诉你它做了什么、影响多少条。\n这里查的是索引与磁盘的不一致 —— 扁平存储下这类问题不会让服务起不来， 只会让某个具体文件打不开，所以必须主动扫出来。\n⚠️ 自检是兜底，不是保险：真正的可靠性来自写入路径本身的严谨（原子落盘、索引与磁盘同步变更）。"
+  },
+  "A7_firstscreen": {
+    "面板A": true,
+    "面板B": true,
+    "预览候选按钮": 4,
+    "片段": "存储运维（超管）\n🔍\n?\n↻\n← 返回文件\n📊\n概览\n📊\n管理概览\n👥\n用户与权限\n👥\n用户管理\n📁\n项目权限\n🔒\nACL 规则\n🔐\n功能权限\n已停用\n🔌\n智能体密钥\n− 收起\n🗂️\n内容治理\n🏷️\n标签管理\n已停用\n🗑️\n回收站\n📄\n模板管理\n已停用\n🔗\n发布链接\n− 收起\n⚙️\n系统运维\n🗄️\n存储\n⚙️\n系统设置\n🧾\n审计日志\n📶\n状态看板\n🪝\nWebhook 订阅\n⬆️\n系统更新\n💾\n自动备份\n🧬\n存储运维（超管）\n🩺\n系统自检\n💧\n水印配置\n已停用\n− 收起\n🧬 面板 A · 扫描登记（数据源：storeinfo/entries + status；只登记不搬字节）\n空闲\n对选定卷做全量扫描登记：递归扫出卷上实际存在的全部文件（含个人空间条目，仅本页可见）， 按实际存储位置登记进主索引并写入 physicalPath 快照。扫描只登记、不搬字节。\n扫描卷\n默认库根\n主库（系统） — G:\\program\\dsh-SQL\\privhub\\.testroot-g20bc\\data-files\n扫描登记\n一键扫描+建库+搬移（旧入口·只扫描）\n✅ 先扫描登记、再单独发起搬移：本面板只做登记（\"扫到并登记了什么\"见下方 entries 清单）； 要搬哪些请到下方「物理搬移」点「预览候选」核对。\n该卷登记统计：条目 1 · 路径漂移 0 · 抽样 1 条中密文 0\n该卷还没有扫描结果：点「扫描登记」开始。\n口径：这里是「这次扫到并登记了什么」（status.scanned 只数文件、created+updated 含目录行，两者不等）； 与下方搬移候选不是同一个集合，请勿混用（190/213/444/642 各有口径）。\n文件清单（不含已删除/目录行；共 0 条 · 本页 0 条 · 第 0–0 条） 刷新清单\n清单为空：先「扫描登记」或点「刷新清单」。\n上一页\n第 0 页 / 共 1 页（每页 100 条）\n下一页\n🚚 面板 B · 物理搬移（数据源：move-preview 候选 + move/move-status；只搬勾选条目）\n空闲\n超管操作：先「预览候选」核对要搬什么，再勾选条目单独发起搬移（先扫描登记、再单独发起搬移）。 前端始终传 ids = 勾选条目，只搬勾选的，不搬全库；可选解密 / 加密 / 保持不变。\n源范围（筛选要搬谁）\n按项目 + 按条目勾选（先预览候选再勾选；不加批次号字段）\n包含个人空间条目（超管全库操作语义保留；不勾则只搬项目文件）\n目标卷（搬到哪里）—— 物理搬移的目标\n当前选择：默认库根\n默认库根\n主库（系统） — G:\\program\\dsh-SQL\\privhub\\.testroot-g20bc\\data-files\n加密形态\n解密成明文\n加密成密文\n保持不变\n保持不变：源是密文就仍密文、源是明文就仍明文，原样字节复制"
+  },
+  "A7_preview": {
+    "候选": true,
+    "片段": "候选」核对。\n该卷登记统计：条目 1 · 路径漂移 0 · 抽样 1 条中密文 0\n该卷还没有扫描结果：点「扫描登记」开始。\n口径：这里是「这次扫到并登记了什么」（status.scanned 只数文件、created+updated 含目录行，两者不等）； 与下方搬移候选不是同一个集合，请勿混用（190/213/444/642 各有口径）。\n文件清单（不含已删除/目录行；共 0 条 · 本页 0 条 · 第 0–0 条） 刷新清单\n清单为空：先「扫描登记」或点「刷新清单」。\n上一页\n第 0 页 / 共 1 页（每页 100 条）\n下一页\n🚚 面板 B · 物理搬移（数据源：move-preview 候选 + move/move-status；只搬勾选条目）\n空闲\n超管操作：先「预览候选」核对要搬什么，再勾选条目单独发起搬移（先扫描登记、再单独发起搬移）。 前端始终传 ids = 勾选条目，只搬勾选的，不搬全库；可选解密 / 加密 / 保持不变。\n源范围（筛选要搬谁）\n按项目 + 按条目勾选（先预览候选再勾选；不加批次号字段）\n包含个人空间条目（超管全库操作语义保留；不勾则只搬项目文件）\n目标卷（搬到哪里）—— 物理搬移的目标\n当前选择：默认库根\n默认库根\n主库（系统） — G:\\program\\dsh-SQL\\privhub\\.testroot-g20bc\\data-files\n加密形态\n解密成明文\n加密成密文\n保持不变\n保持不变：源是密文就仍密文、源是明文就仍明文，原样字节复制。\n搬完删除源文件（真正的移动；不勾则保留源，可回退）\n搬完把默认写入卷切到目标卷（实现程序与库分离，新文件直接落新盘）\n口径：这里是「要搬什么」（GET /storeops/move-preview 的候选明细，P-RESOLVE 逐条定位）， 与面板 A 的 entries 清单不是同一集合；候选可含 movable / dangling / orphan-failure，排除项单列。\n预览候选\n全选可搬移\n清空勾选\n已勾选 0 条\n开始搬移（仅勾选 0 条）"
+  },
+  "A12_update": {
+    "当前版本3.7.0": false,
+    "残留3.7.1": false,
+    "直连": true,
+    "片段": "系统更新\n🔍\n?\n↻\n← 返回文件\n📊\n概览\n📊\n管理概览\n👥\n用户与权限\n👥\n用户管理\n📁\n项目权限\n🔒\nACL 规则\n🔐\n功能权限\n已停用\n🔌\n智能体密钥\n− 收起\n🗂️\n内容治理\n🏷️\n标签管理\n已停用\n🗑️\n回收站\n📄\n模板管理\n已停用\n🔗\n发布链接\n− 收起\n⚙️\n系统运维\n🗄️\n存储\n⚙️\n系统设置\n🧾\n审计日志\n📶\n状态看板\n🪝\nWebhook 订阅\n⬆️\n系统更新\n💾\n自动备份\n🧬\n存储运维（超管）\n🩺\n系统自检\n💧\n水印配置\n已停用\n− 收起\n系统更新\n当前版本 unknown\n刷新状态\n当前不是蓝绿部署\n当前是单进程直连模式（没有蓝绿控制层），一键更新仅在 start-runtime.bat 蓝绿部署下可用。\n单进程模式下仍可手动更新：在 privhub 目录执行 node runtime\\update.mjs apply，然后重启进程。"
+  },
+  "A12_about": {
+    "有关于": true,
+    "残留3.7.1": false,
+    "版本3.7.0": false,
+    "片段": "关于\n单进程直连\nPrivHub vunknown\n· 已运行 2 分钟\n服务器地址：http://127.0.0.1:3190\n关 闭"
+  },
+  "_LOGS": [
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-auth [auth]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-shell [project-tabs, user-area, app-iconbar, welcome, layer-bar, project-nav, me-view, app-rail, project-head, fav-view, settings, admin-settings, agent-view]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-admin [admin]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-admin-acl [acl]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-admin-audit-panel [audit]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-admin-console [admin-console]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-auth [auth]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-breadcrumb [layer-bar]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-files-edit-md [md-editor]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-files-explorer-v3 [tree, panel, preview, user-area, upload, upload-queue, transform]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-files-office [office-editor]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-files-upload []"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-files-upload-queue []"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-shell [project-tabs, user-area, app-iconbar, welcome, layer-bar, project-nav, me-view, app-rail, project-head, fav-view, settings, admin-settings, agent-view]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-shell-home [home]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-store-ops [admin-storeops]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-task-board [taskboard-view]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-task-calendar [calendar-view]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-trash-ui [trash-view, admin-trash]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-update [admin-update]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-webhook [admin-webhook]"
+    ]
+  ],
+  "_API": [
+    [
+      200,
+      "_version",
+      "{\"ok\": true, \"version\": \"3.7.0\", \"switchedAt\": null, \"ready\": true, \"managed\": false}"
+    ],
+    [
+      200,
+      "api/shell/manifest",
+      "{\"ok\": true, \"manifests\": [{\"id\": \"privhub-auth\", \"title\": \"认证\", \"icon\": \"🔐\", \"description\": \"登录 / 注册 / 会话（认证系统）\", \"slots\": [\"auth\"], \"entry\": \"/privhub-plugins/privhub-auth/index.js\"}, {\"id\": \"privhub-shell\", \"title\": \"骨架\", \"icon\": \"🏠\", \"description\": \"页面骨架与层级导航：层级条（你在哪一层）+ 项目层固定四 tab（看板/任务/日程/文件）与"
+    ],
+    [
+      200,
+      "api/login",
+      "{\"ok\": true, \"token\": \"d008dd0865fc992d6f6c3446671867437d57890089285b69\", \"user\": {\"username\": \"admin\", \"displayName\": \"系统管理员\", \"role\": \"sys_admin\", \"projects\": [], \"personalDir\": null}}"
+    ],
+    [
+      200,
+      "api/settings",
+      "{\"ok\": true, \"settings\": {\"theme\": \"light\", \"defaultView\": \"grid\", \"maxUploadMB\": 0, \"allowSelfRegister\": true, \"plainStorage\": false, \"dataFilesDir\": \"\", \"publicLinkDir\": \"\", \"tempUploadDir\": \"\", \"trashRetentionDays\": 30, \"backupKeepCount\": 7, \"backupIntervalMin\": 60}, \"restartRequired\": [], \"effec"
+    ],
+    [
+      200,
+      "api/shell/manifest",
+      "{\"ok\": true, \"manifests\": [{\"id\": \"privhub-admin\", \"title\": \"管理\", \"icon\": \"👥\", \"description\": \"用户 / 角色 / 项目权限管理（权限系统）\", \"slots\": [\"admin\"], \"entry\": \"/privhub-plugins/privhub-admin/index.js\", \"barItems\": [{\"icon\": \"👥\", \"title\": \"用户管理\", \"slot\": \"admin-nav\", \"view\": \"admin\", \"capFeature\": \"admin.users"
+    ],
+    [
+      200,
+      "api/recent",
+      "{\"ok\": true, \"recent\": []}"
+    ],
+    [
+      200,
+      "api/breadcrumb?project=&path=",
+      "[{\"level\": \"overview\", \"name\": \"总览\", \"route\": \"/overview\"}]"
+    ],
+    [
+      200,
+      "api/trash-list",
+      "{\"ok\": true, \"trash\": [], \"source\": \"physical\"}"
+    ],
+    [
+      200,
+      "api/projects",
+      "{\"ok\": true, \"projects\": [\"A项目\", \"B项目\", \"公共\"]}"
+    ],
+    [
+      200,
+      "api/recent",
+      "{\"ok\": true, \"recent\": []}"
+    ],
+    [
+      200,
+      "api/favorites",
+      "{\"ok\": true, \"favorites\": []}"
+    ],
+    [
+      200,
+      "api/dashboard/overview",
+      "{\"ok\": true, \"projects\": [{\"project\": \"A项目\", \"hasBoard\": false, \"total\": 0, \"doneCount\": 0, \"percent\": null, \"buckets\": {\"todo\": 0, \"doing\": 0, \"review\": 0, \"done\": 0}, \"blockers\": 0, \"reasons\": [], \"node\": \"\", \"members\": 1, \"files\": 0, \"bytesText\": \"0 B\", \"dueAt\": null, \"health\": \"normal\", \"updated"
+    ],
+    [
+      200,
+      "api/acl/rules",
+      "{\"ok\": true, \"rules\": []}"
+    ],
+    [
+      200,
+      "api/admin/users?limit=1",
+      "{\"ok\": true, \"users\": [{\"username\": \"admin\", \"displayName\": \"系统管理员\", \"role\": \"system_admin\", \"projects\": [], \"hasPersonalSpace\": false}], \"total\": 2, \"allProjects\": [\"A项目\", \"B项目\", \"公共\"]}"
+    ],
+    [
+      200,
+      "api/trash-list",
+      "{\"ok\": true, \"trash\": [], \"source\": \"physical\"}"
+    ],
+    [
+      200,
+      "api/projects",
+      "{\"ok\": true, \"projects\": [\"A项目\", \"B项目\", \"公共\"]}"
+    ],
+    [
+      200,
+      "api/volumes/list",
+      "{\"ok\": true, \"volumes\": [{\"id\": \"V0000000000000000000000000000000\", \"label\": \"主库（系统）\", \"root\": \"G:\\\\program\\\\dsh-SQL\\\\privhub\\\\.testroot-g20bc\\\\data-files\", \"role\": \"any\", \"highWatermark\": 5, \"enabled\": true, \"createdAt\": 1796204319871, \"note\": \"系统自动识别：本实例的文件库根（数据即在这里）\", \"stat\": {\"online\": true, \"to"
+    ],
+    [
+      200,
+      "api/audit?limit=5",
+      "{\"ok\": true, \"entries\": [{\"user\": \"admin\", \"action\": \"ledger:query\", \"target\": \"audit\", \"detail\": \"{\\\"limit\\\":5}\", \"source\": \"plugin\", \"kind\": \"entry\", \"id\": \"emx5xp8je_fcc5908b\", \"at\": 1796204362874}, {\"user\": \"admin\", \"action\": \"ledger:query\", \"target\": \"audit\", \"detail\": \"{\\\"limit\\\":5}\", \"source\""
+    ],
+    [
+      200,
+      "api/audit/stats",
+      "{\"ok\": true, \"entries\": 119, \"badBlocks\": 0, \"unreadable\": false, \"file\": \"G:\\\\program\\\\dsh-SQL\\\\privhub\\\\.testroot-g20bc\\\\data\\\\audit.jsonl\", \"totalBlocks\": 119, \"trailingBytes\": 0, \"healthy\": true, \"jobs\": {\"open\": 32, \"closed\": 32, \"incomplete\": 0, \"badBlocks\": 0}, \"atoms\": {\"total\": 143, \"badBlo"
+    ],
+    [
+      200,
+      "api/doctor/check",
+      "{\"ok\": false, \"generatedAt\": 1796204490370, \"problems\": 2, \"fixableCount\": 1, \"checks\": [{\"id\": \"fileindex\", \"title\": \"主索引可用性\", \"fixable\": false, \"ms\": 0, \"status\": \"ok\", \"detail\": \"索引正常：1 个文件、0 个目录\"}, {\"id\": \"index-pool\", \"title\": \"索引 ↔ 池 一致性\", \"fixable\": true, \"ms\": 0, \"status\": \"error\", \"detail\":"
+    ],
+    [
+      200,
+      "api/doctor/check",
+      "{\"ok\": false, \"generatedAt\": 1796204492265, \"problems\": 2, \"fixableCount\": 1, \"checks\": [{\"id\": \"fileindex\", \"title\": \"主索引可用性\", \"fixable\": false, \"ms\": 0, \"status\": \"ok\", \"detail\": \"索引正常：1 个文件、0 个目录\"}, {\"id\": \"index-pool\", \"title\": \"索引 ↔ 池 一致性\", \"fixable\": true, \"ms\": 1, \"status\": \"error\", \"detail\":"
+    ],
+    [
+      200,
+      "api/volumes/list",
+      "{\"ok\": true, \"volumes\": [{\"id\": \"V0000000000000000000000000000000\", \"label\": \"主库（系统）\", \"root\": \"G:\\\\program\\\\dsh-SQL\\\\privhub\\\\.testroot-g20bc\\\\data-files\", \"role\": \"any\", \"highWatermark\": 5, \"enabled\": true, \"createdAt\": 1796204319871, \"note\": \"系统自动识别：本实例的文件库根（数据即在这里）\", \"stat\": {\"online\": true, \"to"
+    ],
+    [
+      200,
+      "api/storeinfo/status?volumeId=",
+      "{\"ok\": true, \"volumeId\": null, \"entries\": 1, \"pathDrift\": 0, \"sampledEncrypted\": 0, \"sampled\": 1, \"run\": {\"running\": false, \"cancelRequested\": false, \"lastError\": \"\", \"lastResult\": null, \"lastVolumeId\": null}}"
+    ],
+    [
+      200,
+      "api/update/status",
+      "{\"ok\": true, \"managed\": false, \"current\": \"unknown\", \"reason\": \"当前是单进程直连模式（没有蓝绿控制层），一键更新仅在 start-runtime.bat 蓝绿部署下可用。\"}"
+    ],
+    [
+      200,
+      "api/breadcrumb?project=&path=",
+      "[{\"level\": \"overview\", \"name\": \"总览\", \"route\": \"/overview\"}]"
+    ],
+    [
+      200,
+      "api/settings",
+      "{\"ok\": true, \"settings\": {\"theme\": \"light\", \"defaultView\": \"grid\", \"maxUploadMB\": 0, \"allowSelfRegister\": true, \"plainStorage\": false, \"dataFilesDir\": \"\", \"publicLinkDir\": \"\", \"tempUploadDir\": \"\", \"trashRetentionDays\": 30, \"backupKeepCount\": 7, \"backupIntervalMin\": 60}, \"restartRequired\": [], \"effec"
+    ],
+    [
+      200,
+      "api/health",
+      "{\"ok\": true, \"service\": \"privhub\", \"version\": \"3.7.0\", \"pid\": 25912, \"slot\": null, \"frozen\": false, \"writesInFlight\": 0, \"standby\": false, \"capabilities\": [\"freeze\", \"reload-state\", \"standby\", \"activate\", \"session-check\", \"store-check\"], \"uptimeSeconds\": 179, \"agent\": {\"header\": \"X-Agent-Key\", \"base"
+    ],
+    [
+      200,
+      "api/update/about",
+      "{\"ok\": true, \"current\": \"unknown\", \"managed\": false, \"deployment\": \"单进程直连\", \"slots\": [], \"note\": \"\", \"switchedAt\": null, \"history\": []}"
+    ]
+  ]
+}

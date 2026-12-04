@@ -1,0 +1,43 @@
+{
+  "manifest_calls": 2,
+  "clicked": true,
+  "后续开放": true,
+  "签发密钥": false,
+  "接口路径不存在": false,
+  "正在加载": false,
+  "片段": "▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\nA项目\nB项目\n公共\n＋\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n📊\n项目总览\n🗂\n我的\n🔌\n智能体接入\n控制区 · 管\n🛡\n管理控制台\nadmin\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n☰\n«\n管理控制台\n/\n用户与权限\n/\n智能体密钥\n🔍\n?\n↻\n← 返回文件\n📊\n概览\n📊\n管理概览\n👥\n用户与权限\n👥\n用户管理\n📁\n项目权限\n🔒\nACL 规则\n🔐\n功能权限\n已停用\n🔌\n智能体密钥\n− 收起\n🗂️\n内容治理\n🏷️\n标签管理\n已停用\n🗑️\n回收站\n📄\n模板管理\n已停用\n🔗\n发布链接\n− 收起\n⚙️\n系统运维\n🗄️\n存储\n⚙️\n系统设置\n🧾\n审计日志\n📶\n状态看板\n🪝\nWebhook 订阅\n⬆️\n系统更新\n💾\n自动备份\n🧬\n存储运维（超管）\n🩺\n系统自检\n💧\n水印配置\n已停用\n− 收起\n🔌 智能体接入\n智能体接入功能后续开放，当前暂不可用。",
+  "_LOGS": [
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-shell [project-tabs, user-area, app-iconbar, welcome, layer-bar, project-nav, me-view, app-rail, project-head, fav-view, settings, admin-settings, agent-view]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-shell-home [home]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-store-ops [admin-storeops]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-task-board [taskboard-view]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-task-calendar [calendar-view]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-trash-ui [trash-view, admin-trash]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-update [admin-update]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-webhook [admin-webhook]"
+    ]
+  ]
+}

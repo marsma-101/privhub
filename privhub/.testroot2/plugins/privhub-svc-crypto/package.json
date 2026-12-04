@@ -1,0 +1,19 @@
+{
+  "name": "privhub-svc-crypto",
+  "description": "PrivHub I6 加解密机：PHENC1 原子算法（encrypt/decrypt/md5）+ 项目级密钥管理（导出/重置二次确认+I4 记账）",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "src/index.ts",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.1",
+    "@deepseek-ai/schemastery": "^1.0.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0"
+  }
+}

@@ -1,0 +1,429 @@
+/**
+ * privhub-g20-migration —— G20 闲时渐进迁移 · 第一步：只读 dry-run 扫描。
+ *
+ * ## 本单是什么 / 不是什么
+ *
+ * 本文件保留 G20-A 的只读 dry-run 扫描（§7.2 三条规则挑候选，先出清单给人看）；
+ * G20-B（单文件收编原子）+ G20-C（闲时调度 + 背压）由 ./migration.ts 扩展实现，
+ * 在本文件 apply() 末尾接同一套 guard 挂路由。A 的扫描判定逻辑一行未改。
+ *
+ * ## 为什么"复用孤儿判定"不是直接调 `reconcile()`
+ *
+ * 工单 A-06 要求复用 I3.reconcile 的 orphan 口径（`index-api.ts:424-429`）：
+ * 盘上一个物理名，索引里没有条目引用它 → orphan。判据是**物理名集合的差集**。
+ * 但 `reconcile()` 本体在 `index-api.ts:388-437` 里会调 `ledger.jobOpen/jobAtom/jobClose`
+ * 和 `this.emit('job:closed')` —— 那是写 I4 账本，违反本单"一字节都不动"的硬约束。
+ * 因此这里**照抄判据**（同一份 `fi.all()` 取物理名集合，同样的 `physical_name ?? physicalId`
+ * 口径），不调 reconcile 本体。口径一致，副作用为零。
+ *
+ * ## 候选三类（§7.2；一个文件可同时命中多类）
+ *
+ * 1. `legacy-unindexed`：物理名是老格式（32 位 hex / 旧 3 位 hex M 名）且不在 I3 索引 → 未入库孤儿
+ * 2. `encrypted`：`PHENC1\0\x01` 头 → 需经 I6 解密后重入
+ * 3. `nested-path`：不在池根第一层（tiered 子目录 / 项目子目录）→ 需平铺到 .pool
+ *
+ * ## 契约（G20-A 派单 §6）
+ *
+ * - 服务一律走 `ctx.reflect.get`（L3 自动发现的插件在 core 之后挂载，但仍不静默依赖 inject）
+ * - 路由：`ctx.privhub.route(path, handler, label)`（core·PrivHubStore.route，含冻结闸与 label 账目）
+ * - 鉴权：`privhub.requireUser(req,res)` + `roleAtLeast(u.role,'system_admin')`（core 里角色名是 system_admin，
+ *   工单里的 sys_admin 是简写）
+ * - 返回：`{ ok, ... }` JSON，与现有插件同款
+ *
+ *
+ * 路由一览（全部系统管理员）：
+ *   A（只读）：GET /scan  /status  /candidates
+ *   B+C（写）：POST /prepare（灌入 A 的候选）/execute（单个或批量）/retry
+ *             POST /start  /pause  /resume  /tick（受控回调钩子）
+ *             GET|POST /state  /config（GET 读，POST 改策略）
+ *
+ * @module privhub-g20-migration
+ */
+
+import type { Context } from '@deepseek-ai/cordis'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { open as fsOpen, readdir as fsReaddir, stat as fsStat } from 'node:fs/promises'
+import { join, resolve as resolvePath, relative } from 'node:path'
+import { json, roleAtLeast } from '../../privhub-core/src/index'
+import { msgOf } from '../../privhub-core/src/json-store'
+import { MigrationEngine } from './migration'
+
+export const name = 'privhub-g20-migration'
+/* 不 inject 具体服务：L3 自动发现装配期就能挂载；依赖全部运行期 reflect 探测，
+ * 缺失时路由给出明确 503，而不是装配失败拖垮整个进程。 */
+export const inject: string[] = []
+
+/* ---------------- 最小服务形状（只声明本单用到的只读方法） ---------------- */
+
+interface IndexEntryLike {
+  physical_name?: unknown
+  physicalId?: unknown
+  isDir?: unknown
+  trashed?: unknown
+}
+
+interface FileIndexLike {
+  all(): readonly IndexEntryLike[]
+  getByPath?(project: string, virtualPath: string): unknown
+  /** 池目录（默认卷）。卷服务可用时由 volumes.poolDirOf 补齐其它卷。 */
+  poolDir?: string
+  /** 文件库根（项目顶层目录所在）。 */
+  dataFiles?: string
+}
+
+interface VolumesLike {
+  roots?(): string[]
+  defaultRoot?: string
+  poolDirOf?(volumeId: string | null | undefined): string
+  list?(): Array<{ id: string; root: string }>
+}
+
+interface PrivhubLike {
+  route(path: string, handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>, label?: string): void
+  requireUser(req: IncomingMessage, res: ServerResponse): { username: string; role: string } | null
+}
+
+function svcOf<T>(ctx: Context, key: string): T | null {
+  try {
+    const r = (ctx as unknown as { reflect?: { get?: (k: string, d?: unknown) => unknown } }).reflect
+    return (r?.get?.(key, false) as T | undefined) ?? null
+  } catch {
+    return null
+  }
+}
+
+/* ---------------- 候选项与统计 ---------------- */
+
+export type CandidateClass = 'legacy-unindexed' | 'encrypted' | 'nested-path'
+
+export interface Candidate {
+  /** 盘上绝对路径（系统管理员可见；是清单的核心信息）。 */
+  path: string
+  /** 物理名（basename）。 */
+  name: string
+  /** 命中的类别，可多个（§7.2：一个文件可命中多类，都要标出来）。 */
+  classes: CandidateClass[]
+  /** 该文件属于哪个扫描根（卷根或默认库根）。 */
+  root: string
+  /** 是否在 .pool 池内。 */
+  inPool: boolean
+  /** 文件大小（字节）。 */
+  size: number
+  /** 扫不出来时的原因（如读头失败），有值则仅作提示，不影响其它类判定。 */
+  note?: string
+}
+
+export interface ScanCounts {
+  legacyUnindexed: number
+  encrypted: number
+  nestedPath: number
+  /** 至少命中一类的文件数（去重）。 */
+  candidatesTotal: number
+  /** 实际扫过的文件数（含非候选）。 */
+  scanned: number
+  /** 读失败（权限/竞态删除等）的文件数。 */
+  errors: number
+}
+
+export interface ScanReport {
+  ok: boolean
+  startedAt: number
+  finishedAt: number
+  roots: string[]
+  counts: ScanCounts
+  candidates: Candidate[]
+}
+
+/** 规整空报告（status API 在未扫描过时返回）。 */
+function emptyReport(): ScanReport {
+  return {
+    ok: true, startedAt: 0, finishedAt: 0, roots: [],
+    counts: { legacyUnindexed: 0, encrypted: 0, nestedPath: 0, candidatesTotal: 0, scanned: 0, errors: 0 },
+    candidates: [],
+  }
+}
+
+/* ---------------- 判定规则（§7.2） ---------------- */
+
+/** §7.2 第 1 条要的"老格式"：32hex 或 M+3hex（新名 M+6base36 不算）。
+ * 与 core.ts / core/index.ts 的 PHYSICAL_ID_RE 三形状口径对应，这里只取老形状那一支。 */
+const LEGACY_NAME_RE = /^(M[0-9]{8}[0-9a-f]{3}|[0-9a-f]{32})$/
+/** PHENC1 头：magic 8 字节 = "PHENC1\0\x01"。 */
+const PHENC1_MAGIC = Buffer.from([0x50, 0x48, 0x45, 0x4e, 0x43, 0x31, 0x00, 0x01])
+
+/** 只读前 8 字节判 PHENC1；绝不整读文件（大卷保护）。 */
+async function hasPhenc1Header(abs: string): Promise<boolean> {
+  const fh = await fsOpen(abs, 'r')
+  try {
+    const head = Buffer.alloc(PHENC1_MAGIC.length)
+    const { bytesRead } = await fh.read(head, 0, head.length, 0)
+    return bytesRead >= PHENC1_MAGIC.length && head.equals(PHENC1_MAGIC)
+  } finally {
+    await fh.close()
+  }
+}
+
+/** 让出事件循环：大卷分批扫描，不长期占用（为 G20-C 背压打基础，本单不实现背压）。 */
+function yieldToLoop(): Promise<void> {
+  return new Promise((r) => setImmediate(r))
+}
+
+/**
+ * 取 I3 索引里全部物理名（**与 reconcile 的 `seen` 同一口径**：`physical_name ?? physicalId`）。
+ * 这是 A-06「复用孤儿判定」的落点：差集判据照抄，但不调 reconcile 本体（它会写 I4 账本）。
+ */
+function indexedPhysicalNames(fi: FileIndexLike): Set<string> {
+  const out = new Set<string>()
+  for (const e of fi.all() ?? []) {
+    if (e.isDir === true || e.trashed === true) continue
+    const name = typeof e.physical_name === 'string' && e.physical_name !== ''
+      ? e.physical_name
+      : (typeof e.physicalId === 'string' ? e.physicalId : '')
+    if (name !== '') out.add(name)
+  }
+  return out
+}
+
+/** 扫描根集合：默认库根 + 各卷根（去重、存在性由 walk 内部兜底）。 */
+function scanRoots(fi: FileIndexLike | null, vols: VolumesLike | null): string[] {
+  const out: string[] = []
+  const push = (p: unknown): void => {
+    if (typeof p !== 'string' || p.trim() === '') return
+    const abs = resolvePath(p)
+    if (!out.includes(abs)) out.push(abs)
+  }
+  push(vols?.defaultRoot)
+  push(fi?.dataFiles)
+  if (vols && typeof vols.roots === 'function') {
+    try { for (const r of vols.roots()) push(r) } catch { /* 卷服务故障不影响默认根扫描 */ }
+  }
+  return out
+}
+
+/** 池目录集合（用于判定 inPool / nested-path）。 */
+function poolDirs(fi: FileIndexLike | null, vols: VolumesLike | null, roots: string[]): string[] {
+  const out: string[] = []
+  const push = (p: unknown): void => {
+    if (typeof p !== 'string' || p.trim() === '') return
+    const abs = resolvePath(p)
+    if (!out.includes(abs)) out.push(abs)
+  }
+  if (vols && typeof vols.poolDirOf === 'function') {
+    try {
+      push(vols.poolDirOf(null))
+      for (const v of vols.list?.() ?? []) push(vols.poolDirOf(v.id))
+    } catch { /* 回落到默认池 */ }
+  }
+  push(fi?.poolDir)
+  for (const r of roots) push(join(r, '.pool'))
+  return out
+}
+
+/** 该文件是否在某个池目录内（含 tiered 子目录）。 */
+function poolOf(abs: string, pools: string[]): string | null {
+  for (const p of pools) {
+    const rel = relative(p, abs)
+    /* rel === '' 表示目录本身就是池根（平层池），必须算在内。 */
+    if ((rel !== '' && rel.startsWith('..')) || rel.includes('\0')) continue
+    return p
+  }
+  return null
+}
+
+/* ---------------- 扫描主逻辑 ---------------- */
+
+const BATCH = 64 // 每 64 个文件让出一次事件循环
+
+interface ScanInternal {
+  candidates: Candidate[]
+  counts: ScanCounts
+  roots: string[]
+}
+
+/**
+ * 执行只读扫描。返回清单 + 三类统计；**不写任何文件/索引/账本**。
+ *
+ * 扫描范围：每个根的 `.pool`（递归，含 tiered 子目录）+ 根下项目目录（非 .pool/.trash/隐藏目录）。
+ * 跳过：符号链接、隐藏目录、`.trash`、`.library-view`（与 fileindex.scanRoot 同口径）。
+ */
+export async function scanCandidates(ctx: Context): Promise<ScanReport> {
+  const startedAt = Date.now()
+  const fi = svcOf<FileIndexLike>(ctx, 'fileindex')
+  const vols = svcOf<VolumesLike>(ctx, 'volumes')
+  const roots = scanRoots(fi, vols)
+  const pools = poolDirs(fi, vols, roots)
+  const indexed = fi ? indexedPhysicalNames(fi) : new Set<string>()
+  const report: ScanInternal = {
+    candidates: [],
+    counts: { legacyUnindexed: 0, encrypted: 0, nestedPath: 0, candidatesTotal: 0, scanned: 0, errors: 0 },
+    roots,
+  }
+
+  let sinceYield = 0
+  /** 扫一个目录（递归）。depth 用于判 nested-path；池根第一层是平层，更深是 tiered。 */
+  const walk = async (dir: string, root: string, poolRoot: string | null, depth: number): Promise<void> => {
+    let ents
+    try {
+      ents = await fsReaddir(dir, { withFileTypes: true })
+    } catch {
+      return // 目录不存在/无权限：跳过（只读扫描绝不因此报错中断）
+    }
+    for (const ent of ents) {
+      if (ent.name.startsWith('.')) continue
+      if (ent.name === '.trash' || ent.name === '.library-view') continue
+      const abs = join(dir, ent.name)
+      if (ent.isSymbolicLink()) continue // 不跟随链接，防止扫出卷根
+      if (ent.isDirectory()) {
+        await walk(abs, root, poolRoot, depth + 1)
+        continue
+      }
+      if (!ent.isFile()) continue
+
+      report.counts.scanned++
+      const c: Candidate = {
+        path: abs,
+        name: ent.name,
+        classes: [],
+        root,
+        inPool: poolRoot !== null,
+        size: 0,
+      }
+
+      /* 类 1：老命名 + 不在索引（复用 reconcile 的 orphan 差集口径）。
+       * 只有物理名形状像老格式且索引里找不到它时才算；新格式名即使不在索引也不在此类
+       * （§7.2 原文限定"老格式"）。 */
+      if (LEGACY_NAME_RE.test(ent.name) && !indexed.has(ent.name)) {
+        c.classes.push('legacy-unindexed')
+      }
+
+      /* 类 2：PHENC1 头（只读前 8 字节） */
+      try {
+        if (await hasPhenc1Header(abs)) c.classes.push('encrypted')
+      } catch (e) {
+        c.note = '读文件头失败：' + msgOf(e)
+      }
+
+      /* 类 3：非平层路径。池内只有第一层（depth=0）算平层；tiered 子目录、项目子目录算非平层。 */
+      if (depth > 0) c.classes.push('nested-path')
+
+      try {
+        const st = await fsStat(abs)
+        c.size = st.size
+      } catch (e) {
+        c.note = c.note ?? ('取文件大小失败：' + msgOf(e))
+      }
+
+      if (c.classes.length > 0) {
+        report.candidates.push(c)
+        if (c.classes.includes('legacy-unindexed')) report.counts.legacyUnindexed++
+        if (c.classes.includes('encrypted')) report.counts.encrypted++
+        if (c.classes.includes('nested-path')) report.counts.nestedPath++
+        report.counts.candidatesTotal++
+      }
+      if (c.note) report.counts.errors++
+
+      if (++sinceYield >= BATCH) {
+        sinceYield = 0
+        await yieldToLoop()
+      }
+    }
+  }
+
+  for (const root of roots) {
+    /* 项目目录：根下第一层非隐藏目录（项目名），排除 .pool/.trash 由 walk 的 startsWith('.') 处理。
+     * 这里直接扫根本身：根下的普通文件（理论上没有）也会被看见；项目目录递归 depth 从 0 起，
+     * 即项目根下的文件算平层（与 legacy 平层布局一致）。 */
+    await walk(root, root, null, 0)
+
+    /* 池目录：递归扫，池根第一层 depth=0（平层），子目录 depth>=1（tiered → 非平层候选）。 */
+    const pr = poolOf(join(root, '.pool'), pools) !== null ? join(root, '.pool') : null
+    if (pr) await walk(pr, root, pr, 0)
+  }
+
+  return {
+    ok: true,
+    startedAt,
+    finishedAt: Date.now(),
+    roots,
+    counts: report.counts,
+    candidates: report.candidates,
+  }
+}
+
+/* ---------------- 装配 ---------------- */
+
+export function apply(ctx: Context): void {
+  let last: ScanReport = emptyReport()
+  let running = false
+
+  /* G20-B+C：收编原子 + 闲时调度引擎（状态载入失败经 status 路由回显，不拖垮装配）。 */
+  const engine = new MigrationEngine(ctx)
+
+  const ph = svcOf<PrivhubLike>(ctx, 'privhub')
+  if (!ph || typeof ph.route !== 'function' || typeof ph.requireUser !== 'function') {
+    console.error('[g20-migration] 未能拿到 privhub 路由/鉴权服务，G20-A 扫描接口不可用（装配顺序异常）')
+    return
+  }
+
+  const guard = (req: IncomingMessage, res: ServerResponse): { username: string; role: string } | null => {
+    const u = ph.requireUser(req, res)
+    if (!u) return null
+    if (!roleAtLeast(u.role, 'system_admin')) {
+      json(res, 403, { ok: false, error: '仅系统管理员可执行迁移扫描' })
+      return null
+    }
+    return u
+  }
+
+  /** dry-run 扫描：GET 启动（只读，可用 GET；不写任何数据）。 */
+  ph.route('/privhub/api/migration/scan', async (req, res) => {
+    if (!guard(req, res)) return
+    if (running) return json(res, 409, { ok: false, error: '已有扫描进行中' })
+    running = true
+    try {
+      const report = await scanCandidates(ctx)
+      last = report
+      json(res, 200, report)
+    } catch (e) {
+      json(res, 500, { ok: false, error: '扫描失败：' + msgOf(e) })
+    } finally {
+      running = false
+    }
+  }, 'g20-migration-scan')
+
+  /** 状态查询：A 扫描统计 + B/C 调度状态（迁移进度已落盘，重启不丢）。 */
+  ph.route('/privhub/api/migration/status', async (req, res) => {
+    if (!guard(req, res)) return
+    await engine.ready
+    const { startedAt, finishedAt, counts, roots } = last
+    json(res, 200, {
+      ok: true,
+      running,
+      hasScan: startedAt > 0,
+      startedAt,
+      finishedAt,
+      roots,
+      counts,
+      /* A 段扫描仍是内存快照（重启需重新 scan）；B/C 的迁移 state 已落盘，见 migration 字段。 */
+      scanPersistence: 'memory-only',
+      migration: engine.status(),
+    })
+  }, 'g20-migration-status')
+
+  /** 清单查询：返回最近一次扫描的候选（可按 class 过滤）。仍然是只读。 */
+  ph.route('/privhub/api/migration/candidates', async (req, res) => {
+    if (!guard(req, res)) return
+    const url = new URL(req.url ?? '/', 'http://localhost')
+    const cls = url.searchParams.get('class') as CandidateClass | null
+    const limitRaw = Number(url.searchParams.get('limit') ?? '500')
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(Math.floor(limitRaw), 5000) : 500
+    let list = last.candidates
+    if (cls === 'legacy-unindexed' || cls === 'encrypted' || cls === 'nested-path') {
+      list = list.filter((c) => c.classes.includes(cls))
+    }
+    json(res, 200, { ok: true, total: list.length, truncated: list.length > limit, candidates: list.slice(0, limit) })
+  }, 'g20-migration-candidates')
+
+  /* G20-B+C 写侧路由（复用上面同一个 guard，权限门槛一致：系统管理员）。 */
+  engine.registerRoutes(ph, guard)
+}

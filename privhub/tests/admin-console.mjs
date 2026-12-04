@@ -437,6 +437,20 @@ ok(itemOf('overview').available === true, '概览由外壳自渲染 → 恒可�
 ok(itemOf('ops/watermark').available === true && itemOf('ops/watermark').pending === false,
   '水印配置由外壳自渲染（只读面板）→ 可用')
 
+/* 状态看板 = 🔴系统级（三级权限映射表）：项目管理员（测试桩 AUTH.role=admin）看不到，
+ * 系统管理员才看得到。这是「后端门槛收紧到 sys_admin」在前端导航上的对齐。 */
+ok(routes.ROUTES.find((r) => r.key === 'ops/status')?.systemOnly === true,
+  '状态看板路由声明 systemOnly（系统级专属）')
+ok(itemOf('ops/status') === undefined, '项目管理员侧栏不含「状态看板」（系统级仅超管可见）')
+{
+  const savedRole = windowStub.PrivHub.AUTH.user.role
+  windowStub.PrivHub.AUTH.user.role = 'sys_admin'
+  const sysModel = routes.navModel().flatMap((g) => [...(g.items || []), ...(g.more || [])])
+  ok(sysModel.some((i) => i.key === 'ops/status' && i.available === true),
+    '系统管理员侧栏含「状态看板」且可用')
+  windowStub.PrivHub.AUTH.user.role = savedRole
+}
+
 /* 卸载插件后的行为：智能体接入插件消失（视图 'agent' 不再有任何声明），条目应变为「待接入」 */
 const removed = barItemsStub.filter((b) => b.view === 'agent')
 for (let i = barItemsStub.length - 1; i >= 0; i--) if (barItemsStub[i].view === 'agent') barItemsStub.splice(i, 1)

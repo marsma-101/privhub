@@ -51,6 +51,8 @@ interface MethodGuard {
   bodyField?: string
   /** 无法直接取 project/path 时（如 trash 按 id 定位），用 resolve 回调；返回 null 则透传原 handler */
   resolve?: (svc: any, body: any) => Promise<{ project: string; path: string } | null>
+  /** 查询串类（GET ?id=...）：按 id 反查 project/path；返回 null 则透传原 handler */
+  resolveQuery?: (svc: any, url: URL) => Promise<{ project: string; path: string } | null>
 }
 
 /** 受文件级 ACL 管辖的路由 → per-method 动作（缺省的 method 直接透传）。 */
@@ -71,6 +73,22 @@ const GUARD_PATHS: Record<string, Partial<Record<string, MethodGuard>>> = {
   '/privhub/api/delete': { POST: { action: 'delete', fromBody: true } },
   '/privhub/api/rename': { POST: { action: 'edit', fromBody: true } },
   '/privhub/api/move': { POST: { action: 'edit', fromBody: true, bodyField: 'from' } },
+
+  /* J2 新文件 API（/privhub/api/files/*）—— 此前只有 requireUser、无文件级 ACL。
+   * 这些路由按文件 **id** 定位，project/path 必须从主索引反查（与 /f/<id> 同源）。
+   * create/tree/chunk-init 的 project 在 body/query 里，按普通 fromBody/query 处理；
+   * save/read/delete/soft-delete/restore/hard-delete/repoint/rename 按 id 反查。 */
+  '/privhub/api/files/create': { POST: { action: 'upload', fromBody: true, bodyField: 'logicalPath' } },
+  '/privhub/api/files/tree': { GET: { action: 'view' } },
+  '/privhub/api/files/chunk-init': { POST: { action: 'upload', fromBody: true, bodyField: 'path' } },
+  '/privhub/api/files/save': { POST: { action: 'edit', fromBody: true, bodyField: 'id', resolve: (svc, body) => resolveIndexEntry(body?.id) } },
+  '/privhub/api/files/read': { GET: { action: 'view', resolveQuery: (_svc, url) => resolveIndexEntry(url.searchParams.get('id') ?? '') } },
+  '/privhub/api/files/delete': { POST: { action: 'delete', fromBody: true, bodyField: 'id', resolve: (svc, body) => resolveIndexEntry(body?.id) } },
+  '/privhub/api/files/soft-delete': { POST: { action: 'delete', fromBody: true, bodyField: 'id', resolve: (svc, body) => resolveIndexEntry(body?.id) } },
+  '/privhub/api/files/restore': { POST: { action: 'edit', fromBody: true, bodyField: 'id', resolve: (svc, body) => resolveIndexEntry(body?.id) } },
+  '/privhub/api/files/hard-delete': { POST: { action: 'delete', fromBody: true, bodyField: 'id', resolve: (svc, body) => resolveIndexEntry(body?.id) } },
+  '/privhub/api/files/repoint': { POST: { action: 'edit', fromBody: true, bodyField: 'id', resolve: (svc, body) => resolveIndexEntry(body?.id) } },
+  '/privhub/api/files/rename': { POST: { action: 'edit', fromBody: true, bodyField: 'id', resolve: (svc, body) => resolveIndexEntry(body?.id) } },
 
   /* edit-md：文档读写（GET=view / PUT=edit 同路径） */
   '/privhub/api/doc': { GET: { action: 'view' }, PUT: { action: 'edit', fromBody: true } },
@@ -168,8 +186,34 @@ async function resolveIndexTrash(
   } catch { return null }
 }
 
-export function apply(ctx: Context): void {
-  aclCtxRef = ctx
+/**
+ * 按文件 id 在主索引里定位 project/path（J2 `/api/files/*` 守卫用）。
+ *
+ * 与 resolveIndexTrash 的区别：这里是**正常文件**（非回收站），用于 save/read/
+ * delete/rename 等按 id 操作的路由。索引不存在 / 查不到 / 条目无 project 时返回
+ * null，交给原 handler（J2 自己会返回 404/403 结构化错误，不在这里臆断）。
+ */
+async function resolveIndexEntry(id: unknown): Promise<{ project: string; path: string } | null> {
+  const key = String(id ?? '')
+  if (key === '') return null
+  try {
+    const fi = (aclCtxRef as unknown as {
+      reflect?: { get?: (n: string, s?: boolean) => unknown }
+    } | null)?.reflect?.get?.('fileindex', false) as
+      { get?: (x: string) => unknown } | undefined
+    const e = fi?.get?.(key) as
+      { project?: unknown; virtualPath?: unknown; trashedFrom?: unknown; trashed?: unknown } | undefined
+    if (!e) return null
+    const project = typeof e.project === 'string' ? e.project : ''
+    if (project === '') return null
+    /* 回收站条目按「原本所在目录」判定（恢复=往原目录写；删除=删原路径）。 */
+    const dir = e.trashed === true && typeof e.trashedFrom === 'string' ? e.trashedFrom : ''
+    const vp = typeof e.virtualPath === 'string' ? e.virtualPath : ''
+    return { project, path: dir !== '' ? dir : vp }
+  } catch { return null }
+}
+
+export function apply(ctx: Context): void {  aclCtxRef = ctx
   const svc = ctx.privhub
   const acl = ctx.acl
   const web = ctx.webServer as unknown as {
@@ -225,8 +269,15 @@ export function apply(ctx: Context): void {
       }
       try {
         const url = new URL(req.url ?? '/', 'http://x')
-        project = url.searchParams.get('project') ?? ''
-        relPath = url.searchParams.get('path') ?? ''
+        if (spec.resolveQuery) {
+          const r = await spec.resolveQuery(svc, url).catch(() => null)
+          if (!r) return handler(req, res) // 无法解析：交回原 handler（404/403）
+          project = r.project
+          relPath = r.path
+        } else {
+          project = url.searchParams.get('project') ?? ''
+          relPath = url.searchParams.get('path') ?? ''
+        }
       } catch { /* 交给原 handler */ }
       const d = acl.can(u, spec.action, project, relPath)
       if (d && !d.allow) return json(res, 403, { ok: false, error: 'ACL 拒绝访问' })

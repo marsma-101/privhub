@@ -31,7 +31,7 @@
       "view": "agent",
       "group": "global",
       "capFeature": "nav.agent",
-      "desc": "给外部 AI 签发密钥（pha_）、查看接入信息与接口文档。",
+      "desc": "智能体接入后续开放，当前暂不可用。",
       "doc": "04-AI与智能体接入.md"
     },
     {
@@ -40,7 +40,7 @@
       "slot": "admin-nav",
       "view": "agent",
       "capFeature": "admin.agent.keys",
-      "desc": "签发 / 吊销 / 轮换 pha_ 智能体密钥，设项目 scope 与到期。",
+      "desc": "智能体密钥管理后续开放，当前暂不可用。",
       "doc": "04-AI与智能体接入.md"
     },
     {

@@ -11,7 +11,7 @@
  * @module tests/security
  */
 
-import { readFileSync } from 'node:fs'
+import { readFileSync, existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import {
@@ -90,43 +90,53 @@ export function build() {
   let admin = ''
 
   /* ---- S3：全文搜索片段转义 ---- */
-  s.test('S3 搜索片段转义：用户内容不得原样进入 HTML', () => {
-    const file = join(PLUGINS, 'privhub-files-search', 'client', 'index.js')
-    const hl = loadClientFn(file, 'hl')
-    const evil = '<img src=x onerror=alert(1)>'
-    const out = hl(evil, 'img')
-    // 不变量：去掉自产的高亮标记后，输出中不得残留任何未转义的 '<'
-    const bare = out.replace(/<\/?mark[^>]*>/g, '')
-    notIncludes(bare, '<', '除高亮标记外不得残留未转义标签')
-    includes(out, '&lt;', '应输出转义后的实体')
-    // 无关键词时也必须转义
-    notIncludes(hl(evil, '').replace(/<\/?mark[^>]*>/g, ''), '<', '无关键词分支同样要转义')
-    // 关键词未命中分支
-    notIncludes(hl(evil, 'zzz').replace(/<\/?mark[^>]*>/g, ''), '<', '未命中分支同样要转义')
-    // 引号/脚本闭合
-    notIncludes(hl('"><script>alert(1)</script>', 'script').replace(/<\/?mark[^>]*>/g, ''), '<', '不得保留未转义 script 标签')
-  })
+  /* 2026-12-03：privhub-files-search 已移入 _deprecated-review（全文搜索/知识图谱随 12-01 定案
+   * 搁置）。真源不在产品树时**不注册**这两条用例（createSuite 无法表达"跳过"，
+   * 注册了就只能计一条假失败），并打印一条可见的跳过说明。功能复活时移回目录即自动恢复。 */
+  const SEARCH_CLIENT = join(PLUGINS, 'privhub-files-search', 'client', 'index.js')
+  if (!existsSync(SEARCH_CLIENT)) {
+    console.log('  ⏭️  跳过 S3 搜索片段转义：privhub-files-search 已归档')
+  } else {
+    s.test('S3 搜索片段转义：用户内容不得原样进入 HTML', () => {
+      const hl = loadClientFn(SEARCH_CLIENT, 'hl')
+      const evil = '<img src=x onerror=alert(1)>'
+      const out = hl(evil, 'img')
+      // 不变量：去掉自产的高亮标记后，输出中不得残留任何未转义的 '<'
+      const bare = out.replace(/<\/?mark[^>]*>/g, '')
+      notIncludes(bare, '<', '除高亮标记外不得残留未转义标签')
+      includes(out, '&lt;', '应输出转义后的实体')
+      // 无关键词时也必须转义
+      notIncludes(hl(evil, '').replace(/<\/?mark[^>]*>/g, ''), '<', '无关键词分支同样要转义')
+      // 关键词未命中分支
+      notIncludes(hl(evil, 'zzz').replace(/<\/?mark[^>]*>/g, ''), '<', '未命中分支同样要转义')
+      // 引号/脚本闭合
+      notIncludes(hl('"><script>alert(1)</script>', 'script').replace(/<\/?mark[^>]*>/g, ''), '<', '不得保留未转义 script 标签')
+    })
 
-  s.test('S3 搜索片段转义：高亮标记本身保留', () => {
-    const file = join(PLUGINS, 'privhub-files-search', 'client', 'index.js')
-    const hl = loadClientFn(file, 'hl')
-    const out = hl('hello world', 'world')
-    includes(out, '<mark', '高亮标记应保留')
-    includes(out, 'world', '内容应保留')
-  })
+    s.test('S3 搜索片段转义：高亮标记本身保留', () => {
+      const hl = loadClientFn(SEARCH_CLIENT, 'hl')
+      const out = hl('hello world', 'world')
+      includes(out, '<mark', '高亮标记应保留')
+      includes(out, 'world', '内容应保留')
+    })
+  }
 
   /* ---- S4：RAG 语料类型转义 ---- */
-  s.test('S4 语料 badge 转义：type 注入不得形成标签', () => {
-    const file = join(PLUGINS, 'privhub-svc-rag', 'client', 'index.js')
-    const badge = loadClientFn(file, 'badge')
-    const out = badge('<img src=x onerror=alert(1)> ×3', '#f00')
-    // 仅允许自产的 <span>，其余不得出现未转义 '<'
-    const bare = out.replace(/<\/?span[^>]*>/g, '')
-    notIncludes(bare, '<', 'badge 除自身 span 外不得输出未转义标签')
-    includes(out, '&lt;', '应输出转义后的实体')
-    // 正常文本不受影响
-    includes(badge('markdown ×5', '#0f0'), 'markdown ×5', '正常文本应保留')
-  })
+  const RAG_CLIENT = join(PLUGINS, 'privhub-svc-rag', 'client', 'index.js')
+  if (!existsSync(RAG_CLIENT)) {
+    console.log('  ⏭️  跳过 S4 语料 badge 转义：privhub-svc-rag 已归档')
+  } else {
+    s.test('S4 语料 badge 转义：type 注入不得形成标签', () => {
+      const badge = loadClientFn(RAG_CLIENT, 'badge')
+      const out = badge('<img src=x onerror=alert(1)> ×3', '#f00')
+      // 仅允许自产的 <span>，其余不得出现未转义 '<'
+      const bare = out.replace(/<\/?span[^>]*>/g, '')
+      notIncludes(bare, '<', 'badge 除自身 span 外不得输出未转义标签')
+      includes(out, '&lt;', '应输出转义后的实体')
+      // 正常文本不受影响
+      includes(badge('markdown ×5', '#0f0'), 'markdown ×5', '正常文本应保留')
+    })
+  }
 
   /* ---- S1：请求体上限 ---- */
   s.test('S1 超大请求体被拒绝且服务存活', async () => {

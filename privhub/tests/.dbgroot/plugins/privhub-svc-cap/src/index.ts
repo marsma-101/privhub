@@ -16,6 +16,7 @@
  */
 
 import { join, resolve } from 'node:path'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Service } from '@deepseek-ai/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 /* 只取叶子模块：读取系统 JSON 的统一入口（D4）。 */
@@ -141,9 +142,65 @@ export class CapService extends Service {
   }
 }
 
-/** 插件挂载：注册 CapService 到 ctx.cap。 */
+/** 插件挂载：注册 CapService 到 ctx.cap，并挂一条**只读** HTTP 路由。 */
 export const name = 'privhub-svc-cap'
 export const inject = ['storage']
+
+/* 只读路由依赖的最小服务形状（不 import 实现，避免装配期强依赖 / 循环）。 */
+interface AuthLike {
+  requireUser(req: IncomingMessage, res: ServerResponse): { username: string; role: string } | null
+}
+interface WebServerLike {
+  register(opts: {
+    kind: 'exact'
+    path: string
+    handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
+  }, label?: string): () => void
+}
+
+/* 响应工具就地实现（与 core 同款 envelope）。本插件的纪律是「只取叶子模块」，
+ * 不 import core/index —— 它在 L2 先于 core 挂载，避免把整份 core 拉进本模块的求值链。 */
+function json(res: ServerResponse, status: number, body: unknown): void {
+  const payload = JSON.stringify(body)
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(payload),
+  })
+  res.end(payload)
+}
+
 export function apply(ctx: Context, config: Config): void {
-  new CapService(ctx, config)
+  const cap = new CapService(ctx, config)
+
+  /* GET /privhub/api/cap/me —— 当前登录用户的「能力标识」（功能 → 有效级别）。
+   *
+   * 为什么放在本插件而不是另设一个 admin-cap 插件：服务本体在这里，路由只是它的
+   * 只读投影；前端 `loadCap` 需要它来按开关隐藏导航项（员工不该看的入口）。
+   *
+   * 装配时序：本插件在 L2 先于 core/auth 挂载，若把 webServer/privhubAuth 写进
+   * `inject`，整个 cap 服务会一直等到 auth 就绪才提供，拖慢所有 inject 'cap' 的
+   * 消费方（admin-acl 必须在 auth 注册路由前完成 svc.route 包装）。所以用
+   * `ctx.inject(...)` 另起子 fiber：cap 服务立刻可用，路由等两个依赖就绪后再注册。
+   *
+   * 权限：任意登录用户（只回「我自己的」级别，不设管理门槛；未登录 401）。
+   * 该路由不触碰任何文件 → 不需要进 admin-acl 的 GUARD_PATHS。 */
+  ctx.inject(['webServer', 'privhubAuth'], (c: Context) => {
+    const auth = (c as unknown as { privhubAuth: AuthLike }).privhubAuth
+    const webServer = (c as unknown as { webServer: WebServerLike }).webServer
+    if (!auth || !webServer) return
+    const handler = (req: IncomingMessage, res: ServerResponse): void => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        return json(res, 405, { ok: false, error: 'method not allowed' })
+      }
+      const u = auth.requireUser(req, res)   // 未登录时自行写 401
+      if (!u) return
+      const levels: Record<string, Level> = {}
+      for (const f of FEATURES) levels[f.id] = cap.level(u, f.id)
+      json(res, 200, { ok: true, role: u.role, levels })
+    }
+    c.effect(() => {
+      const off = webServer.register({ kind: 'exact', path: '/privhub/api/cap/me', handler }, 'cap-me')
+      return () => { if (typeof off === 'function') off() }
+    }, 'cap-me')
+  })
 }

@@ -44,7 +44,15 @@ const SettingsPanel = {
     }
   },
   computed: {
-    isAdmin() { return !!(window.PrivHub && window.PrivHub.isManager && window.PrivHub.isManager()) },
+    /* 系统级设置块（上传上限 / 自助注册 / 存储布局 / 系统设置 / 关于里的槽与更新记录）
+     * 只对**系统管理员**渲染（三级权限映射表：系统参数设置属 🔴系统级，仅超管）。
+     * 2026-12-03 修（A13 / P1-2）：此前用 isManager（项目管理员也满足），与「管理员不能碰系统本体」
+     * 冲突。服务端 POST /api/settings 同样以 ctx.cap.can(u,'admin.settings','write') 拦截
+     * （minRole=system_admin），前端隐藏只是不再白跑一次必然 403 的请求。 */
+    isAdmin() { return !!(window.PrivHub && window.PrivHub.isSystemAdmin && window.PrivHub.isSystemAdmin()) },
+    /* 管理层（项目管理员 / 系统管理员）—— 只用于「用户管理」入口：新建/改密/分配项目权限
+     * 属 🟡项目级，项目管理员也有权（三级权限映射表）。系统级设置块仍用 isAdmin。 */
+    isManager() { return !!(window.PrivHub && window.PrivHub.isManager && window.PrivHub.isManager()) },
     /** 当前登录态的真实姓名（= 名下文件夹的名字） */
     currentName() { return (AUTH.user && AUTH.user.displayName) || '' },
     /** 本人名下文件夹的目录名；未开通为 null */
@@ -390,7 +398,7 @@ const SettingsPanel = {
             </div>
           </div>
 
-          <div v-if="isAdmin" style="margin-top:20px">
+          <div v-if="isManager" style="margin-top:20px">
             <div style="font-size:13px;color:var(--muted);margin-bottom:12px">管理员功能</div>
             <button class="btn btn-primary" style="width:auto" @click="openAdmin">👥 用户管理</button>
           </div>

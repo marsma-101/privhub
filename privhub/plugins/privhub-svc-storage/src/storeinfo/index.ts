@@ -31,7 +31,7 @@
 
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { stat } from 'node:fs/promises'
-import { join, resolve as resolvePath } from 'node:path'
+import { join, resolve as resolvePath, sep as pathSep } from 'node:path'
 import { json, readBody, roleAtLeast } from '../../../privhub-core/src/index'
 import { msgOf } from '../../../privhub-core/src/json-store'
 import type { FileIndexService, BatchResult } from '../../../privhub-svc-fileindex/src/index'
@@ -124,20 +124,32 @@ export class StoreInfoService extends Service {
     } catch { return undefined }
   }
 
-  /** 文件库根（core 的 dataRoot，即 data-files；volumeId=null 时的扫描根）。 */
+  /**
+   * I1 / N7：文件库根（data-files）——**永不取 volumes.defaultRoot**（那可能是 data 系统目录）。
+   * 优先 PRIVHUB_DATA_FILES（env），其次 core 的 dataFiles（若暴露），最后 <dataRoot>/data-files。
+   */
   private defaultRootOf(): string {
-    const vols = volumesOf(this.ctx)
-    if (vols && typeof vols.defaultRoot === 'string' && vols.defaultRoot !== '') return vols.defaultRoot
-    const ph = this.phOf()
-    return resolvePath(ph?.dataRoot ?? process.env.PRIVHUB_DATA_FILES ?? join(process.env.PRIVHUB_DATA_ROOT?.trim() || process.cwd(), 'data-files'))
+    const ph = this.phOf() as { dataRoot?: string; dataFiles?: string } | undefined
+    return resolvePath(process.env.PRIVHUB_DATA_FILES?.trim() || ph?.dataFiles || join(ph?.dataRoot || process.env.PRIVHUB_DATA_ROOT?.trim() || process.cwd(), 'data-files'))
   }
 
-  /** 解析卷根：null → 默认库根；有 id → volumes 服务 list() 里找；找不到 → null。 */
+  /**
+   * 解析卷根：null/'' → data-files 文件库；有 id → volumes.list() 里找该卷 root。
+   * realpath 自证：路径必须在允许的根集合内（data-files 或已注册卷根），否则拒绝。
+   */
   private async rootOf(volumeId: string | null): Promise<string | null> {
-    if (volumeId === null || volumeId === '') return this.defaultRootOf()
-    const vols = volumesOf(this.ctx)
-    const v = vols?.list?.().find((x) => x.id === volumeId)
-    return v ? resolvePath(v.root) : null
+    const root = volumeId === null || volumeId === '' ? this.defaultRootOf() : (() => {
+      const vols = volumesOf(this.ctx)
+      const v = vols?.list?.().find((x) => x.id === volumeId)
+      return v ? resolvePath(v.root) : null
+    })()
+    if (!root) return null
+    /* realpath 自证：junction/symlink 不能把扫描根escapes到别处（3-C §7 路径安全）。 */
+    let real: string
+    try { real = await import('node:fs/promises').then((m) => m.realpath(root)) } catch { return null }
+    const allowed = [resolvePath(this.defaultRootOf()), ...(volumesOf(this.ctx)?.list?.().map((v) => resolvePath(v.root)) ?? [])]
+    if (!allowed.some((a) => real === a || real.startsWith(a + pathSep))) return null
+    return real
   }
 
   /** 个人空间目录名 → 归属者**显示名**。找不到对应用户的目录（退休名）owner 记空串。 */
@@ -165,6 +177,9 @@ export class StoreInfoService extends Service {
     if (!fi) throw new Error('主索引服务未就绪（ctx.fileindex 不可用）')
     const owners = this.personalOwnerMap()
     const volId = volumeId || null
+    /* S4/I2：密文真值探测（isEncrypted/plainSize）。plainSizeOf 每文件先于 onEntry 调用，
+     * 把真值记入 map，onEntry 落库时消费——禁止写死 isEncrypted=false。 */
+    const shapeByPath = new Map<string, { encrypted: boolean; plainSize: number }>()
     const res = await fi.scanRoot({
       root,
       source: 'scan',
@@ -176,8 +191,18 @@ export class StoreInfoService extends Service {
         const st = await stat(absPath).catch(() => null)
         if (!st) return diskSize
         try {
-          return await this.ctx.storage.plainSize(absPath)
+          /* StorageLike 接口未声明 isEncrypted/plainSize（运行期 ctx.storage 有，
+           * 见 svc-storage/index.ts:456/475）；显式收窄，不改公共接口。 */
+          const probe = this.ctx.storage as typeof this.ctx.storage & {
+            isEncrypted(file: string): Promise<boolean>
+            plainSize(file: string): Promise<number>
+          }
+          const encrypted = await probe.isEncrypted(absPath)
+          const plain = await probe.plainSize(absPath)
+          shapeByPath.set(absPath, { encrypted, plainSize: plain })
+          return plain
         } catch {
+          shapeByPath.set(absPath, { encrypted: false, plainSize: diskSize })
           return diskSize
         }
       },
@@ -185,6 +210,12 @@ export class StoreInfoService extends Service {
       onEntry: (absPath: string, entry: FileEntry): void => {
         /* physicalPath 快照：绝对路径，本功能/后续搬移展示「实际位置」用。 */
         entry.physicalPath = absPath
+        /* S4：真值探测结果落库（encrypted 是附加字段，不删旧字段）。 */
+        const shape = shapeByPath.get(absPath)
+        if (shape) {
+          ;(entry as unknown as { encrypted?: boolean }).encrypted = shape.encrypted
+          entry.size = shape.plainSize
+        }
         const owner = owners.get(entry.project)
         if (owner !== undefined) {
           /* 个人空间条目：owner=该目录归属用户的显示名 + personal 标记。 */

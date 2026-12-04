@@ -430,7 +430,10 @@ async function main(): Promise<void> {
         console.error('[runtime] 状态刷新失败 ' + name + '：' + (e instanceof Error ? e.message : String(e)))
       }
     }
-    await run('users', () => ctx.privhub.loadUsers())
+    /* 账号表是共享可写内存态（core 与 I1 同一个 Map）：接上 I1 后必须走
+     * reloadUsers() 让 I1 重读并按新值域归一，否则待命槽会带着旧快照切流
+     * （新注册用户 401 / 角色被旧值覆盖）。 */
+    await run('users', () => ctx.privhub.reloadUsers())
     await run('sessions', () => ctx.privhub.loadSessions())
     await run('acl', () => ctx.acl.load())
     await run('cap', () => ctx.cap.load())

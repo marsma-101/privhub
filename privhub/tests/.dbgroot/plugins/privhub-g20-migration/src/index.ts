@@ -3,12 +3,9 @@
  *
  * ## 本单是什么 / 不是什么
  *
- * 这是《蓝图分册-3C对账与数据健康篇》§七 G20 的**第一步**：
- * 盘上文件按 §7.2 三条规则挑候选，**先出清单给人看，一字节都不动**。
- *
- * - 是：扫描卷根与扁平池，按三类规则标记候选，按类统计，供系统管理员查看。
- * - 不是：不迁移、不改名、不入库、不删源、不写任何状态文件、不调用任何写 API。
- * - 后续 G20-B（单文件收编原子）、G20-C（闲时调度 + 背压）由别的工单实现，本单不碰。
+ * 本文件保留 G20-A 的只读 dry-run 扫描（§7.2 三条规则挑候选，先出清单给人看）；
+ * G20-B（单文件收编原子）+ G20-C（闲时调度 + 背压）由 ./migration.ts 扩展实现，
+ * 在本文件 apply() 末尾接同一套 guard 挂路由。A 的扫描判定逻辑一行未改。
  *
  * ## 为什么"复用孤儿判定"不是直接调 `reconcile()`
  *
@@ -33,6 +30,13 @@
  *   工单里的 sys_admin 是简写）
  * - 返回：`{ ok, ... }` JSON，与现有插件同款
  *
+ *
+ * 路由一览（全部系统管理员）：
+ *   A（只读）：GET /scan  /status  /candidates
+ *   B+C（写）：POST /prepare（灌入 A 的候选）/execute（单个或批量）/retry
+ *             POST /start  /pause  /resume  /tick（受控回调钩子）
+ *             GET|POST /state  /config（GET 读，POST 改策略）
+ *
  * @module privhub-g20-migration
  */
 
@@ -42,6 +46,7 @@ import { open as fsOpen, readdir as fsReaddir, stat as fsStat } from 'node:fs/pr
 import { join, resolve as resolvePath, relative } from 'node:path'
 import { json, roleAtLeast } from '../../privhub-core/src/index'
 import { msgOf } from '../../privhub-core/src/json-store'
+import { MigrationEngine } from './migration'
 
 export const name = 'privhub-g20-migration'
 /* 不 inject 具体服务：L3 自动发现装配期就能挂载；依赖全部运行期 reflect 探测，
@@ -351,6 +356,9 @@ export function apply(ctx: Context): void {
   let last: ScanReport = emptyReport()
   let running = false
 
+  /* G20-B+C：收编原子 + 闲时调度引擎（状态载入失败经 status 路由回显，不拖垮装配）。 */
+  const engine = new MigrationEngine(ctx)
+
   const ph = svcOf<PrivhubLike>(ctx, 'privhub')
   if (!ph || typeof ph.route !== 'function' || typeof ph.requireUser !== 'function') {
     console.error('[g20-migration] 未能拿到 privhub 路由/鉴权服务，G20-A 扫描接口不可用（装配顺序异常）')
@@ -383,9 +391,10 @@ export function apply(ctx: Context): void {
     }
   }, 'g20-migration-scan')
 
-  /** 状态查询：三类统计 + 进度（来源为最近一次扫描的内存快照，不落盘）。 */
+  /** 状态查询：A 扫描统计 + B/C 调度状态（迁移进度已落盘，重启不丢）。 */
   ph.route('/privhub/api/migration/status', async (req, res) => {
     if (!guard(req, res)) return
+    await engine.ready
     const { startedAt, finishedAt, counts, roots } = last
     json(res, 200, {
       ok: true,
@@ -395,9 +404,9 @@ export function apply(ctx: Context): void {
       finishedAt,
       roots,
       counts,
-      /* A-04 交接待办：候选状态持久化（待迁/已迁/失败+重试）归 G20-B/C。
-       * 本单只提供内存快照，进程重启即空 —— 明确标出，避免下游误以为已有持久化。 */
-      persistence: 'memory-only',
+      /* A 段扫描仍是内存快照（重启需重新 scan）；B/C 的迁移 state 已落盘，见 migration 字段。 */
+      scanPersistence: 'memory-only',
+      migration: engine.status(),
     })
   }, 'g20-migration-status')
 
@@ -414,4 +423,7 @@ export function apply(ctx: Context): void {
     }
     json(res, 200, { ok: true, total: list.length, truncated: list.length > limit, candidates: list.slice(0, limit) })
   }, 'g20-migration-candidates')
+
+  /* G20-B+C 写侧路由（复用上面同一个 guard，权限门槛一致：系统管理员）。 */
+  engine.registerRoutes(ph, guard)
 }

@@ -1,0 +1,86 @@
+[
+  [
+    "log",
+    "[shell] 已加载插件 client: privhub-auth [auth]"
+  ],
+  [
+    "log",
+    "[shell] 已加载插件 client: privhub-shell [project-tabs, user-area, app-iconbar, welcome, layer-bar, project-nav, me-view, app-rail, project-head, fav-view, settings, admin-settings, agent-view]"
+  ],
+  [
+    "log",
+    "[shell] 已加载插件 client: privhub-admin [admin]"
+  ],
+  [
+    "log",
+    "[shell] 已加载插件 client: privhub-admin-acl [acl]"
+  ],
+  [
+    "log",
+    "[shell] 已加载插件 client: privhub-admin-audit-panel [audit]"
+  ],
+  [
+    "log",
+    "[shell] 已加载插件 client: privhub-admin-console [admin-console]"
+  ],
+  [
+    "log",
+    "[shell] 已加载插件 client: privhub-auth [auth]"
+  ],
+  [
+    "log",
+    "[shell] 已加载插件 client: privhub-breadcrumb [layer-bar]"
+  ],
+  [
+    "log",
+    "[shell] 已加载插件 client: privhub-files-edit-md [md-editor]"
+  ],
+  [
+    "log",
+    "[shell] 已加载插件 client: privhub-files-explorer-v3 [tree, panel, preview, user-area, upload, upload-queue, transform]"
+  ],
+  [
+    "log",
+    "[shell] 已加载插件 client: privhub-files-office [office-editor]"
+  ],
+  [
+    "log",
+    "[shell] 已加载插件 client: privhub-files-upload []"
+  ],
+  [
+    "log",
+    "[shell] 已加载插件 client: privhub-files-upload-queue []"
+  ],
+  [
+    "log",
+    "[shell] 已加载插件 client: privhub-shell [project-tabs, user-area, app-iconbar, welcome, layer-bar, project-nav, me-view, app-rail, project-head, fav-view, settings, admin-settings, agent-view]"
+  ],
+  [
+    "log",
+    "[shell] 已加载插件 client: privhub-shell-home [home]"
+  ],
+  [
+    "log",
+    "[shell] 已加载插件 client: privhub-store-ops [admin-storeops]"
+  ],
+  [
+    "log",
+    "[shell] 已加载插件 client: privhub-task-board [taskboard-view]"
+  ],
+  [
+    "log",
+    "[shell] 已加载插件 client: privhub-task-calendar [calendar-view]"
+  ],
+  [
+    "log",
+    "[shell] 已加载插件 client: privhub-trash-ui [trash-view, admin-trash]"
+  ],
+  [
+    "log",
+    "[shell] 已加载插件 client: privhub-update [admin-update]"
+  ],
+  [
+    "log",
+    "[shell] 已加载插件 client: privhub-webhook [admin-webhook]"
+  ]
+]

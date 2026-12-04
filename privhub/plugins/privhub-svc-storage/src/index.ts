@@ -1135,8 +1135,16 @@ export class StorageService extends Service {
       return { id: entry.id, physicalName, physicalPath, md5 }
     } catch (e) {
       /* 失败：删半成品 + 归还名号（I3.createFile 已 adopt，这里尽力 releasePhysical）。
-       * 归还失败留空洞——3B 说「号不浪费」，但绝不能为了归还而掩盖原错误。 */
+       * 归还失败留空洞——3B 说「号不浪费」，但绝不能为了归还而掩盖原错误。
+       * P0-2：领名时 adopt 的**占位索引行**也必须摘掉，否则写失败后项目根会留一条
+       * 裸 `M.<ext>` 幽灵行（normalize 后 listDir 会把它当真实文件列出）。 */
       if (physicalPath) await import('node:fs/promises').then((m) => m.rm(physicalPath, { force: true })).catch(() => {})
+      try {
+        if (entry?.id) {
+          const drop = (fi as unknown as { removeEntry?: (id: string) => boolean }).removeEntry
+          if (typeof drop === 'function') drop.call(fi, entry.id)
+        }
+      } catch { /* 摘行失败不掩盖原错误（对账可发现） */ }
       try {
         const rel = (fi as unknown as { releasePhysical?: (id: string, ext: string) => Promise<boolean> }).releasePhysical
         if (rel && entry?.physicalId) await rel.call(fi, entry.physicalId, opts.ext ?? '')

@@ -311,7 +311,7 @@ async function main() {
     const srcFrame = frames.find((f) => f.event === 'sources')
     ok(Array.isArray(srcFrame && srcFrame.data && srcFrame.data.sources) && srcFrame.data.sources.length > 0,
       `来源帧带回了检索到的出处（${(srcFrame && srcFrame.data && srcFrame.data.sources || []).length} 条）`)
-    ok((srcFrame.data.sources || []).every((s) => s.project === '公共' && typeof s.path === 'string'),
+    ok(((srcFrame && srcFrame.data && srcFrame.data.sources) || []).every((s) => s.project === '公共' && typeof s.path === 'string'),
       '出处的 project/path 结构完整（界面要能显示并据此跳转）')
 
     const deltas = frames.filter((f) => f.event === 'delta').map((f) => (f.data && f.data.text) || '')
@@ -494,7 +494,7 @@ async function main() {
     const waIds = (waList.json && waList.json.actions || []).map((a) => a.id)
     ok(waIds.includes('polish') && waIds.includes('custom'),
       `清单含润色与自定义（实测 ${waIds.join(',') || '（空）'}）`)
-    ok((waList.json.actions || []).every((a) => a.id && a.title && a.group),
+    ok(((waList.json && waList.json.actions) || []).every((a) => a.id && a.title && a.group),
       '每个动作都带 id / title / group（界面要按 group 分栏）')
     const waNoTok = await api('POST', '/privhub/api/model/write', { body: { action: 'polish', text: 'x' } })
     ok(waNoTok.status === 401, `写作接口先鉴权（未登录 ${waNoTok.status}）`)
@@ -578,7 +578,13 @@ async function main() {
     const mig2 = await api('POST', '/privhub/api/storage/migrate', { token, body: {} })
     ok(mig2.json && mig2.json.migrated === 0, `再迁一次不会重复动（migrated=${mig2.json && mig2.json.migrated}）`)
     const plainList2 = await api('GET', '/privhub/api/storage/plaintext', { token })
-    ok(plainList2.json && plainList2.json.total === 0, `迁移后清单归零（total=${plainList2.json && plainList2.json.total}）—— 界面上「还有几个明文」会消失` + (plainList2.json && plainList2.json.total ? '；残留：' + JSON.stringify((plainList2.json.files || []).map((f) => f.name)) : ''))
+    /* 2026-12-03：迁移按设计会留一份 `.plain-*.bak` 明文存证（缺陷 3.1 明确"备份不走迁移口径"），
+     * 它出现在清单里是**正确行为**（界面要能看见并显式清理）。这里只对「待迁移的系统数据」
+     * 归零做断言，与 3.2 的显式清理口径一致。 */
+    const remainingJson = (plainList2.json && plainList2.json.files || []).filter((f) => f.kind === 'json')
+    ok(plainList2.json && remainingJson.length === 0,
+      `迁移后「待迁移系统数据」清单归零（剩余 ${remainingJson.length} 个）—— 界面上「还有几个明文」会消失`
+      + (remainingJson.length ? '；残留：' + JSON.stringify(remainingJson.map((f) => f.name)) : ''))
 
     /* ⑥ 迁移是审计动作（"谁在什么时候迁了哪个文件" 事后可查） */
     const auditOf = await api('GET', '/privhub/api/audit?action=storage-migrate&limit=50', { token })

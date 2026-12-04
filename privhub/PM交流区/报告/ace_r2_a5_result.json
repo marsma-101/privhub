@@ -1,0 +1,56 @@
+{
+  "after_project_click": "▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\nA项目\nB项目\n公共\n＋\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n📊\n项目总览\n🗂\n我的\n🔌\n智能体接入\n控制区 · 管\n🛡\n管理控制台\nadmin\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n📊\n总览\n›\n📂\n公共\n总览\n›\n公共\n🗄️\n文件\n1\n📋\n任务\n📅\n日程\n⋯\n更多\n名称↑\n大小\n类型\n修改时间\n0 夹 · 1 件\nℹ\n⋯\n📄\nG20BC_plain_1795769759585.txt\n127 B\nTXT\n2026-11-27 08:55\n⚡\n提示：长按文件或文件夹可呼出操作菜单",
+  "target_count": 1,
+  "preview_body": "▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\nA项目\nB项目\n公共\n＋\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n📊\n项目总览\n🗂\n我的\n🔌\n智能体接入\n控制区 · 管\n🛡\n管理控制台\nadmin\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n📊\n总览\n›\n📂\n公共\n总览\n›\n公共\n🗄️\n文件\n1\n📋\n任务\n📅\n日程\n⋯\n更多\n📄\nG20BC_plain_1795769759585.txt\n✕\nℹ️ 详情\n⋯\n文件不存在、已丢失或被移走，无法预览\n⚡",
+  "backend_exact_msg": true,
+  "has_generic": true,
+  "preview_api": [
+    [
+      404,
+      "api/preview?project=%E5%85%AC%E5%85%B1&path=G20BC_plain_1795769759585.txt",
+      "{\"ok\": false, \"error\": \"文件不存在、已丢失或被移走，无法预览\"}"
+    ]
+  ],
+  "_LOGS": [
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-shell-home [home]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-store-ops [admin-storeops]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-task-board [taskboard-view]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-task-calendar [calendar-view]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-trash-ui [trash-view, admin-trash]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-update [admin-update]"
+    ],
+    [
+      "log",
+      "[shell] 已加载插件 client: privhub-webhook [admin-webhook]"
+    ],
+    [
+      "error",
+      "Failed to load resource: the server responded with a status of 404 (Not Found)"
+    ],
+    [
+      "error",
+      "Failed to load resource: the server responded with a status of 404 (Not Found)"
+    ],
+    [
+      "error",
+      "Failed to load resource: the server responded with a status of 404 (Not Found)"
+    ]
+  ]
+}

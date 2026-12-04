@@ -20,8 +20,8 @@
 
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { dirname, join } from 'node:path'
-import { existsSync, mkdirSync, symlinkSync } from 'node:fs'
+import { dirname, join, resolve, sep } from 'node:path'
+import { existsSync, mkdirSync, symlinkSync, renameSync, rmSync, readdirSync } from 'node:fs'
 import { report, waitForServer, BASE } from './lib.mjs'
 import { build as buildSmoke } from './smoke.mjs'
 import { build as buildProductionSmoke } from './production-smoke.mjs'
@@ -50,6 +50,7 @@ import { build as buildModelProfiles } from './model-profiles.mjs'
 import { build as buildWebhook } from './webhook.mjs'
 import { build as buildButlerLane } from './butler-lane.mjs'
 import { build as buildRoster } from './roster.mjs'
+import { build as buildAclRoleValues } from './acl-role-values.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(HERE, '..')
@@ -64,6 +65,65 @@ const TEST_ROOT = process.env.PRIVHUB_TEST_ROOT || join(HERE, '.testroot')
 
 let child = null
 
+/**
+ * 清空隔离测试根里的**数据**子目录（data / data-files / config），保留代码 junction。
+ *
+ * 为什么要清：`--spawn` 过去只 mkdir 不清空，上一轮残留会污染下一轮（同名 409 /
+ * 项目名已存在 / rename ENOENT / 「清理后残留 N 个」），让人误以为产品坏了。
+ *
+ * 安全护栏（任一不满足就**拒绝清空**并退出，宁可不跑也不误删）：
+ *   1. 目标路径解析后必须位于本仓库 `tests/` 目录下；
+ *   2. 目录名必须以 `.testroot` 开头（与 .testroot-g20bc 之类历史隔离根同名系）；
+ *   3. 不是 `tests/` 本身、不是仓库根、不是 `data`（真实数据根）。
+ * 清之前把旧数据整体 rename 成 `.testroot-backup-<时间戳>`（同盘 rename，零拷贝），
+ * 只保留最近一份备份，其余旧备份删除。
+ */
+function cleanTestRootData(testRoot) {
+  const testsDir = resolve(HERE)
+  const abs = resolve(testRoot)
+  const inTests = abs.startsWith(testsDir + sep)
+  const name = abs.split(sep).pop() || ''
+  if (!inTests || !name.startsWith('.testroot') || abs === testsDir) {
+    /* 自定义测试根（显式 PRIVHUB_TEST_ROOT 指到别处）不满足「.testroot*」命名约定：
+     * 不清理、只提示 —— 清理是便利，不是正确性前提；误删才是不可接受的。 */
+    console.warn('[run-all] 跳过测试根清空：路径不在 tests/.testroot* 约定下 → ' + abs
+      + '（若确认是隔离根，可手动清理 data/ 与 data-files/）')
+    return
+  }
+  if (!existsSync(abs)) return
+  /* 只动这三个子目录；代码 junction 与其它残留目录一律不碰。 */
+  const dataDirs = ['data', 'data-files', 'config'].filter((d) => existsSync(join(abs, d)))
+  if (dataDirs.length === 0) return
+
+  /* 旧数据整体备份（同盘 rename，不复制）；保留最近一份，其余清掉。 */
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+  const backup = join(abs, '.data-backup-' + stamp)
+  try {
+    mkdirSync(backup, { recursive: true })
+    for (const d of dataDirs) {
+      try { renameSync(join(abs, d), join(backup, d)) } catch { /* 单目录 rename 失败：下一步用 rm 兜底 */ }
+    }
+    console.log('[run-all] 已把上一轮数据移到备份：' + backup)
+  } catch (e) {
+    console.warn('[run-all] 数据备份目录创建失败（改用直接清理）：' + (e instanceof Error ? e.message : String(e)))
+  }
+  for (const d of dataDirs) {
+    try { rmSync(join(abs, d), { recursive: true, force: true }) } catch (e) {
+      /* Windows 上偶尔有句柄未释放（EPERM）；不硬失败，交给后面的 mkdir 与套件自清。 */
+      console.warn('[run-all] 清理 ' + d + ' 失败（' + (e instanceof Error ? e.message : String(e)) + '）—— 继续，残留可能造成个别假失败')
+    }
+  }
+  /* 保留最近一份备份，删除更早的（避免越堆越多）。 */
+  try {
+    const olds = readdirSync(abs, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && e.name.startsWith('.data-backup-'))
+      .map((e) => e.name).sort()
+    for (const old of olds.slice(0, Math.max(0, olds.length - 1))) {
+      try { rmSync(join(abs, old), { recursive: true, force: true }) } catch { /* 忽略 */ }
+    }
+  } catch { /* 忽略 */ }
+}
+
 async function main() {
   // 硬性守卫生效：防止误把回归打到生产/开发主数据
   const basePort = new URL(BASE).port
@@ -77,6 +137,16 @@ async function main() {
     // 审核指出：旧版只建空目录，而全仓没有任何代码创建默认项目「公共」，
     // 导致 smoke 的「项目列表可见」必然失败 —— --spawn 从未真正跑通过。
     // 这里补齐最小可测环境：数据目录 + 三个项目 + 代码 junction。
+    //
+    // 2026-12-03：旧版**只 mkdir、不清空** tests/.testroot，上一轮残留的
+    // data/（用户/会话/审计/查重索引…）与 data-files/（S11测试…/管家测试… 等历史项目）
+    // 会让下一轮出现大量假失败：同名文件 409、项目名已存在、rename ENOENT、
+    // 「清理后应残留 0 个」…。因此在建环境前**先清空** data / data-files / config
+    // 三个数据子目录；代码 junction（src/plugins/frontend/node_modules）保留不动。
+    // 安全护栏：只清「路径确实落在 tests/ 下、且目录名是 .testroot*」的根；
+    // 清前把旧数据整体改名备份到 .testroot-backup-<时间戳>（只保留最近一份），
+    // 绝不碰 3180/3181 的真实数据根。
+    cleanTestRootData(TEST_ROOT)
     mkdirSync(join(TEST_ROOT, 'data'), { recursive: true })
     for (const p of ['公共', 'A项目', 'B项目']) {
       mkdirSync(join(TEST_ROOT, 'data-files', p), { recursive: true })
@@ -117,6 +187,9 @@ async function main() {
     // 我的规则（owner-only 自由文本）：未登录401 / 默认空 / 保存往返 / 超长400 /
     // 非法JSON400 / B 与 admin 读不到他人。建临时账号并在收尾清掉，不影响别的套件。
     buildMeRules(),
+    // 2026-12-03 P1-3：ACL 角色值域（老值 admin/user 规则对新值 project_admin 生效）。
+    // 建临时 project_admin 账号并自清，放个人空间类之后，避免影响目录断言。
+    // （放最后，避免它写的临时 ACL 规则在失败路径污染后续上传/查重类套件。）
     // W-A 新增：文件级 ACL 在 图谱/全文/查重 三处的过滤 + near 近似去重（放最后，避免
     // 它建的用例文件影响前面套件的目录/查重类断言）
     buildAclFileFilter(),
@@ -156,6 +229,9 @@ async function main() {
     // 宿主机智能体管家车道（①地基）：管家钥匙类型/本机约束/总开关+分项开关/通道隔离。
     // 它建临时用户与密钥并在收尾清掉；放最后，避免其开关改动影响前面的套件。
     buildButlerLane(),
+    // ACL 角色值域（P1-3）：放最后 —— 它临时给「公共」写 deny 规则，清理在 finally 里，
+    // 但万一失败也不该污染前面套件的上传/查重断言。
+    buildAclRoleValues(),
   ]
   const results = []
   for (const s of suites) results.push({ suite: s.name, results: await s.run() })
@@ -179,8 +255,7 @@ async function main() {
   process.exit(pass ? 0 : 1)
 }
 
-/** 运行一个独立测试脚本（继承 stdio，返回是否全部通过）。 */
-function runChild(script) {
+/** 运行一个独立测试脚本（继承 stdio，返回是否全部通过）。 */function runChild(script) {
   return new Promise((resolve) => {
     /* 需要读 TS 源码（并以 `import()` 直接装载 .ts）的脚本，自身必须以 tsx 转译运行：
      *   · rag-resilience.mjs  —— 读 `src/web-server.ts` 的源码文本；

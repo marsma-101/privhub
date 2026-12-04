@@ -534,8 +534,11 @@ export function apply(ctx: Context): void {
       history: [] as Array<Record<string, unknown>>,
     }
 
-    /* active.json 正本：按「实例根」找（蓝绿下槽进程 codeRoot 是 release 目录）。 */
-    try {
+    /* active.json 正本：按「实例根」找（蓝绿下槽进程 codeRoot 是 release 目录）。
+     * A12：只有蓝绿部署（managed）才读它。直连模式下残留的 active.json 是历史文件，
+     * 无条件读会把 slots/note/history/activeSlot 填成上一次蓝绿的旧状态，与 /update/status
+     * 的「单进程直连 / 3.7.0」口径互相打架；非蓝绿时保持上面初始化的空值即可。 */
+    if (managed()) try {
       const candidates = [
         process.env.PRIVHUB_DATA_ROOT, process.env.PRIVHUB_ROOT,
         resolve(codeRoot(), '..'), resolve(codeRoot(), '..', '..'), codeRoot(),

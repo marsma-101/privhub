@@ -558,7 +558,13 @@ console.log('\n── G 内容区所有权契约（docx 残留防治，方案 §
   const editMd = files.find((f) => f.rel === 'plugins/privhub-files-edit-md/client/index.js')
   const comments = files.find((f) => f.rel === 'plugins/privhub-files-comments/client/index.js')
   ok(editMd && !hasMarker(editMd.src), 'edit-md 的节点（.md-inline-root）不带归属标记 → 宿主的清理不会碰它')
-  ok(comments && !hasMarker(comments.src), 'comments 的节点（mark 锚点）不带归属标记 → 宿主的清理不会碰它')
+  /* 2026-12-03：comments 已移入 _deprecated-review（批注随 12-01 定案搁置）。真源不在采集范围内时
+   * 不再断言（否则是一条恒红的假失败）；文件若移回产品树，这条断言自动恢复。 */
+  if (comments) {
+    ok(!hasMarker(comments.src), 'comments 的节点（mark 锚点）不带归属标记 → 宿主的清理不会碰它')
+  } else {
+    console.log('  ⏭️  跳过「comments 节点不带归属标记」：privhub-files-comments 已归档')
+  }
 
   /* A3 插件 CSS 不得用“按别人的后代反查布局”的写法（:has(…)）声称拥有内容区。
    * 这是本次 bug 的放大器：只要外来节点还在，整块布局就一直被劫持。
@@ -2298,7 +2304,12 @@ console.log('\n── N 编辑器三态：纯编辑 / 纯预览 / 分屏（默�
  *   ③ 收尾核查：6 个「只读引用者」逐个核过、图片/PDF 是宿主亲儿子、两个舱位与两个状态类没被复用。
  */
 console.log('\n── M 批注锚点 ← 宿主交来的渲染根（第二步 d：跨插件 DOM 认领归零）──')
-{
+/* 2026-12-03：privhub-files-comments 已移入 _deprecated-review（批注随 12-01 定案搁置）。
+ * 这一整段（源码级 / 行为级 / 收尾核查）都在驱动 comments 真身；真源缺席时整段跳过并明确标注，
+ * 不让 ENOENT 打断整个个人空间界面套件。文件保留，功能复活时移回目录即恢复。 */
+if (!existsSync(join(ROOT, 'plugins', 'privhub-files-comments', 'client', 'index.js'))) {
+  console.log('  ⏭️  跳过：privhub-files-comments 已归档')
+} else {
   const CMT_PATH = join(ROOT, 'plugins', 'privhub-files-comments', 'client', 'index.js')
   const CMT_SRC = readFileSync(CMT_PATH, 'utf8')
   const CMT_BARE = stripJsComments(CMT_SRC)
@@ -2356,6 +2367,12 @@ console.log('\n── M 批注锚点 ← 宿主交来的渲染根（第二步 d�
   const READONLY = ['office', 'dataview', 'mdpage', 'versions', 'publish', 'invite']
   for (const name of READONLY) {
     const dir = join(ROOT, 'plugins', 'privhub-files-' + name, 'client')
+    /* 2026-12-03：dataview / mdpage / versions / publish / invite 已移入 _deprecated-review
+     * （数据视图等随 12-01 定案搁置）。目录不在产品树时跳过并标注，不再报一条恒红的假失败。 */
+    if (!existsSync(dir)) {
+      console.log('  ⏭️  跳过只读引用者 ' + name + '：privhub-files-' + name + ' 已归档')
+      continue
+    }
     const srcs = []
     if (existsSync(dir)) {
       const walk = (d) => {

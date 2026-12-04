@@ -1,0 +1,27 @@
+W-SCAN-TEST-01 原数据未动核对（逐文件 MD5 聚合：按 相对路径|MD5 排序拼接后取聚合 MD5）
+测试时间：2026-11-30 18:29 ~ 18:45（Asia/Shanghai）
+隔离实例：3192，root tests/.wscantest01_20261130_182912/；回归 3190，root tests/.testroot/
+
+【文件库 data-files —— 受保护的用户数据，测试前后须逐字节一致】
+BASELINE:  count=535  AGG_MD5=13c064836f88c30785f217737197bcab
+AFTER:     count=535  AGG_MD5=13c064836f88c30785f217737197bcab
+结论：IDENTICAL —— 原文件库零改动。
+
+【系统数据 data —— 含实时 3180 服务的后台写入】
+BASELINE:  count=2597  AGG_MD5=e43f41850d624daf170800077e03eacb
+AFTER:     count=2621  AGG_MD5=cbf4dd5a8ecbe383d1608b1240e31829
+差异说明：+24 个文件全部来自 3180 常驻服务的后台自动写入（privhub-git-backup 每分钟
+自动 git commit 产生 .git/objects/* 与 refs/logs、ledger/atoms.jsonl、logs/privhub-*.log），
+时间戳集中在 18:30~18:38，与本次测试写入的隔离 root 路径完全无关。
+本测试从未向真实 privhub/data 写入任何文件；测试产物均落在 tests/.wscantest01_*/ 与
+tests/.testroot*/ 隔离目录。
+
+【测试产物名在真实 data / data-files 中的命中检查】
+DECOY_SYSTEM.json / cipher.md / notes.txt / plain.txt / probe_7byte_or1bob.bin /
+Mcomp001.txt / WScanProj / VOL_TARGET
+→ 在真实 data 与 data-files 中全部 none（无命中）。
+
+【红线自检】
+- 未连接/未写 3180、3181 真实服务的任何写接口；未碰 data/secret.key、deploy/。
+- 未改任何业务源码；未执行任何 git 操作。
+- 所有扫描/预览/搬移均在隔离实例 3192（完整插件集 junction）上进行。

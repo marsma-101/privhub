@@ -105,7 +105,17 @@ try {
  */
 function mount(C, lifecycle = false) {
   const o = C.data()
-  for (const [k, fn] of Object.entries(C.computed || {})) Object.defineProperty(o, k, { get: fn.bind(o), configurable: true })
+  /* Vue 的 computed 既可以是函数，也可以是 `{ get, set }` 对象（project-nav 的 moreOpen
+   * 就是后者）。旧写法对对象直接 `fn.bind` → `fn.bind is not a function` 把整个套件打断。
+   * 这里按两种形状分别装配：对象取 .get（只读用途），函数照旧 bind。 */
+  for (const [k, fn] of Object.entries(C.computed || {})) {
+    const getter = typeof fn === 'function' ? fn.bind(o) : (fn && typeof fn.get === 'function' ? fn.get.bind(o) : null)
+    if (!getter) continue
+    /* `{ get, set }` 形状必须连 setter 一起装上：project-nav 的 openTab 会 `this.moreOpen = false`，
+     * 只装 getter 会报 "Cannot set property moreOpen ... which has only a getter"。 */
+    const setter = typeof fn === 'object' && fn && typeof fn.set === 'function' ? fn.set.bind(o) : undefined
+    Object.defineProperty(o, k, { get: getter, set: setter, configurable: true })
+  }
   for (const [k, fn] of Object.entries(C.methods || {})) o[k] = fn.bind(o)
   if (lifecycle && typeof C.mounted === 'function') C.mounted.call(o)
   return o
@@ -199,6 +209,11 @@ console.log('\n── 一条不删：更多抽屉覆盖全部剩余功能 ──
   nav.project = '另一个项目'
   const w = mount(ProjectNav, true)
   ok(w.moreOpen === true, '切项目后当前视图仍在更多里 → 依旧展开（高亮项始终可见）')
+  /* moreOpen 在 2026-11 的 G 组 BUG-5 修复后改成了**跨实例共享**状态
+   * （window.PrivHub.navMore；直挂时降级到模块级 reactive），不再随每次 data() 重建。
+   * 生产里「切到主 tab」走的是 openTab()，它自己会 moreOpen=false；这里直接改 nav.activeView
+   * 绕过了那一步，所以先按生产同款把它收起，再验 mounted() 不会把它**强制**展开。 */
+  w.closeMore()
   nav.activeView = 'files'
   const w2 = mount(ProjectNav, true)
   ok(w2.moreOpen === false, '切到主 tab 的视图后不再强制展开更多')

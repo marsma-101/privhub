@@ -1,0 +1,214 @@
+{
+  "console": [
+    {
+      "type": "log",
+      "text": "[shell] 已加载插件 client: privhub-auth [auth]"
+    },
+    {
+      "type": "log",
+      "text": "[shell] 已加载插件 client: privhub-shell [project-tabs, user-area, app-iconbar, welcome, layer-bar, project-nav, me-view, app-rail, project-head, fav-view, settings, admin-settings, agent-view]"
+    },
+    {
+      "type": "log",
+      "text": "[shell] 已加载插件 client: privhub-admin [admin]"
+    },
+    {
+      "type": "log",
+      "text": "[shell] 已加载插件 client: privhub-admin-acl [acl]"
+    },
+    {
+      "type": "log",
+      "text": "[shell] 已加载插件 client: privhub-admin-audit-panel [audit]"
+    },
+    {
+      "type": "log",
+      "text": "[shell] 已加载插件 client: privhub-admin-console [admin-console]"
+    },
+    {
+      "type": "log",
+      "text": "[shell] 已加载插件 client: privhub-auth [auth]"
+    },
+    {
+      "type": "log",
+      "text": "[shell] 已加载插件 client: privhub-breadcrumb [layer-bar]"
+    },
+    {
+      "type": "log",
+      "text": "[shell] 已加载插件 client: privhub-files-edit-md [md-editor]"
+    },
+    {
+      "type": "log",
+      "text": "[shell] 已加载插件 client: privhub-files-explorer-v3 [tree, panel, preview, user-area, upload, upload-queue, transform]"
+    },
+    {
+      "type": "log",
+      "text": "[shell] 已加载插件 client: privhub-files-office [office-editor]"
+    },
+    {
+      "type": "log",
+      "text": "[shell] 已加载插件 client: privhub-files-upload []"
+    },
+    {
+      "type": "log",
+      "text": "[shell] 已加载插件 client: privhub-files-upload-queue []"
+    },
+    {
+      "type": "log",
+      "text": "[shell] 已加载插件 client: privhub-shell [project-tabs, user-area, app-iconbar, welcome, layer-bar, project-nav, me-view, app-rail, project-head, fav-view, settings, admin-settings, agent-view]"
+    },
+    {
+      "type": "log",
+      "text": "[shell] 已加载插件 client: privhub-shell-home [home]"
+    },
+    {
+      "type": "log",
+      "text": "[shell] 已加载插件 client: privhub-store-ops [admin-storeops]"
+    },
+    {
+      "type": "log",
+      "text": "[shell] 已加载插件 client: privhub-task-board [taskboard-view]"
+    },
+    {
+      "type": "log",
+      "text": "[shell] 已加载插件 client: privhub-task-calendar [calendar-view]"
+    },
+    {
+      "type": "log",
+      "text": "[shell] 已加载插件 client: privhub-trash-ui [trash-view, admin-trash]"
+    },
+    {
+      "type": "log",
+      "text": "[shell] 已加载插件 client: privhub-update [admin-update]"
+    },
+    {
+      "type": "log",
+      "text": "[shell] 已加载插件 client: privhub-webhook [admin-webhook]"
+    }
+  ],
+  "page_errors": [],
+  "all_api": [
+    {
+      "status": 200,
+      "url": "/privhub/api/shell/manifest"
+    },
+    {
+      "status": 200,
+      "url": "/privhub/api/login"
+    },
+    {
+      "status": 200,
+      "url": "/privhub/api/settings"
+    },
+    {
+      "status": 200,
+      "url": "/privhub/api/shell/manifest"
+    },
+    {
+      "status": 200,
+      "url": "/privhub/api/recent"
+    },
+    {
+      "status": 200,
+      "url": "/privhub/api/breadcrumb?project=&path="
+    },
+    {
+      "status": 200,
+      "url": "/privhub/api/trash-list"
+    },
+    {
+      "status": 200,
+      "url": "/privhub/api/projects"
+    },
+    {
+      "status": 200,
+      "url": "/privhub/api/favorites"
+    },
+    {
+      "status": 200,
+      "url": "/privhub/api/recent"
+    },
+    {
+      "status": 200,
+      "url": "/privhub/api/dashboard/overview"
+    },
+    {
+      "status": 200,
+      "url": "/privhub/api/acl/rules"
+    },
+    {
+      "status": 200,
+      "url": "/privhub/api/admin/users?limit=1"
+    },
+    {
+      "status": 200,
+      "url": "/privhub/api/projects"
+    },
+    {
+      "status": 200,
+      "url": "/privhub/api/trash-list"
+    },
+    {
+      "status": 200,
+      "url": "/privhub/api/volumes/list"
+    },
+    {
+      "status": 200,
+      "url": "/privhub/api/audit?limit=5"
+    },
+    {
+      "status": 200,
+      "url": "/privhub/api/volumes/list"
+    },
+    {
+      "status": 200,
+      "url": "/privhub/api/audit/stats"
+    },
+    {
+      "status": 200,
+      "url": "/privhub/api/settings"
+    },
+    {
+      "status": 200,
+      "url": "/privhub/api/storage/plaintext"
+    },
+    {
+      "status": 200,
+      "url": "/privhub/api/storage/backups"
+    }
+  ],
+  "steps": [
+    {
+      "step": "entered_storage",
+      "url": "http://127.0.0.1:3180/#/admin/ops/storage"
+    },
+    {
+      "step": "wait",
+      "sec": 1,
+      "body_len": 424,
+      "has_move": false,
+      "has_tier": false
+    },
+    {
+      "step": "wait",
+      "sec": 3,
+      "body_len": 424,
+      "has_move": false,
+      "has_tier": false
+    },
+    {
+      "step": "wait",
+      "sec": 6,
+      "body_len": 872,
+      "has_move": false,
+      "has_tier": false
+    },
+    {
+      "step": "wait",
+      "sec": 10,
+      "body_len": 872,
+      "has_move": false,
+      "has_tier": false
+    }
+  ],
+  "final_body": "▣\nPrivHub\n· 项目驾驶舱\n🏠\n欢迎\n选择项目：\n选择项目…\n.pool\n1\nAI小说研究\n_refcheck_reg\ndsh-tag-memory\ndsh插件开发\nmemory-tap-mcp\nprivhub\ntpadminblc8z-F测试\n公共\n引擎班组\n零度数字人\n＋\n👤 用户\n系\n系统管理员\n🌙 深色\n退出\n🕘 最近\nA−\n100%\nA+\n展示区 · 看\n📊\n项目总览\n🗂\n我的\n🔌\n智能体接入\n控制区 · 管\n🛡\n管理控制台\nadmin\n⚙\n设置\n以项目为中心：进度 / 节点 / 卡点优先；个人任务与日程由项目自动同步。\n☰\n«\n管理控制台\n/\n系统运维\n/\n存储\n🔍\n?\n↻\n← 返回文件\n📊\n概览\n📊\n管理概览\n👥\n用户与权限\n👥\n用户管理\n📁\n项目权限\n+ 更多 3 项\n🗂️\n内容治理\n🏷️\n标签管理\n待接入\n🗑️\n回收站\n+ 更多 2 项\n⚙️\n系统运维\n🗄️\n存储\n⚙️\n系统设置\n🧾\n审计日志\n+ 更多 7 项\n数据存放4 块盘 · 642 个文件 · 53.8 MB\n加密形态明文落盘（最快，可直读）\n程序与库已分离（数据在独立盘）\n💾总览🔐加密形态🚚搬迁与整理\n💾 存储卷\n＋ 挂载新卷\n💾1号库默认写入编辑卸载\nG:\\privhub-files\n0 个文件 · 0 B | 盘已用 2.6 TB / 3.6 TB（70.5%），剩余 1.1 TB\n⚡临时存储编辑卸载\nC:\\热卷\n0 个文件 · 0 B | 盘已用 146 GB / 222 GB（66%），剩余 75.5 GB\n💾D盘privhub-date编辑卸载\nD:\\privhub-date\n0 个文件 · 0 B | 盘已用 97 GB / 488 GB（19.9%），剩余 391 GB\n💾主库（系统）主库设为默认\nG:\\program\\dsh-SQL\\privhub\\data-files\n642 个文件 · 53.8 MB | 盘已用 2.6 TB / 3.6 TB（70.5%），剩余 1.1 TB\n库根位置与布局原理（技术细节）"
+}

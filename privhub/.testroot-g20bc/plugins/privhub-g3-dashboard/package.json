@@ -1,0 +1,7 @@
+{
+  "name": "privhub-g3-dashboard",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "G3 项目驾驶舱（后端）：GET /privhub/api/dashboard/overview 跨项目只读聚合——I1 核身 + I2 可见判权 + I3.stats 文件计数，进度投影自 G4 tasks 表。"
+}
