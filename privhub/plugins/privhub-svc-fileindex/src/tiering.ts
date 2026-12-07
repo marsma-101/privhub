@@ -55,6 +55,13 @@ export interface TieringStats {
   moved: number
   skipped: number
   failed: Array<{ id: string; error: string }>
+  /**
+   * 本轮是否因「蓝绿待命槽」被整体跳过（ARCH-20261204-02 §1.2 附加字段）。
+   *
+   * 只在短路路径出现；正常轮次不写这个字段（缺省 = false），
+   * 既有消费方读 `moved/skipped/failed` 不受影响。
+   */
+  standby?: boolean
 }
 
 export interface TieringRunner {
@@ -71,12 +78,19 @@ export interface TieringRunner {
 /**
  * 造一个搬移编排器。
  *
- * @param getIndex   取索引服务（可能还没挂载好）
- * @param getVolumes 取卷服务（单卷部署时可能不存在）
+ * @param getIndex    取索引服务（可能还没挂载好）
+ * @param getVolumes  取卷服务（单卷部署时可能不存在）
+ * @param getStandby  取「当前进程是否待命槽」的惰性闭包（ARCH-20261204-02 §1.1）。
+ *                    每次 `runOnce` 都重新求值 —— 待命 → 激活是运行期状态翻转，
+ *                    不能在构造期快照。**闭包内部**取不到 core（privhub 未就绪）
+ *                    时必须返回 true：宁可少搬一轮，不可双槽并发搬移
+ *                    （两个进程的单飞保护互相不可见）。
+ *                    不传该参数 = 保持旧行为（视为在线），供既有直调方/自检零改动。
  */
 export function createTieringRunner(
   getIndex: () => IndexLike | null,
   getVolumes: () => VolumesLike | null,
+  getStandby?: () => boolean,
 ): TieringRunner {
   let timer: NodeJS.Timeout | null = null
   let running: Promise<TieringStats> | null = null
@@ -85,6 +99,18 @@ export function createTieringRunner(
   const empty = (): TieringStats => ({ moved: 0, skipped: 0, failed: [] })
 
   const runOnce = async (limit = 20): Promise<TieringStats> => {
+    /* 蓝绿待命闸门（ARCH-20261204-02 §1.1 编排层）：
+     * 定时 / 手动按钮 / 水位重试三个入口全部汇到 runOnce，因此单点短路即可全覆盖。
+     * 短路必须在 `running` 合并之前：待命槽不该占住单飞位，也不该返回上一轮的真实结果
+     * （那会让管理台误以为「刚刚搬了 0 个」而不是「本槽不可用」）。 */
+    if (getStandby) {
+      let standby = true
+      try { standby = getStandby() !== false } catch { standby = true }
+      if (standby) {
+        last = { ...empty(), at: Date.now(), standby: true }
+        return last
+      }
+    }
     /* 并发保护：定时器和手动按钮可能同时触发。
      * 两个搬移任务同时改同一批条目会让「复制→改索引→删源」的交错变得不可推理。 */
     if (running) return running

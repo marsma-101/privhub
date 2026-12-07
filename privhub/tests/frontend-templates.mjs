@@ -239,6 +239,47 @@ for (const e of withErrors.slice(0, 15)) console.log('       ' + e)
 ok(withWarnings.length === 0, `模板编译零警告${withWarnings.length ? '（' + withWarnings.length + ' 个）' : ''}`)
 for (const w of withWarnings.slice(0, 15)) console.log('       ' + w)
 
+/* ---- 2b. 模板里不得出现裸 `window.`（白屏防复发） ---- *
+ * 本项目模板是**字符串**、由 Vue 运行时编译器编译：模板表达式里的 `window` 会被
+ * 解析成 `_ctx.window`（组件实例上没有这个属性 ⇒ undefined）。于是
+ *   `{{ window.PrivHub && window.PrivHub.roleLabel(...) }}`
+ * 在渲染时抛 TypeError，整块界面白屏（用户管理页就栽在这里）。
+ *
+ * 规则只查反引号模板段（`template: \`...\`` 的内部），不查模块顶部 JS 区，
+ * 也不查 HTML 注释 —— 顶部解构 `const { api } = window.PrivHub` 是正确写法。
+ * 正确姿势：在 methods/computed 里取 window.PrivHub，模板只调方法名。
+ */
+console.log('\n── 模板内裸 window 引用检查 ──')
+
+/** 从模板 HTML 里剥掉 HTML 注释（<!-- ... -->）。 */
+function stripHtmlComments(html) {
+  return html.replace(/<!--[\s\S]*?-->/g, '')
+}
+
+/**
+ * 找模板段里的裸 `window.`（排除注释与字符串里的合法用法）。
+ * 只认「前面不是标识符字符、不是 `.`」的 window，避免把 `foo.window.x` 误报。
+ */
+function findBareWindow(file, src) {
+  const problems = []
+  for (const t of extractTemplates(src)) {
+    const html = stripHtmlComments(t.html)
+    const lines = html.split('\n')
+    for (let i = 0; i < lines.length; i++) {
+      const m = /(^|[^\w.$])window\s*\./.exec(lines[i])
+      if (!m) continue
+      problems.push(`${file}:${t.line + i}  ${lines[i].trim().slice(0, 160)}`)
+    }
+  }
+  return problems
+}
+
+const bareWindows = []
+for (const f of files) bareWindows.push(...findBareWindow(f.name, readFileSync(f.file, 'utf8')))
+ok(bareWindows.length === 0,
+  `模板段内没有裸 window 引用${bareWindows.length ? '（' + bareWindows.length + ' 处）' : ''}`)
+for (const p of bareWindows.slice(0, 15)) console.log('       ' + p)
+
 /* ---- 3. 插值变量检查（正确处理 v-for 作用域与 v-pre） ---- */
 console.log('\n── 模板插值变量检查 ──')
 
@@ -561,6 +602,29 @@ if (!existsSync(join(ROOT, RAG_CLIENT_REL))) {
     '操作栏只要扫描出重复就常驻（不依赖是否已勾选）')
 }
 
+/* ---- 4b-2. 回收站「改名恢复」框必须落在 v-for 作用域内 ----
+ * 这是 P0-10 的回归闸。旧写法把 `v-if="renameFor === t.id"` 放在 v-for 之外，
+ * 模板编译不报错（t 在运行时才是 undefined），但恢复冲突时改名框永不渲染 ——
+ * 「同名无法恢复」的死路，用户只能放弃或手动改名。断言盯结构而不是行号：
+ * 改名框（含 confirmRename(t) 的那个 div）必须出现在 v-for 的 <template> 之内。 */
+console.log('\n── 回收站改名恢复框的作用域 ──')
+{
+  const TRASH_REL = 'plugins/privhub-trash-ui/client/index.js'
+  const trashSrc = asLF(TRASH_REL)
+  const tpl = (extractTemplates(trashSrc)[0] || {}).html || ''
+  const vFor = tpl.indexOf('v-for="t in shown"')
+  const renameBox = tpl.indexOf('v-if="renameFor === t.id"')
+  /* 用 v-for 的 <template ...> 闭合作为作用域边界：改名框的起点必须落在它之前。 */
+  const tplOpen = tpl.lastIndexOf('<template', vFor)
+  const tplClose = tpl.indexOf('</template>', tplOpen)
+  ok(vFor >= 0 && renameBox > vFor,
+    '改名框出现在 v-for 之后（同一循环体内，t 可达）')
+  ok(tplClose > renameBox,
+    '改名框位于 v-for 的 <template> 作用域内（不是循环外的孤儿节点）')
+  ok(/confirmRename\(t\)/.test(tpl.slice(vFor, tplClose)),
+    '改名框的「改名并恢复」按钮在循环作用域内绑定 confirmRename(t)')
+}
+
 /* ---- 4c. 限宽居中的页面根：必须自带滚动容器 ----
  * 骨架 .main 是 `flex:1; overflow:hidden`。直接挂在它下面的视图，根元素自己不滚就等于
  * 内容被静默裁掉 —— 用户看到的是「这个页面没有滚动条」，控制台一条错都不报。
@@ -617,6 +681,139 @@ for (const p of centeredRoots.slice(0, 10)) console.log('       ' + p)
 const viRule = /\.view-inner\s*\{[\s\S]*?\}/.exec(skCss)
 ok(viRule && /overflow-y:\s*(auto|scroll)/.test(viRule[0]),
   '骨架 .view-inner 可纵向滚动（h2+内容型面板靠它拿到滚动条，不必人人自己套 .modal-body）')
+
+/* ---- 4d. 过程态（ARCH-20261204-02 §3/§4/§6 · 蓝图 A18/A19/A21）----
+ * 这三条都是「只在断线/刷新/重登录时才看得出来」的过程态，界面正常时永远绿 ——
+ * 一旦有人顺手删掉监听，功能静默失效且没有任何报错。断言盯契约关键字，不盯行号。 */
+console.log('\n── 过程态：SSE 断线 / 未保存保护 / 导航落点 ──')
+{
+  /* §3 A18：日历 SSE 必须挂 error 监听（停原生无限重连）、onopen 对账、401 走停流 */
+  const calSrc = asLF('plugins/privhub-task-calendar/client/index.js')
+  ok(/addEventListener\('error'/.test(calSrc), '§3 日历 SSE 注册了 error 监听（不再把重连交给 EventSource 原生行为）')
+  ok(/onStreamError\s*\(/.test(calSrc) && /es\.close\(\)/.test(calSrc),
+    '§3 error 处理里显式 close() 连接（禁止原生无限重试）')
+  ok(/addEventListener\('open'/.test(calSrc) && /resyncSnapshot\s*\(/.test(calSrc),
+    '§3 重连成功（open）后强制重拉快照对账（不依赖增量流保最终一致）')
+  ok(/auth:login/.test(calSrc), '§3 401/未登录时停流并等 auth:login 重开（会话过期不重连风暴）')
+  ok(/\/privhub\/api\/me/.test(calSrc) && /\[5000,\s*15000,\s*60000\]/.test(calSrc),
+    '§3 探测 /me 判会话 + 5s/15s/60s 指数退避')
+
+  /* §4 A19：md 编辑器 beforeunload 拦截 + sessionStorage 草稿（按用户隔离） */
+  const mdSrc = asLF('plugins/privhub-files-edit-md/client/index.js')
+  ok(/addEventListener\('beforeunload'/.test(mdSrc) && /preventDefault\(\)/.test(mdSrc),
+    '§4 注册 beforeunload 且 dirty 时 preventDefault（有未保存修改按 F5 会被拦截）')
+  ok(/bindBeforeUnload\s*\(/.test(mdSrc) && /unbindBeforeUnload\s*\(/.test(mdSrc),
+    '§4 beforeunload 组件级去重：mounted 挂一份、beforeUnmount 摘掉')
+  ok(/privhub_md_draft_/.test(mdSrc) && /sessionStorage/.test(mdSrc),
+    '§4 草稿键 privhub_md_draft_<username>（sessionStorage 按用户隔离）')
+  ok(/restoreDraft\s*\(/.test(mdSrc) && /discardDraft\s*\(/.test(mdSrc) && /恢复草稿/.test(mdSrc),
+    '§4 草稿恢复给「恢复草稿 / 丢弃」双按钮（不用 confirm 阻塞主路径）')
+
+  /* §6 A21：骨架导航落点 sessionStorage 键 + 恢复 + 登出清理 */
+  ok(/privhub_nav_loc_/.test(skeletonSrc), '§6 骨架落点键 privhub_nav_loc_<username>')
+  ok(/scheduleNavLocSave\s*\(/.test(skeletonSrc) && /saveNavLocNow\s*\(/.test(skeletonSrc),
+    '§6 setActiveView / openDir 写入落点（防抖）')
+  ok(/restoreNavLoc\s*\(/.test(skeletonSrc) && /navLocValid\s*\(/.test(skeletonSrc),
+    '§6 登录成功后恢复落点并做三重校验（项目可见 / 视图可用 / admin 权限）')
+  ok(/clearNavLoc\s*\(/.test(skeletonSrc) && /doLogout\(\)[\s\S]{0,200}clearNavLoc/.test(skeletonSrc),
+    '§6 主动登出清理落点键（防换用户读到他人落点）')
+
+  /* ---- 第⑥块：上传 409 stale / 断点续传文案 / anon 草稿 / 目录存在性 ---- */
+  console.log('\n── 第⑥块：上传过程态 + 草稿 + 落点目录校验 ──')
+  /* §5.1 A20：骨架必须暴露 markVersionStale 给 XHR 直连路径（不走 api()/fetch 兜底） */
+  ok(/window\.PrivHub\.markVersionStale\s*=\s*markVersionStale/.test(skeletonSrc),
+    '§5.1 骨架暴露 window.PrivHub.markVersionStale（XHR 直连路径也能弹阻断刷新层）')
+  const g1Src = asLF('plugins/privhub-files-explorer-v3/client/g1upload.js')
+  const legacyUpSrc = asLF('plugins/privhub-files-upload/client/index.js')
+  for (const [label, src] of [['explorer-v3/g1upload', g1Src], ['files-upload(兼容)', legacyUpSrc]]) {
+    ok(/r\.body\.code\s*===\s*'PRIVHUB_CLIENT_STALE'/.test(src) && /PrivHub\.markVersionStale/.test(src),
+      `§5.1 ${label} 识别 409 PRIVHUB_CLIENT_STALE 并调骨架 markVersionStale`)
+    ok(/stale:\s*true/.test(src) && /retryable:\s*false/.test(src),
+      `§5.1 ${label} stale 错误标记 retryable:false（不进入重试循环）`)
+  }
+  /* §5.3：大文件失败文案给出断点续传说明（重新选择同一文件自动跳过已传分片） */
+  ok(/大文件失败后重新选择同一文件会自动跳过已传分片/.test(g1Src),
+    '§5.3 大文件失败文案说明断点续传（重新选择同一文件从断点继续）')
+
+  /* 第⑤块缺口 2：AUTH.user 已清（anon）时放弃写草稿，避免落进永不再读的孤儿键 */
+  ok(/persistDraftNow\s*\(\)\s*\{[\s\S]{0,400}if\s*\(!\(AUTH\s*&&\s*AUTH\.user\)\)\s*return/.test(mdSrc),
+    '第⑤块缺口2 persistDraftNow 在 AUTH.user 为空时直接 return（不写 anon 孤儿草稿键）')
+
+  /* 第⑤块缺口 3：FILE_FAMILY 视图恢复前校验 path 仍在项目目录树中 */
+  ok(/navPathExists\s*\(/.test(skeletonSrc) && /nav\.navPathExists\s*\(/.test(skeletonSrc),
+    '第⑤块缺口3 navLocValid 校验落点目录存在性（navPathExists 逐段核验）')
+  ok(/async\s+navLocValid\s*\(/.test(skeletonSrc) && /await\s+this\.navLocValid\s*\(/.test(skeletonSrc),
+    '第⑤块缺口3 navLocValid 改异步且 restoreNavLoc await（目录核验要读 list）')
+}
+
+/* ---- 4e. 小白全流程第二轮（2026-12-06）三项缺陷的静态断言 ----
+ * 这些缺陷的共同点是「界面上看着有按钮，点下去什么都不对」：
+ *   ① 新建文档 → 产出 .html，编辑链只认 md，点开静默无反应；
+ *   ② dev 类按钮点击写成 `: null`，静默无反应；
+ *   ③ 收藏先 toast 后请求，失败也显示成功；回收站加载前误显示「是空的」。
+ * 只断言行为契约（调哪个接口 / toast 什么文案 / 判定顺序），不钉行号。 */
+console.log('\n── 小白全流程第二轮：新建文档 / dev 按钮 / 收藏时序 / 回收站加载态 ──')
+{
+  const opsSrc = asLF('plugins/privhub-files-explorer-v3/client/ops.js')
+  const treeSrc = asLF('plugins/privhub-files-explorer-v3/client/tree.js')
+  const sideSrc = asLF('plugins/privhub-files-explorer-v3/client/side.js')
+  const detailSrc = asLF('plugins/privhub-files-explorer-v3/client/detail.js')
+  const favSrc = asLF('plugins/privhub-shell/client/favorites.js')
+  const trashUiSrc = asLF('plugins/privhub-trash-ui/client/index.js')
+
+  /* ① 新建文档默认产出 .md（走 /api/doc，唯一可在线编辑的文档链） */
+  ok(/async\s+function\s+newDocFile\s*\(/.test(opsSrc), '新建文档有独立实现 newDocFile()（不再跳到已归档的 template 视图）')
+  const newDocBody = (/async function newDocFile\(\)[\s\S]*?\n\}/.exec(opsSrc) || [''])[0]
+  ok(/\.md'/.test(newDocBody), '新建文档产出 .md 扩展名')
+  ok(/'\/privhub\/api\/doc'/.test(newDocBody) && /method:\s*'PUT'/.test(newDocBody),
+    '新建文档走 PUT /privhub/api/doc（md 专属写接口：版本/双链/自动编辑都在这条链上）')
+  ok(/openTab\s*\(/.test(newDocBody), '新建文档后立即 openTab（建完就能编辑，不停在列表）')
+  ok(!/setActiveView\('template'\)/.test(treeSrc),
+    '树菜单「新建文档」不再跳 template 视图（该插件已归档，跳过去只会显示「暂未开放」）')
+  ok(/onNewDoc\(\)\s*\{\s*store\.newMenu\s*=\s*false;\s*void\s+newDocFile\(\)/.test(treeSrc),
+    '树菜单「📄 新建文档」直接调 newDocFile()')
+  ok(/newDoc\(\)\s*\{\s*newDocFile\(\)\s*\}/.test(sideSrc), '边栏「新建文档」区有 Markdown 文档入口')
+  ok(/newDocFile/.test(sideSrc), '边栏已接入 newDocFile（否则新增按钮点了没反应）')
+
+  /* ② dev 类按钮：不可编辑类型点击必须给 toast，不再 `: null` */
+  for (const [label, src] of [['side.js', sideSrc], ['detail.js', detailSrc]]) {
+    ok(/notSupported\(\)\s*\{\s*window\.PrivHub\.toast\('该类型暂不支持在线编辑'/.test(src),
+      `${label} 的 dev 类按钮提示方法存在且文案为「该类型暂不支持在线编辑」`)
+    ok(/isEdit\s*\?\s*edit\(\)\s*:\s*notSupported\(\)/.test(src),
+      `${label} 的「编辑」在不可编辑类型上走 notSupported（不是 : null 静默）`)
+    ok(!/isEdit\s*\?\s*edit\(\)\s*:\s*null/.test(src), `${label} 不再有「编辑 → : null」的静默写法`)
+  }
+
+  /* ③ 收藏反馈时序：请求成功才 toast「已加入收藏」，失败 toast「收藏失败，请重试」 */
+  const favListener = (/bus\.on\('fav:add',[\s\S]*?\n\}\)/.exec(favSrc) || [''])[0]
+  ok(/await\s+api\('\/privhub\/api\/favorites'/.test(favListener), 'fav:add 监听先 await 收藏 POST')
+  const toastIdx = favListener.indexOf("toast('已加入收藏")
+  const awaitIdx = favListener.indexOf('await api(')
+  ok(awaitIdx >= 0 && toastIdx > awaitIdx, '「已加入收藏」toast 在 POST await 之后（成功才提示）')
+  ok(/收藏失败，请重试/.test(favListener), '收藏失败有明确文案「收藏失败，请重试」')
+  for (const [label, src] of [['ops.js', opsSrc], ['detail.js', detailSrc], ['side.js', sideSrc]]) {
+    /* 去注释再取函数体：注释里会写明「不再先 toast」这句原话，留着会把说明文字当代码。 */
+    const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+    const fn = label === 'ops.js'
+      ? (/function doFavorite\(\)[\s\S]*?\n\}/.exec(code) || [''])[0]
+      : (/^\s*fav\(\)\s*\{[\s\S]*?\n\s*\},/m.exec(code) || [''])[0]
+    ok(fn.length > 0 && !/已加入收藏/.test(fn),
+      `${label} 的收藏调用点不再自己先 toast「已加入收藏」（统一交给 favorites.js 回包后提示）`)
+  }
+
+  /* ④ 回收站加载态：loaded 标志 + 加载文案在空态之前 */
+  ok(/trashLoaded:\s*false/.test(skeletonSrc), '骨架 nav 有 trashLoaded 初始状态')
+  ok(/async\s+loadTrash\(\)[\s\S]{0,400}nav\.trashLoaded\s*=\s*false/.test(skeletonSrc),
+    'loadTrash 进入时置 trashLoaded=false（回包前不显示空态）')
+  ok(/nav\.trashLoaded\s*=\s*true/.test(skeletonSrc), 'loadTrash 回包后置 trashLoaded=true（成功失败都算已尝试）')
+  ok(/async\s+openTrash\(\)[\s\S]{0,300}await\s+nav\.loadTrash\(\)/.test(skeletonSrc),
+    'openTrash 路径确实触发 loadTrash（进入回收站会刷新）')
+  const loadIdx = trashUiSrc.indexOf('正在加载回收站…')
+  const emptyIdx = trashUiSrc.indexOf('当前项目回收站是空的')
+  ok(loadIdx >= 0, 'trash-ui 有「正在加载回收站…」加载态')
+  ok(loadIdx >= 0 && emptyIdx > loadIdx, '加载态分支在「回收站是空的」空态之前（顺序决定用户看到什么）')
+  ok(/v-else-if="!nav\.trashLoaded"/.test(trashUiSrc), 'trash-ui 用 nav.trashLoaded 判定加载中')
+}
 
 console.log(`\n${'='.repeat(56)}`)
 console.log(`  前端模板回归：${pass} 通过 / ${fail} 失败`)

@@ -322,6 +322,8 @@ export function registerRoutes(ctx: Context, _svc: StoreOpsService, _hooks?: unk
     const r = await orch.startMove({
       targetVolumeId: entry.volumeId ?? null, mode, includePersonal: true,
       actor: String(body.actor || u.username), gapMs: 0, onlyIds: [id],
+      /* ARCH-20261204-02 §2.1：job:closed 的 action 显式标为换形态。 */
+      action: 'g7:transform',
     })
     if (r === null) { json(res, 503, { ok: false, error: 'G7 编排依赖未就绪' }); return }
     if (!r.started) { json(res, 409, { ok: false, error: 'G7 忙或文件不可换形态，请稍后重试' }); return }

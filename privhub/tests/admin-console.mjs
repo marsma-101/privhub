@@ -387,7 +387,7 @@ windowStub.PrivHub = {
 
 /* ══════════ 3. 加载插件模块（真实 import；styles.js 会往 document.head 插样式） ══════════ */
 const mod = {}
-for (const f of ['routes', 'store', 'panelbus', 'confirm', 'toast', 'ui', 'action', 'sidebar', 'topbar', 'breadcrumb', 'sectionheader', 'guide', 'panels', 'shell', 'index']) {
+for (const f of ['routes', 'store', 'panelbus', 'confirm', 'toast', 'ui', 'action', 'sidebar', 'topbar', 'breadcrumb', 'sectionheader', 'guide', 'panels', 'shell', 'index', 'tipflip']) {
   mod[f] = await import('file:///' + join(CLIENT, f + '.js').replace(/\\/g, '/'))
 }
 ok(!!mod.index.default, '插件入口可加载（export default 存在）')
@@ -968,6 +968,22 @@ ok(!findByClass(mountHost, 'mp-path'), '旧镜像面板已退役（总览标签�
 const panelsSrc = readFileSync(join(CLIENT, 'panels.js'), 'utf8')
 ok(!panelsSrc.includes('legacy-scan'), '旧老库迁移面板已退役（panels.js 不再引用 legacy-scan）')
 
+/* 备份恢复 UI 安全包装（P1-6）：恢复必须经**两道确认**（说明影响范围 + 逐字输入关键词），
+ * 且只调既有的 /backup/restore（不新增后端）。断言盯行为，不盯行号。 */
+console.log('\n── 备份恢复 UI 安全包装 ──')
+ok(/\/privhub\/api\/backup\/list/.test(panelsSrc), '备份面板读取快照列表（/backup/list）')
+ok(/\/privhub\/api\/backup\/restore/.test(panelsSrc), '恢复动作调用既有 /backup/restore（不新增后端）')
+ok(/async restoreSnapshot\(/.test(panelsSrc), '存在 restoreSnapshot 恢复入口')
+{
+  const fnStart = panelsSrc.indexOf('async restoreSnapshot(')
+  const fnEnd = panelsSrc.indexOf('\n    },', fnStart) > 0 ? panelsSrc.indexOf('\n    },', fnStart) : panelsSrc.length
+  const body = panelsSrc.slice(fnStart, fnEnd > 0 ? fnEnd : panelsSrc.length)
+  const confirmCount = (body.match(/await confirmAction\(/g) || []).length
+  ok(confirmCount >= 2, `恢复前至少两道确认（实际 ${confirmCount} 道）`)
+  ok(/require:\s*'恢复'/.test(body), '最终确认要求逐字输入「恢复」才放行')
+  ok(/不可撤销|覆盖/.test(body), '确认文案明确提示不可撤销 / 会覆盖现有文件')
+}
+
 /* ══════════ 8. 交付契约：骨架接线 ══════════ */
 console.log('\n── 骨架接线契约 ──')
 const skeleton = readFileSync(join(ROOT, 'frontend', 'index.html'), 'utf8')
@@ -988,6 +1004,108 @@ const manifest = JSON.parse(readFileSync(join(CLIENT, 'manifest.json'), 'utf8'))
 ok((manifest.slots || []).includes('admin-console'), '插件 manifest 声明 admin-console slot')
 ok((manifest.barItems || []).some((b) => b.view === 'admin' && b.adminOnly),
   '管理控制台图标栏条目为 adminOnly（普通用户看不到管理入口）')
+
+/* ══════════ 7.8 ⓘ 气泡边缘翻转（2026-12-05 UI 第二批 D1/D2） ══════════
+ * 纯函数 tipPlacement 是翻转判定的唯一真源，直接对它的输入输出断言：
+ *   默认向上、贴顶向下、贴右/左缘改边对齐。样式层（data-tip-y/x 选择器）
+ *   与骨架 ph-tip 的同一套判定也做静态断言，防止只改了一边。 */
+console.log('\n── ⓘ 气泡边缘翻转 ──')
+{
+  const { tipPlacement, placeTip } = mod.tipflip
+  const VW = 1000, VH = 800
+  const W = 246, H = 80
+  const mid = { top: 400, bottom: 415, left: 500, width: 15 }
+  const r1 = tipPlacement(mid, W, H, VW, VH)
+  ok(r1.y === 'up' && r1.x === '', '气泡默认向上、水平居中（视口中央的 ⓘ）')
+
+  const top = { top: 4, bottom: 19, left: 500, width: 15 }
+  ok(tipPlacement(top, W, H, VW, VH).y === 'down', '贴顶（上方放不下）→ 改为向下弹（D1）')
+
+  const right = { top: 400, bottom: 415, left: 990, width: 15 }
+  ok(tipPlacement(right, W, H, VW, VH).x === 'right', '贴右缘 → 气泡改右对齐（D2）')
+
+  const left = { top: 400, bottom: 415, left: 0, width: 15 }
+  ok(tipPlacement(left, W, H, VW, VH).x === 'left', '贴左缘 → 气泡改左对齐')
+
+  const both = { top: 2, bottom: 17, left: 995, width: 15 }
+  const rb = tipPlacement(both, W, H, VW, VH)
+  ok(rb.y === 'down' && rb.x === 'right', '右上角同时贴顶贴右 → 向下 + 右对齐（两维独立翻转）')
+
+  /* placeTip 必须把判定写到宿主的 data-tip-*（CSS 靠它翻转） */
+  const host = makeEl('span')
+  host._attrs.class = 'ad-info'
+  const tip = makeEl('span'); tip.className = 'ad-tip'
+  tip.offsetWidth = W; tip.offsetHeight = H
+  host.querySelector = (sel) => (String(sel).includes('ad-tip') ? tip : null)
+  host.getBoundingClientRect = () => ({ top: 4, bottom: 19, left: 500, width: 15 })
+  host.dataset = {}
+  placeTip(host, { innerWidth: VW, innerHeight: VH })
+  ok(host.dataset.tipY === 'down', 'placeTip 把「向下弹」写到 data-tip-y（CSS 据此翻转）')
+
+  /* 样式层：控制台与骨架都定义了翻转选择器，且箭头随方向翻转 */
+  const stylesSrc = readFileSync(join(CLIENT, 'styles.js'), 'utf8')
+  ok(/\.ad-info\[data-tip-y="down"\] \.ad-tip\s*\{[^}]*top:\s*calc\(100% \+ 8px\)/.test(stylesSrc),
+    '控制台样式：贴顶时气泡翻到下方（data-tip-y="down"）')
+  ok(/\.ad-info\[data-tip-x="right"\] \.ad-tip\s*\{[^}]*right:\s*0/.test(stylesSrc),
+    '控制台样式：贴右时气泡右对齐（data-tip-x="right"）')
+  const skeletonForTip = readFileSync(join(ROOT, 'frontend', 'index.html'), 'utf8')
+  ok(/\.ph-info\[data-tip-y="down"\] \.ph-tip/.test(skeletonForTip) &&
+     /\.ph-info\[data-tip-x="right"\] \.ph-tip/.test(skeletonForTip),
+    '骨架样式：.ph-tip 同样支持向下 / 右对齐翻转')
+  ok(/function phTipPlacement\(/.test(skeletonForTip) && /bindPhTipFlip\(\)/.test(skeletonForTip),
+    '骨架就地保留翻转判定并挂上委托（插件模块不可被骨架 import）')
+}
+
+/* ══════════ 7.9 三态外壳推广（2026-12-05 第二批） ══════════
+ * 第二批把备份面板的四态外壳套到「系统自检 / 状态看板 / 审计日志」三处。
+ * 断言只看契约（有 data-state 计算属性 + 四块 ad-st-*），不盯行号。 */
+console.log('\n── 三态外壳推广 ──')
+{
+  const panelsSrc2 = readFileSync(join(CLIENT, 'panels.js'), 'utf8')
+  ok(/doctorState\(\)/.test(panelsSrc2), '系统自检面板有 doctorState 四态计算属性')
+  ok(/:data-state="doctorState"/.test(panelsSrc2), '系统自检检查项区挂 :data-state')
+  for (const st of ['ad-st-loading', 'ad-st-empty', 'ad-st-error', 'ad-st-data']) {
+    ok(panelsSrc2.includes(st), `系统自检含 ${st} 分支`)
+  }
+  const statusSrc2 = readFileSync(join(CLIENT, 'status-panel.js'), 'utf8')
+  ok(/jobsState\(\)/.test(statusSrc2) && /:data-state="jobsState"/.test(statusSrc2),
+    '状态看板任务区有 jobsState 四态外壳')
+  const auditSrc2 = readFileSync(join(ROOT, 'plugins', 'privhub-admin-audit-panel', 'client', 'index.js'), 'utf8')
+  ok(/listState\(\)/.test(auditSrc2) && /:data-state="listState"/.test(auditSrc2),
+    '审计日志面板有 listState 四态外壳')
+  /* ⓘ 扩充：第二批在自检 / 状态看板 / 审计三处新增的说明实例 */
+  ok((panelsSrc2.match(/class="ad-info"/g) || []).length >= 4,
+    '自检面板补足 ⓘ 实例（系统自检 / 重新检查 / 一键修复）')
+  ok(/class="ad-info"/.test(statusSrc2), '状态看板补 ⓘ（重试说明）')
+  ok((auditSrc2.match(/class="ad-info"/g) || []).length >= 1, '审计面板补 ⓘ（导出说明）')
+}
+
+/* ══════════ 7.10 硬编码语义色清理（2026-12-05 第二批） ══════════
+ * 只在「样式声明」里查语义色字面量；#fff 白字、rgba(0,0,0,…) 阴影、
+ * 回退值 var(--x, #hex) 属于刻意保留，不纳入。纯灰（#999 等）是占位色，不算语义色。 */
+console.log('\n── 硬编码语义色清理 ──')
+{
+  const stylesSrc2 = readFileSync(join(CLIENT, 'styles.js'), 'utf8')
+  const statusSrc3 = readFileSync(join(CLIENT, 'status-panel.js'), 'utf8')
+  const storageSrc = readFileSync(join(CLIENT, 'storage-panel.js'), 'utf8')
+  const semanticHex = (src) => {
+    const hits = []
+    const re = /(?:^|\n)\s*[^{}\n]*\{[^}]*?(?:color|background|border[^:;]*)\s*:\s*#([0-9a-fA-F]{6})\b/g
+    let m
+    while ((m = re.exec(src)) !== null) {
+      const hex = m[1].toLowerCase()
+      if (hex === 'ffffff') continue                 // 白字（实心按钮上）
+      if (/^([0-9a-f])\1\1$/.test(hex)) continue     // #999 #aaa 等纯灰占位
+      hits.push('#' + hex)
+    }
+    return hits
+  }
+  ok(semanticHex(stylesSrc2).length === 0, '控制台公共样式里无残留语义色字面量' + (semanticHex(stylesSrc2).length ? '：' + semanticHex(stylesSrc2).join(', ') : ''))
+  ok(semanticHex(statusSrc3).length === 0, '状态看板里无残留语义色字面量' + (semanticHex(statusSrc3).length ? '：' + semanticHex(statusSrc3).join(', ') : ''))
+  ok(semanticHex(storageSrc).length === 0, '存储面板里无残留语义色字面量' + (semanticHex(storageSrc).length ? '：' + semanticHex(storageSrc).join(', ') : ''))
+  ok(/--admin-ok:/.test(stylesSrc2) && /--admin-danger-soft:/.test(stylesSrc2) && /--admin-warn-soft:/.test(stylesSrc2),
+    '控制台补齐语义色令牌（ok / danger-soft / warn-soft）')
+}
 
 console.log(`\n${'='.repeat(56)}`)
 console.log(`  管理控制台回归：${pass} 通过 / ${fail} 失败`)

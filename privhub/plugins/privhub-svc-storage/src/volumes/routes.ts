@@ -58,6 +58,8 @@ function countersFrom(fi: IndexLike | null): (volumeId: string | null) => { file
 interface CoreLike {
   route: (path: string, handler: (req: never, res: never) => unknown, label?: string) => void
   requireUser: (req: never, res: never) => { role?: string; username?: string } | null
+  /** 蓝绿待命态（ARCH-20261204-02 §1.1 路由层）。待命槽的写操作必须 503。 */
+  standby?: boolean
 }
 
 export function registerVolumeRoutes(
@@ -229,6 +231,13 @@ export function registerVolumeRoutes(
   route('/privhub/api/volumes/tiering-run', async (req: any, res: any) => {
     if (!adminOnly(req, res)) return
     if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'method not allowed' })
+    /* 蓝绿闸门（ARCH-20261204-02 §1.1 路由层）：待命槽不得触发搬移。
+     * 文案与信封模式逐字对齐 storeinfo/scan（:317-320）与 storeops preflight（:187-190）——
+     * 三处同一句话，运维在哪个面板点到都知道是同一个原因。 */
+    if (core.standby) {
+      json(res, 503, { ok: false, error: '当前进程处于蓝绿待命槽，分层搬移不可用；请在在线槽执行' })
+      return
+    }
     try {
       /* 真正的搬移逻辑在 fileindex 侧（它持有索引与条目），这里只做触发。
        * 拿不到就明确报错 —— 不能让按钮点了没反应。

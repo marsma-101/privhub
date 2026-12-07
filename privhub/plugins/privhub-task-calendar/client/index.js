@@ -14,7 +14,7 @@
 
 import './styles.js'
 
-const { api, nav, toast } = window.PrivHub
+const { api, nav, toast, bus } = window.PrivHub
 
 const PRIORITY = {
   low: { label: '低', color: '#7a8699' },
@@ -100,6 +100,16 @@ const TaskCalendarView = {
       _es: null,                        // SSE 连接
       _seeded: {},                      // 已 seed 的项目集合（本会话内）
       _projectToken: '',                // 当前项目令牌（丢弃过期 SSE 事件用）
+      /* §3 断线语义（A18）：重连退避与对账所需的运行态。
+       * _streamFails = 连续失败次数；_reconnectWait = 下一次重连的等待毫秒；
+       * _sseOpened = 本轮流是否成功 open 过（用来判定「这次 open 是不是重连成功」）；
+       * _authOff = 停流后挂的一次性 auth:login 监听（重登录后自动重开）。 */
+      _streamFails: 0,
+      _reconnectWait: 0,
+      _sseOpened: false,
+      _authOff: null,
+      _reconnectTimer: null,  // 退避重连定时器句柄（closeStream/reset 清理）
+      _errorBusy: false,   // 正在处理一次 error（探测 me 期间）→ 忽略并发 error，避免探测风暴
     }
   },
   computed: {
@@ -157,7 +167,7 @@ const TaskCalendarView = {
     weekdays() { return WEEKDAYS },
   },
   mounted() { this.ensureLoaded() },
-  beforeUnmount() { this.closeStream() },
+  beforeUnmount() { this.resetStreamState() },
   methods: {
     pri(p) { return PRIORITY[p] || PRIORITY.normal },
     fmtDayLabel,
@@ -178,7 +188,7 @@ const TaskCalendarView = {
 
     /** 加载项目：只拉服务端本地缓存快照（不再全量拉看板）。 */
     async load(project) {
-      this.closeStream()
+      this.resetStreamState()   // 切项目 = 新的一轮流：连退避计数一起清（见 closeStream 注释）
       this.project = project || ''
       this.error = ''
       this.selected = null
@@ -221,7 +231,15 @@ const TaskCalendarView = {
       await this.load(this.project)
     },
 
-    /* ---------- SSE 增量（I5 → 服务端缓存 → 浏览器） ---------- */
+    /* ---------- SSE 增量（I5 → 服务端缓存 → 浏览器） ----------
+     * 断线语义（ARCH-20261204-02 §3 / 蓝图 A18）三必做：
+     *   ① error 监听必写：收到即 `es.close()`，禁止 EventSource 原生无限重连；
+     *   ② 收到 error 先探一次 `/privhub/api/me`（走全局 api()，401 自动登出 + 提示）：
+     *      会话有效 → 指数退避重连（5s → 15s → 60s 封顶）；401/未登录 → 停流，
+     *      注册一次性 `auth:login` 监听，重登录后重开流；
+     *   ③ 任何重连成功（onopen）后强制重拉 `/calendar/dues` 快照对账 ——
+     *      断线期间错过的增量由快照覆盖，**不依赖增量流保最终一致**。
+     * `closeStream()` 保持幂等；切换项目时 `_projectToken` 校验逻辑不变。 */
     openStream(project, token) {
       this.closeStream()
       if (!project) return
@@ -229,6 +247,18 @@ const TaskCalendarView = {
         /* 同源 EventSource 自动带 HttpOnly 会话 Cookie（privhub_sid），无需把 token 放进 URL。 */
         const es = new EventSource('/privhub/api/calendar/stream?project=' + encodeURIComponent(project))
         this._es = es
+        /* ③ 重连成功 → 快照对账。首次 open 不重拉（load() 刚拉过快照）；
+         * 只要本轮流曾经打开过、或之前失败过，这次 open 就是「重连成功」。 */
+        es.addEventListener('open', () => {
+          if (this._projectToken !== token) return
+          const reconnected = !!this._sseOpened || (this._streamFails || 0) > 0
+          this._sseOpened = true
+          this._streamFails = 0
+          this._reconnectWait = 0
+          if (reconnected) void this.resyncSnapshot(project, token)
+        })
+        /* ① 错误一律走状态机，绝不把重连交给 EventSource 原生行为（它会无限重试）。 */
+        es.addEventListener('error', () => { void this.onStreamError(project, token) })
         es.addEventListener('due-changed', (ev) => {
           if (this._projectToken !== token) return // 已切项目，丢弃旧连接的事件
           let msg
@@ -248,8 +278,89 @@ const TaskCalendarView = {
         })
       } catch { /* SSE 不可用：退化为手动刷新（首屏快照已加载） */ }
     },
+    /* 幂等关流：只拆连接与定时器，**不动**退避计数 —— openStream 每次重连都会先调它，
+     * 若在这里清零，「这次 open 是不是重连」就永远判不出来（对账会漏）。计数只在
+     * `resetStreamState()`（切项目 / 卸载）里清。 */
     closeStream() {
       if (this._es) { try { this._es.close() } catch { /* 忽略 */ }; this._es = null }
+      if (this._reconnectTimer && typeof clearTimeout === 'function') clearTimeout(this._reconnectTimer)
+      this._reconnectTimer = null
+      if (this._authOff) { try { this._authOff() } catch { /* 忽略 */ }; this._authOff = null }
+    },
+    /* 切项目 / 卸载时清空一轮流的全部运行态（含退避计数与登录监听）。 */
+    resetStreamState() {
+      this.closeStream()
+      this._streamFails = 0
+      this._reconnectWait = 0
+      this._sseOpened = false
+      this._errorBusy = false
+    },
+    /* §3 ① / ②：SSE 错误状态机。
+     * 顺序：立即关掉当前连接（停原生重连）→ 探一次 me 判会话 →
+     *   会话有效：按 5s/15s/60s 退避重连；会话失效：停流并挂一次性 auth:login。 */
+    async onStreamError(project, token) {
+      /* 只处理「当前这一轮」的错误：已切项目/已关流 ⇒ 丢弃（避免旧连接的 error 把新流关掉）。 */
+      if (this._projectToken !== token) return
+      const es = this._es
+      if (es) { try { es.close() } catch { /* 忽略 */ }; this._es = null }
+      /* 已挂过登录监听（正在等重登录）→ 不再重复探测/重连，避免错误风暴。 */
+      if (this._authOff) return
+      /* 同一轮 error 正在探测 me（await 未回）→ 丢弃后续并发 error。 */
+      if (this._errorBusy) return
+      this._errorBusy = true
+      /* ② 探一次会话：走全局 api()，401 会由骨架统一 logout()（清 AUTH.user）+ toast「登录已过期」。
+       * 用「探测后 AUTH.user 是否还在」区分两种失败：
+       *   · me.ok=true            → 会话有效 → 退避重连
+       *   · me 失败且 AUTH.user 已空 → 401/未登录（骨架已登出）→ 停流等重登录
+       *   · me 失败但 AUTH.user 还在 → 网络错误（非 401）→ 同样退避重连，不误判登出 */
+      let me = null
+      try { me = await api('/privhub/api/me') } catch { me = null }
+      this._errorBusy = false
+      if (this._projectToken !== token) return // 探测期间已切项目
+      const P = window.PrivHub || {}
+      const loggedOut = !(P.AUTH && P.AUTH.user)
+      if (!me || !me.ok) {
+        if (loggedOut) {
+          /* 401 / 未登录：停流，等重登录后自动重开（骨架在登录成功时 emit 'auth:login'）。
+           * 提示文案与骨架 401 语义对齐（骨架 toast 已发「登录已过期，请重新登录」，这里不重复弹）。 */
+          if (!bus || typeof bus.on !== 'function') return   // 无总线（极端环境）：停流即可
+          this._authOff = bus.on('auth:login', () => {
+            this._authOff = null
+            if (!this.project) return
+            this._streamFails = 0; this._reconnectWait = 0
+            this.openStream(this.project, this._projectToken)
+            void this.resyncSnapshot(this.project, this._projectToken)
+          })
+          return
+        }
+        /* 网络错误（会话仍在）：落到下面的退避重连。 */
+      }
+      /* 会话有效 → 指数退避重连：5s → 15s → 60s 封顶。 */
+      const steps = [5000, 15000, 60000]
+      const wait = this._reconnectWait || steps[0]
+      this._reconnectWait = steps[Math.min(this._streamFails + 1, steps.length - 1)] || steps[steps.length - 1]
+      this._streamFails = (this._streamFails || 0) + 1
+      if (typeof setTimeout !== 'function') return
+      this._reconnectTimer = setTimeout(() => {
+        this._reconnectTimer = null
+        if (this._projectToken !== token) return
+        this.openStream(project, token)
+      }, wait)
+    },
+    /* §3 ③：重连成功后强制重拉快照对账（全量替换当前卡片）。
+     * 服务端 seed 语义本就是「全量替换该项目旧条目」，快照重拉即廉价对账；
+     * 断线期间错过的增量由快照覆盖，不信任增量流的完整性。 */
+    async resyncSnapshot(project, token) {
+      if (this._projectToken !== token) return
+      try {
+        const r = await api('/privhub/api/calendar/dues?project=' + encodeURIComponent(project))
+        if (this._projectToken !== token) return // 回包期间已切项目
+        if (r && r.ok && Array.isArray(r.tasks)) {
+          this.cards = r.tasks.map(toCard).filter(Boolean)
+          this.error = ''
+        }
+        /* 失败不覆盖已有卡片（保留上一次的可用视图），也不弹错 —— 下一轮重连还会再对账。 */
+      } catch { /* 网络错误：同上，保留现状 */ }
     },
 
     /* ---------- 视图切换与翻页 ---------- */

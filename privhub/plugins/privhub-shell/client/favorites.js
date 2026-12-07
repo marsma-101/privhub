@@ -11,15 +11,28 @@
 
 const { api, nav, bus } = window.PrivHub
 
-/* 模块级监听（唯一）：F07 长按菜单 emit 的收藏事件。
+/* 模块级监听（唯一）：F07 长按菜单 / 详情面板 emit 的收藏事件。
  * 注意：组件内【不再】重复监听同一事件——原实现两处都监听，
  * 导致收藏夹视图打开时一次收藏发出两次 POST（服务端有去重，但仍是浪费）。
- * 组件挂载时通过 'favorites:changed' 刷新列表，与写入路径解耦。 */
+ * 组件挂载时通过 'favorites:changed' 刷新列表，与写入路径解耦。
+ *
+ * 反馈时序（2026-12-06 小白全流程第二轮 P1）：**先请求、后 toast**。
+ * 三处调用点（ops.js 右键菜单 / detail.js 详情面板 / side.js 边栏）原先各自
+ * `bus.emit('fav:add')` 之后立刻 toast「已加入收藏」—— 请求还没回包，网络失败或
+ * 无权限时用户也看到「成功」，下次打开收藏夹却是空的。既然三条路共用这一条
+ * bus 监听，反馈就收在这里：成功 →「已加入收藏」，失败 →「收藏失败，请重试」。 */
 bus.on('fav:add', async (payload) => {
   try {
     const r = await api('/privhub/api/favorites', { method: 'POST', body: JSON.stringify(payload) })
-    if (r.ok) bus.emit('favorites:changed', { name: payload.name })
-  } catch { /* 静默：失败不影响主流程 */ }
+    if (r.ok) {
+      window.PrivHub.toast('已加入收藏 ⭐')
+      bus.emit('favorites:changed', { name: payload.name })
+    } else {
+      window.PrivHub.toast((r && r.error) || '收藏失败，请重试', 'error')
+    }
+  } catch {
+    window.PrivHub.toast('收藏失败，请重试', 'error')
+  }
 })
 
 const FavView = {

@@ -573,7 +573,7 @@ export const StoragePanel = {
                 ⚠ 改动<strong>需要重启服务</strong>才生效，且<strong>只影响新写入</strong>的文件；
                 已有文件形态不变，仍可正常读取。
               </div>
-              <div v-if="plainSaving" class="ad-dim" style="margin-top:6px;color:var(--ad-warn)">已保存，重启后生效</div>
+              <div v-if="plainSaving" class="ad-dim" style="margin-top:6px;color:var(--admin-warn, var(--warn))">已保存，重启后生效</div>
 
               <details class="st-details" style="margin-top:12px">
                 <summary>三类数据分别是什么形态？</summary>
@@ -783,7 +783,7 @@ export const STORAGE_PANEL_CSS = `
 
 .st-bar-track {
   height: 8px;
-  background: var(--ad-line);
+  background: var(--admin-border);
   border-radius: 4px;
   overflow: hidden;
 }
@@ -792,8 +792,8 @@ export const STORAGE_PANEL_CSS = `
   border-radius: 4px;
   transition: width .3s ease;
 }
-.st-bar-ok { background: #3aa76d; }
-.st-bar-warn { background: #d9a441; }
-.st-bar-danger { background: #d9534f; }
+.st-bar-ok { background: var(--admin-ok); }
+.st-bar-warn { background: var(--admin-warn); }
+.st-bar-danger { background: var(--admin-danger); }
 .st-bar-off { background: #999; width: 100% !important; opacity: .35; }
 `

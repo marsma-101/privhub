@@ -635,6 +635,17 @@ const BackupPanel = {
         { k: '备份范围（系统数据）', v: s.scope && Array.isArray(s.scope.system) ? s.scope.system.join('、') : '—' },
       ]
     },
+    /**
+     * 快照区的四态（三态示范模板，2026-12-05 UI 第一批）。
+     * 顺序与既有行为一致：出错优先于读取中；刷新时若已有列表则保持 data（只在按钮上提示读取中），
+     * 不把已读到的快照清空成骨架屏。
+     */
+    snapState() {
+      if (this.snapError) return 'error'
+      if (this.snapLoading && !this.snapshots.length) return 'loading'
+      if (!this.snapshots.length) return 'empty'
+      return 'data'
+    },
   },
   methods: {
     async load() {
@@ -745,6 +756,7 @@ const BackupPanel = {
         <div class="ad-section-card">
           <div class="ad-section-card-head">
             <span class="ad-section-card-title">💾 备份状态</span>
+            <span class="ad-info" tabindex="0" role="button" aria-label="自动备份说明">i<span class="ad-tip"><b>自动备份</b>服务器每 60 秒检测一次文件变更，有变化就镜像一份到 <code>data/git-backup</code>（加密镜像，不落明文）。这里只是告诉你它在不在跑，平时不用管。</span></span>
             <button class="ad-btn ad-btn-primary ad-btn-sm" :disabled="busy || !status || !status.gitAvailable" @click="commitNow">
               {{ busy ? '备份中…' : '立即备份' }}
             </button>
@@ -762,28 +774,55 @@ const BackupPanel = {
           自动备份每 60 秒检测一次文件变更；此处可随时手动触发一次提交。
         </div>
 
-        <!-- 备份恢复（P1-6）：列出可恢复快照，恢复前经两道确认（说明影响范围 + 逐字输入）。 -->
-        <div class="ad-section-card">
-          <div class="ad-section-card-head">
-            <span class="ad-section-card-title">♻️ 从备份恢复</span>
-            <button class="ad-btn ad-btn-sm" :disabled="snapLoading" @click="loadSnapshots">{{ snapLoading ? '读取中…' : '刷新快照' }}</button>
+        <!-- 备份恢复（P1-6）：列出可恢复快照，恢复前经两道确认（说明影响范围 + 逐字输入）。
+             2026-12-05 UI 第一批：快照区改用统一的「加载 / 空 / 错误 / 有数据」四态外壳
+             （.ad-pnl[data-state]），作为其余面板套用的示范模板。 -->
+        <div class="ad-pnl" :data-state="snapState">
+          <div class="ad-pnl-head">
+            <span class="ad-pnl-title">♻️ 从备份恢复</span>
+            <span class="ad-pnl-tools">
+              <button class="ad-btn ad-btn-sm" :disabled="snapLoading" @click="loadSnapshots">{{ snapLoading ? '读取中…' : '刷新快照' }}</button>
+              <span class="ad-info" tabindex="0" role="button" aria-label="刷新快照说明">i<span class="ad-tip"><b>刷新快照</b>重新向服务器要一次「可恢复的时间点」清单。平时列表会在进入本页时自动读取，一般不用手动点。</span></span>
+            </span>
           </div>
-          <div class="ad-danger-desc">
-            ⚠ 恢复会用历史快照<b>覆盖现有文件</b>，无法通过界面撤销。执行前建议先「立即备份」保存当前状态。
+
+          <!-- 错误态 -->
+          <div class="ad-pnl-body ad-pnl-state ad-st-error">
+            <div class="ad-pnl-msg">
+              <b>快照列表没取到</b>
+              <p>{{ snapError || '服务器暂时没有响应。你现有的文件没有受影响，稍后重试即可。' }}</p>
+              <div class="ad-actions"><button class="ad-btn ad-btn-primary ad-btn-sm" @click="loadSnapshots">重试</button></div>
+            </div>
           </div>
-          <div v-if="snapError" class="ad-warn-block">{{ snapError }}</div>
-          <div v-else-if="snapLoading" class="ad-dim">正在读取快照列表…</div>
-          <div v-else-if="!snapshots.length" class="ad-dim">暂无可用快照。先做一次「立即备份」，或等待自动备份产生快照。</div>
-          <div v-else>
-            <div v-for="s in snapshots" :key="s.id || s.commit" class="ad-kv" style="align-items:center">
+
+          <!-- 加载态 -->
+          <div class="ad-pnl-body ad-pnl-state ad-st-loading" aria-hidden="true">
+            <div class="ad-skel"><i></i><i></i><i></i></div>
+          </div>
+
+          <!-- 空态 -->
+          <div class="ad-pnl-body ad-pnl-state ad-st-empty">
+            <div class="ad-pnl-msg">
+              <b>还没有可恢复的快照</b>
+              <p>先做一次「立即备份」，或等待自动备份产生第一份快照。快照出现后，这里会列出每个可回退的时间点。</p>
+            </div>
+          </div>
+
+          <!-- 有数据态 -->
+          <div class="ad-pnl-body tight ad-pnl-state ad-st-data">
+            <div class="ad-danger-desc" style="padding:10px 14px 0">
+              ⚠ 恢复会用历史快照<b>覆盖现有文件</b>，无法通过界面撤销。执行前建议先「立即备份」保存当前状态。
+            </div>
+            <div v-for="s in snapshots" :key="s.id || s.commit" class="ad-kv" style="align-items:center;padding:6px 14px">
               <span class="ad-kv-k" style="flex:1">
                 {{ String(s.commit || s.id || '').slice(0, 8) }} · {{ projectLabel(s.project) }} · {{ fmtAt(s.at) }}
                 <span class="ad-dim" style="margin-left:6px">{{ s.source === 'manual' ? '手动' : '自动' }} · {{ s.files != null ? s.files + ' 个文件' : '—' }}</span>
               </span>
-              <span class="ad-kv-v">
+              <span class="ad-kv-v" style="flex:0 0 auto">
                 <button class="ad-btn ad-btn-danger ad-btn-sm" :disabled="!!restoring" @click="restoreSnapshot(s)">
                   {{ restoring === (s.commit || s.id) ? '恢复中…' : '恢复此快照' }}
                 </button>
+                <span class="ad-info" tabindex="0" role="button" aria-label="恢复此快照说明">i<span class="ad-tip"><b>恢复此快照</b>把文件库倒回这一时间点的状态。这是覆盖写、不可撤销，会连点两次确认（第二道要逐字输入「恢复」）。日常几乎用不到。</span></span>
               </span>
             </div>
           </div>
@@ -888,6 +927,18 @@ const DoctorPanel = {
       if (!r) return 'off'
       return r.problems === 0 ? 'on' : 'warn'
     },
+    /**
+     * 检查项区的四态（2026-12-05 UI 第二批，套用备份面板外壳）。
+     * 顺序：出错 > 读取中 > 空（没有检查项）> 有数据。
+     * 与旧模板一致：首次进入 loading 显示骨架；重新检查时已有报告保持 data，
+     * 只在按钮上提示「检查中…」，不把结果清空成骨架屏。
+     */
+    doctorState() {
+      if (this.error) return 'error'
+      if (this.loading && !this.report) return 'loading'
+      if (!this.sortedChecks.length) return 'empty'
+      return 'data'
+    },
   },
   methods: {
     iconOf(s) {
@@ -929,25 +980,54 @@ const DoctorPanel = {
   mounted() { void this.run() },
   template: `
     <div class="ad-panel">
-      <AdminSkeleton v-if="loading" variant="card" :rows="4"></AdminSkeleton>
-      <AdminErrorState v-else-if="error" :message="error" @retry="run"></AdminErrorState>
-      <template v-else>
-        <div class="ad-section-card">
-          <div class="ad-section-card-head">
-            <span class="ad-section-card-title">🩺 系统自检</span>
-            <span class="ad-chip" :class="summaryClass">{{ summaryText }}</span>
-          </div>
-          <div class="ad-actions">
-            <button class="ad-btn ad-btn-primary ad-btn-sm" :disabled="busy === 'check'" @click="run">
-              {{ busy === 'check' ? '检查中…' : '重新检查' }}
-            </button>
-          </div>
-          <div v-if="lastAction" class="ad-dim" style="margin-top:8px">上次修复：{{ lastAction }}</div>
+      <div class="ad-section-card">
+        <div class="ad-section-card-head">
+          <span class="ad-section-card-title">🩺 系统自检</span>
+          <span class="ad-chip" :class="summaryClass">{{ summaryText }}</span>
+          <span class="ad-info" tabindex="0" role="button" aria-label="系统自检说明">i<span class="ad-tip"><b>系统自检</b>主动扫一遍「索引说有的文件，磁盘上还在不在」。扁平存储下这类问题不会让服务起不来，只会让某个文件打不开，所以值得偶尔跑一次。检查只读，不会改任何文件。</span></span>
+        </div>
+        <div class="ad-actions">
+          <button class="ad-btn ad-btn-primary ad-btn-sm" :disabled="busy === 'check'" @click="run">
+            {{ busy === 'check' ? '检查中…' : '重新检查' }}
+          </button>
+          <span class="ad-info" tabindex="0" role="button" aria-label="重新检查说明">i<span class="ad-tip"><b>重新检查</b>把全部检查项重跑一遍，用最新磁盘状态覆盖上一次结果。进页面时会自动跑一次，平时不用手动点。</span></span>
+        </div>
+        <div v-if="lastAction" class="ad-dim" style="margin-top:8px">上次修复：{{ lastAction }}</div>
+      </div>
+
+      <!-- 检查项区：统一「加载 / 空 / 错误 / 有数据」四态外壳（2026-12-05 第二批）。
+           与备份面板同一套 .ad-pnl[data-state]，样式集中在 styles.js，面板不自写。 -->
+      <div class="ad-pnl" :data-state="doctorState">
+        <div class="ad-pnl-head">
+          <span class="ad-pnl-title">📋 检查项</span>
+          <span class="ad-pnl-tools"><span class="ad-dim" v-if="doctorState === 'data'">{{ sortedChecks.length }} 项</span></span>
         </div>
 
-        <div class="ad-section-card">
-          <div class="ad-section-card-head"><span class="ad-section-card-title">📋 检查项</span></div>
-          <div v-for="c in sortedChecks" :key="c.id" style="padding:10px 0;border-bottom:1px solid var(--ad-line)">
+        <!-- 错误态 -->
+        <div class="ad-pnl-body ad-pnl-state ad-st-error">
+          <div class="ad-pnl-msg">
+            <b>自检没跑完</b>
+            <p>{{ error || '服务器暂时没有返回检查报告。你现有的文件没有受影响，稍后重试即可。' }}</p>
+            <div class="ad-actions"><button class="ad-btn ad-btn-primary ad-btn-sm" @click="run">重试</button></div>
+          </div>
+        </div>
+
+        <!-- 加载态 -->
+        <div class="ad-pnl-body ad-pnl-state ad-st-loading" aria-hidden="true">
+          <div class="ad-skel"><i></i><i></i><i></i><i></i></div>
+        </div>
+
+        <!-- 空态 -->
+        <div class="ad-pnl-body ad-pnl-state ad-st-empty">
+          <div class="ad-pnl-msg">
+            <b>没有可显示的检查项</b>
+            <p>这次自检没有返回任何检查项，可能是后端版本较早或检查模块未启用。可点「重新检查」再试一次。</p>
+          </div>
+        </div>
+
+        <!-- 有数据态 -->
+        <div class="ad-pnl-body ad-pnl-state ad-st-data">
+          <div v-for="c in sortedChecks" :key="c.id" style="padding:10px 0;border-bottom:1px solid var(--admin-border)">
             <div style="display:flex;align-items:baseline;gap:8px">
               <span>{{ iconOf(c.status) }}</span>
               <strong style="flex:1">{{ c.title }}</strong>
@@ -957,6 +1037,10 @@ const DoctorPanel = {
                 :disabled="busy === c.id"
                 @click="repair(c.id)"
               >{{ busy === c.id ? '修复中…' : '一键修复' }}</button>
+              <span
+                v-if="c.fixable && (c.status === 'warn' || c.status === 'error')"
+                class="ad-info" tabindex="0" role="button" aria-label="一键修复说明"
+              >i<span class="ad-tip"><b>一键修复</b>只在能确定安全时出现。点它会针对这一项做最小修补（例如补回索引条目），修完自动重扫一遍让你看到结果；会改动文件，所以需要你主动点。</span></span>
             </div>
             <div class="ad-dim" style="margin-top:4px;padding-left:24px">{{ c.detail }}</div>
             <div v-if="c.samples && c.samples.length" class="ad-dim"
@@ -967,19 +1051,18 @@ const DoctorPanel = {
               处置建议：{{ c.advice }}
             </div>
           </div>
-          <AdminEmptyState v-if="!sortedChecks.length" message="没有检查项"></AdminEmptyState>
         </div>
+      </div>
 
-        <div class="ad-hint-block">
-          <strong>自检是只读的</strong>，随时可以跑，不会改动任何文件。
-          「一键修复」只在能确定安全时出现，每项都会告诉你它做了什么、影响多少条。
-          <br />
-          这里查的是<strong>索引与磁盘的不一致</strong> —— 扁平存储下这类问题不会让服务起不来，
-          只会让某个具体文件打不开，所以必须主动扫出来。
-          <br />
-          ⚠️ 自检是兜底，不是保险：真正的可靠性来自写入路径本身的严谨（原子落盘、索引与磁盘同步变更）。
-        </div>
-      </template>
+      <div class="ad-hint-block">
+        <strong>自检是只读的</strong>，随时可以跑，不会改动任何文件。
+        「一键修复」只在能确定安全时出现，每项都会告诉你它做了什么、影响多少条。
+        <br />
+        这里查的是<strong>索引与磁盘的不一致</strong> —— 扁平存储下这类问题不会让服务起不来，
+        只会让某个具体文件打不开，所以必须主动扫出来。
+        <br />
+        ⚠️ 自检是兜底，不是保险：真正的可靠性来自写入路径本身的严谨（原子落盘、索引与磁盘同步变更）。
+      </div>
     </div>
   `,
 }

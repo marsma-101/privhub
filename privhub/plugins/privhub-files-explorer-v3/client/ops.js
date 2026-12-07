@@ -201,8 +201,9 @@ function doFavorite() {
   const m = store.ctxMenu
   closeMenu()
   if (!m) return
+  /* 反馈时序：成功/失败由 privhub-shell/client/favorites.js 的 fav:add 监听在
+   * POST 回包后统一 toast（三处调用点共用）。这里不再先 toast「已加入收藏」。 */
   bus.emit('fav:add', { project: m.project, path: relPath(m.project, m.dirPath, m.entry.name), name: m.entry.name, isDir: m.entry.isDir })
-  window.PrivHub.toast('已加入收藏 ⭐')
 }
 async function doDownload() {
   const m = store.ctxMenu
@@ -363,7 +364,31 @@ async function newMindmapFile() {
   openTab({ name, isDir: false, type: 'text' }, nav.project, nav.path)
 }
 
-/* 新建页面（空 HTML 模板） */
+/* 新建文档（.md，2026-12-06 小白全流程第二轮 P0）
+ *
+ * 修复的断链：树菜单「📄 新建文档」原先只是 `nav.setActiveView('template')`，
+ * 而 template 向导插件（privhub-files-template）已随 12-01 定案归档，骨架对
+ * template 视图统一渲染「该功能暂未开放」——用户点「新建文档」看起来**毫无反应**，
+ * 或者拿到一份 .html 却打不开编辑器（编辑链只认 md/文本）。
+ *
+ * 现在：就地创建一份 .md（空标题占位），随后 openTab → 内容区自动进入内嵌编辑器。
+ * 选 .md 而不是 .html：`/api/doc`（版本 / 双链 / 自动编辑）只认 md，这是唯一
+ * 「新建后马上能编辑」的文档格式。「HTML 页面」保留为次级选项（侧边栏「HTML 页面」、
+ * 树菜单「新建页面」），它不支持在线编辑，由 dev 类按钮给明确提示（见 side.js）。 */
+async function newDocFile() {
+  if (!nav.project) return
+  const name = '未命名文档-' + Date.now().toString(36).slice(-4) + '.md'
+  const rel = nav.path ? nav.path + '/' + name : name
+  const doc = '# ' + name.replace(/\.md$/i, '') + '\n\n'
+  const r = await api('/privhub/api/doc', { method: 'PUT', body: JSON.stringify({ project: nav.project, path: rel, doc }) })
+  if (!r.ok) { window.PrivHub.toast(r.error || '创建失败', 'error'); return }
+  window.PrivHub.toast('已创建「' + name + '」')
+  await nav.openDir(nav.project, nav.path)
+  await refreshTree()
+  openTab({ name, isDir: false }, nav.project, nav.path)
+}
+
+/* 新建页面（空 HTML 模板，次级选项：不支持在线编辑） */
 async function newPageFile() {
   if (!nav.project) return
   const name = '未命名页面-' + Date.now().toString(36).slice(-4) + '.html'
@@ -383,4 +408,4 @@ async function newPageFile() {
   void rel
 }
 
-export { openMenuFor, closeMenu, ctxRelPath, openDetail, openPermFor, openPerm, doRename, cancelRename, submitRename, doCopyHere, doMoveOpen, doMoveSubmit, doDelete, doFavorite, doDownload, convertDocToDocx, doEdit, doMkdirHere, doMkdirHereSubmit, refreshAfterChange, submitMkdirV3, newSheetFile, newPageFile, newMindmapFile }
+export { openMenuFor, closeMenu, ctxRelPath, openDetail, openPermFor, openPerm, doRename, cancelRename, submitRename, doCopyHere, doMoveOpen, doMoveSubmit, doDelete, doFavorite, doDownload, convertDocToDocx, doEdit, doMkdirHere, doMkdirHereSubmit, refreshAfterChange, submitMkdirV3, newDocFile, newSheetFile, newPageFile, newMindmapFile }

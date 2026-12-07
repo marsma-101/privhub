@@ -208,6 +208,24 @@ const StoreOpsPanel = {
       if (st.ok) this.scanStatus = st.data
       this.loading = false
       if (this.scanRunning) this.pollScan()
+      /* ARCH-20261130-01 §3.7a 规则一（状态恢复成对出现）：面板 A 扫描已有恢复，
+       * 面板 B 搬移必须有等价逻辑 —— 否则搬移进行中刷新/切页再回来，mvStatus 恒 null、
+       * mvRunning 恒 false，UI 显示「空闲」且进度丢失。这里与 scan 恢复并列回读一次。 */
+      await this.restoreMove()
+    },
+    /* 页面加载时的搬移状态恢复（与 pollScan 恢复成对）。 */
+    async restoreMove() {
+      const r = await vget('/privhub/api/storeops/move-status')
+      if (!r.ok) return
+      this.mvStatus = r.data
+      if (this.mvStatus && this.mvStatus.running) {
+        /* 后台任务仍在跑：恢复轮询，让进度继续更新（≤1s 内看到 done/target）。 */
+        this.pollMove()
+      } else {
+        /* 没有在跑的任务：清掉可能残留的忙碌标志，避免按钮永久禁用。 */
+        this.buildBusy = false
+        this.mvBusy = false
+      }
     },
     statusUrl(id) {
       const v = id === SO_DEFAULT ? '' : id
@@ -434,7 +452,23 @@ const StoreOpsPanel = {
       this.stopMovePoll()
       this._mvTimer = setInterval(async () => {
         const r = await vget('/privhub/api/storeops/move-status')
-        if (!r.ok) return
+        if (!r.ok) {
+          /* ARCH-20261130-01 §3.7a 规则二（轮询容错分级）：
+           *   401 会话过期 → 立即停 timer 并提示重新登录（不许每秒空转）；
+           *   其它错误（网络抖动等）→ 保留 timer 下轮重试。
+           * 全局 api() 遇 401 会 logout()（清 AUTH.user）并 toast，这里以
+           * AUTH.user 为空或错误文案「未登录」作为 401 判定（api 只回 body 不回 status）。 */
+          const auth = window.PrivHub && window.PrivHub.AUTH
+          const sessionGone = !!(auth && !auth.user)
+            || (r.error && String(r.error).indexOf('未登录') >= 0)
+          if (sessionGone) {
+            this.stopMovePoll()
+            this.mvBusy = false
+            this.buildBusy = false
+            soToast('登录已过期，请重新登录后查看搬移进度', 'warn')
+          }
+          return
+        }
         this.mvStatus = r.data
         const s = r.data
         // 每次轮询都核对；不一致立即红色常驻告警，并且绝不把"成功 N"当结论

@@ -22,8 +22,14 @@
        * 「整页发平、区块分不开」的直接原因。深一档后 1.49:1（对 --bg 1.32）。
        * 刻意不到 2px 宽：全站一起变粗会让整页变「重」，而它缺的只是一点点。*/
       --bg: #eef1f5; --panel: #f7f9fb; --panel2: #ffffff; --line: #ccd4e0;
+      /* --line-strong：浮层/提示气泡的强描边（非正文，按 WCAG 非文字 3:1 校验）。
+       * 对 --panel2 3.50 / 对 --bg 3.09 —— 只给「要跳出来」的边框用，不替代 --line。 */
+      --line-strong: #7c8aa1;
       --text: #2e3440;
-      --muted: #5c6779;          /* 对 --bg 5.05 / --panel 5.42 / --panel2 5.72 */
+      --muted: #4f5b6d;          /* 对 --bg 6.08 / --panel 6.52 / --panel2 6.89（原 #5c6779 为 5.05~5.72） */
+      /* --faint：三级弱化文字（更新记录、槽位待命等）。此前只被插件引用而骨架未定义，
+       * 现在补上，浅色对 --panel2 5.33 / 对 --bg 4.70，正文门槛达标。 */
+      --faint: #606c7e;
       --accent: #3a63be;         /* 当文字用：对 --panel2 5.66 / --bg 5.00 */
       --accent-solid: #3a63be;   /* 当实心按钮底用：#fff 在其上 5.66 */
       --accent-hover: #2f559f;
@@ -57,8 +63,10 @@
     }
     [data-theme="dark"] {
       --bg: #232834; --panel: #2a3040; --panel2: #333a4a; --line: #4a5568;   /* 对 --panel2 1.51:1 */
+      --line-strong: #7b8aa0;    /* 深色浮层描边：对 --panel2 3.24 / 对 --bg 4.20 */
       --text: #d7dde8;
-      --muted: #9aa4b6;          /* 对 --bg 5.87 / --panel 5.24 / --panel2 4.53 */
+      --muted: #b3bccb;          /* 对 --bg 7.70 / --panel 6.88 / --panel2 5.95（原 #9aa4b6 为 4.53~5.87） */
+      --faint: #aab5c6;          /* 深色三级弱化：对 --panel2 5.49 / 对 --bg 7.11 */
       --accent: #7ba6f0;         /* 对 --bg 6.01 / --panel 5.36 / --panel2 4.64 */
       --accent-solid: #3a63be;   /* 与浅色同值：实心底 + 白字在两套主题下都过线 */
       --accent-hover: #4a7bd6;
@@ -200,7 +208,7 @@
     .ac-kv code, .ac-hint code, .ac-pre { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; }
     .ac-hint { font-size: var(--fs-sm); color: var(--muted); margin-top: 10px; line-height: 1.7; }
     .ac-warn { font-size: var(--fs-sm); color: var(--warn); margin-top: 10px; line-height: 1.7; }
-    .ac-fresh { border-color: var(--warn); background: rgba(200,150,60,.08); }
+    .ac-fresh { border-color: var(--warn); background: var(--warn-soft); }
     .ac-keyrow { display: flex; gap: var(--sp-2); align-items: center; margin-top: 10px; flex-wrap: wrap; }
     .ac-key { flex: 1; min-width: 240px; padding: 8px 10px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-2); word-break: break-all; }
     /* JT-19：接入信息卡里的「自检命令」一行——可复制，紧跟在密钥字段下方 */
@@ -213,7 +221,7 @@
     .ac-form { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-start; }
     .ac-form input, .ac-form select { width: 100%; padding: 8px 10px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-2); color: var(--text); font-size: var(--fs-base); outline: none; }
     .ac-status { font-size: var(--fs-sm); padding: 1px 7px; border-radius: 10px; }
-    .ac-status.on { color: #3f9d63; background: rgba(63,157,99,.14); }
+    .ac-status.on { color: var(--ok); background: var(--ok-soft); }
     .ac-status.off { color: var(--muted); background: rgba(128,128,128,.14); }
     .ac-dim { color: var(--muted); font-size: var(--fs-sm); }
     /* FE-06：本面板以前借用了 explorer-v3 宿主的 .v3-loading 类 —— 跨插件 DOM 耦合一例
@@ -253,7 +261,7 @@
     .logo { font-weight: 700; font-size: var(--fs-md); color: var(--text); display: flex; align-items: center; gap: var(--sp-2); }
     .tp-right { margin-left: auto; display: flex; align-items: center; gap: var(--sp-3); }
     .badge { font-size: var(--fs-sm); padding: 3px 11px; border-radius: 20px; background: var(--accent-soft); color: var(--accent); }
-    .badge.admin { background: rgba(192,122,43,.15); color: var(--warn); }
+    .badge.admin { background: var(--warn-soft); color: var(--warn); }
     .avatar { width: 30px; height: 30px; border-radius: var(--r-full); background: var(--accent-solid); display: flex; align-items: center; justify-content: center; font-size: var(--fs-base); color: #fff; font-weight: 600; }
     .icon-btn { font-size: var(--fs-sm); padding: 6px 12px; border-radius: var(--r-2); background: transparent; border: 1px solid var(--line); color: var(--muted); cursor: pointer; }
     .icon-btn:hover { color: var(--accent); border-color: var(--accent); }
@@ -548,6 +556,48 @@
     .ph-hb-tips { margin-top: 8px; padding: 7px 9px; background: var(--bg); border-radius: var(--r-2); color: var(--muted); }
     .ph-hb-foot { margin-top: 9px; padding-top: 7px; border-top: 1px solid var(--line); }
 
+    /* ============ ⓘ 悬停说明小标（.ph-info / .ph-tip，骨架级）============
+     * 参照 codex 小样的 .info/.tip：纯 CSS，hover/focus 触发，零 JS。
+     * 与上面的 .ph-hb（点开悬浮窗、带完整说明）互补：.ph-info 是**一行轻提示**，
+     * 给「非常用操作」在按钮/标签旁就地解释，不打断、不占布局。
+     * 用 ph- 前缀而非裸 .info —— 插件里已有 .ov-reason.info 这类同名类，
+     * 裸类名会被这条全局规则误伤（宽高/display 全被改写）。 */
+    .ph-info {
+      position: relative; display: inline-grid; place-items: center;
+      width: 15px; height: 15px; flex: 0 0 15px; padding: 0; margin-left: 4px;
+      border: 0; border-radius: var(--r-full); background: var(--bg); color: var(--muted);
+      font-size: var(--fs-nano); font-weight: 700; line-height: 1; cursor: help;
+      vertical-align: middle; user-select: none;
+    }
+    .ph-info:hover, .ph-info:focus { background: var(--accent-soft); color: var(--accent); outline: none; }
+    .ph-info .ph-tip {
+      position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%);
+      width: 246px; padding: 9px 11px; z-index: var(--z-tooltip);
+      background: var(--panel2); color: var(--text); border: 1px solid var(--line-strong);
+      border-radius: var(--r-2); box-shadow: var(--sh-2);
+      font-size: var(--fs-sm); font-weight: 400; line-height: 1.7; text-align: left;
+      opacity: 0; visibility: hidden; transition: .12s; pointer-events: none;
+    }
+    .ph-info .ph-tip b { display: block; margin-bottom: 2px; }
+    .ph-info .ph-tip::after {
+      content: ""; position: absolute; top: 100%; left: 50%; margin-left: -5px;
+      border: 5px solid transparent; border-top-color: var(--panel2);
+    }
+    .ph-info:hover .ph-tip, .ph-info:focus .ph-tip { opacity: 1; visibility: visible; }
+
+    /* 边缘翻转（2026-12-05 UI 第二批 D1/D2）：由下方 bindPhTipFlip() 在打开前量
+     * 触发器矩形，写 data-tip-y / data-tip-x。贴顶 → 向下弹；贴右/左缘 → 改边对齐。
+     * 与控制台 .ad-tip 同一套判定（tipPlacement），骨架这里用纯 CSS 承接结果。 */
+    .ph-info[data-tip-y="down"] .ph-tip { bottom: auto; top: calc(100% + 8px); }
+    .ph-info[data-tip-y="down"] .ph-tip::after {
+      top: auto; bottom: 100%; margin-left: -5px;
+      border-top-color: transparent; border-bottom-color: var(--panel2);
+    }
+    .ph-info[data-tip-x="right"] .ph-tip { left: auto; right: 0; transform: none; }
+    .ph-info[data-tip-x="right"] .ph-tip::after { left: auto; right: 5px; margin-left: 0; }
+    .ph-info[data-tip-x="left"] .ph-tip { left: 0; right: auto; transform: none; }
+    .ph-info[data-tip-x="left"] .ph-tip::after { left: 5px; margin-left: 0; }
+
     /* 说明文档弹层（骨架级：nav.openHelp 打开，复用 .modal 外壳 + .ph-doc 正文样式） */
     .ph-doc { overflow: auto; font-size: var(--fs-base); line-height: 1.65; }
     .ph-doc h1, .ph-doc h2, .ph-doc h3, .ph-doc h4 { margin: 14px 0 8px; line-height: 1.4; }
@@ -714,9 +764,11 @@
       font-size: var(--fs-base); box-shadow: var(--sh-4);
       animation: toast-in .2s ease; max-width: 60vw; line-height: 1.5;
     }
-    .privhub-toast.success { border-left: 3px solid #4caf7d; }
-    .privhub-toast.error { border-left: 3px solid #e06c6c; }
-    .privhub-toast.warn { border-left: 3px solid #e0a35c; }
+    /* 2026-12-05 UI 第二批：语义色改走令牌（原 #4caf7d/#e06c6c/#e0a35c 在浅色
+     * 主题下对深底尚可，但深色主题不跟随；令牌两套主题各有合适值）。 */
+    .privhub-toast.success { border-left: 3px solid var(--ok); }
+    .privhub-toast.error { border-left: 3px solid var(--danger); }
+    .privhub-toast.warn { border-left: 3px solid var(--warn); }
     .privhub-toast.out { opacity: 0; transition: opacity .3s; }
     @keyframes toast-in { from { opacity: 0; transform: translateY(-6px) } to { opacity: 1; transform: none } }
 
@@ -1305,6 +1357,9 @@
       setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 320) }, 2600)
     }
     function logout() {
+      /* ⚠ 这里**不**清落点键：401 会话过期也走本函数，而 §6.3 验收②要求
+       * 「401 重登录 → 回到离开时视图」。落点键按用户名隔离（privhub_nav_loc_<username>），
+       * 换账号读不到他人键，故保留不串号。主动登出的清理在 doLogout()。 */
       AUTH.token = ''; AUTH.user = null
       localStorage.removeItem('privhub_token')
     }
@@ -1331,6 +1386,8 @@
     /* 选项目后落到哪个视图：按优先级挑第一个「真装得上」的。
      * 想改落地页（例如改成任务看板），只动这一行的顺序即可；留空 [] = 回到旧行为（进文件）。 */
     const PROJECT_LANDING = ['files', 'dashboard', 'taskboard']   // 文件 → 项目看板 → 任务看板（2026-11-13：进项目先看见文件）
+    /* loadTrash 的 in-flight 去重句柄（非响应式：只是「同一帧别发两次」的锁）。 */
+    let trashInflight = null
     const nav = reactive({
       project: null,          // 当前项目名（null = 欢迎页）
       path: '',               // 项目内相对路径
@@ -1341,6 +1398,11 @@
       rightOpen: false,
       trashView: false,
       trashList: [],
+      /* 回收站首包是否已回（2026-12-06 小白全流程第二轮 P1）。
+       * trash-ui 的空态判断必须区分「正在加载」与「确实是空的」：loadTrash 回包前
+       * 显示「正在加载回收站…」。放在骨架而不是组件本地，因为视图切换会重挂组件，
+       * 本地标志会丢失（openTrash 的刷新先于组件挂载完成）。 */
+      trashLoaded: false,
       searchView: false,
       favView: false,
       /* ⑤ 视图化（llm_wiki 范式）：单一 activeView 状态源，天然互斥无残留
@@ -1394,6 +1456,7 @@
         nav.favView = v === 'favorites'
         // 视图切换即归零：功能视图下无需右侧预览/选中态
         nav.rightOpen = false; nav.selected = null; nav.preview = null
+        nav.scheduleNavLocSave()   // §6 落点写入（A21，防抖）
       },
 
       /* ---- 导航 ---- */
@@ -1416,6 +1479,7 @@
         nav.entries = r.ok ? r.entries : []
         // A6：接口失败不再静默假空
         if (!r.ok && r.error) toast(r.error, 'error')
+        nav.scheduleNavLocSave()   // §6 落点写入（A21，防抖）
         bus.emit('file:opened', { project, path: nav.path })
       },
       /* 选项目 = 进入这个项目：默认落到「文件」（见 PROJECT_LANDING，2026-11-13 用户要求进项目先看见文件）。
@@ -1437,6 +1501,119 @@
         const items = (window.PrivHub && window.PrivHub.barItems) || []
         return items.some((b) => (b.view || b.slot) === view)
       },
+
+      /* ---- §6 导航落点恢复（ARCH-20261204-02 §6 / 蓝图 A21）----
+       * 键 `privhub_nav_loc_<username>`（按用户隔离，参照 tabs.js 的 TABS_KEY + username 模式），
+       * 值 `{ project, path, activeView, at }`。sessionStorage 域 = 单标签页。
+       * 写入点：setActiveView / openDir（防抖 300ms，try/catch 包裹，存储禁用则静默跳过）。
+       * 恢复点：登录成功后的 afterLogin。恢复前三重校验：项目可见 / 视图可用 / admin 权限。 */
+      navLocKey() {
+        const u = AUTH.user
+        return 'privhub_nav_loc_' + (u && u.username ? u.username : 'anon')
+      },
+      scheduleNavLocSave() {
+        if (typeof setTimeout !== 'function') return
+        if (nav._navLocTimer && typeof clearTimeout === 'function') clearTimeout(nav._navLocTimer)
+        nav._navLocTimer = setTimeout(() => { nav._navLocTimer = null; nav.saveNavLocNow() }, 300)
+      },
+      saveNavLocNow() {
+        try {
+          if (typeof sessionStorage === 'undefined' || !sessionStorage) return
+          if (!AUTH.user) return   // 未登录不写（登出清理后不应被回写）
+          const loc = { project: nav.project || null, path: nav.path || '', activeView: nav.activeView || 'files', at: Date.now() }
+          sessionStorage.setItem(nav.navLocKey(), JSON.stringify(loc))
+        } catch { /* 存储被禁用 / 配额满：静默跳过（同 tabs.js 容错口径） */ }
+      },
+      readNavLoc() {
+        try {
+          if (typeof sessionStorage === 'undefined' || !sessionStorage) return null
+          const raw = sessionStorage.getItem(nav.navLocKey())
+          if (!raw) return null
+          const loc = JSON.parse(raw)
+          return loc && typeof loc === 'object' ? loc : null
+        } catch { return null }
+      },
+      clearNavLoc() {
+        try {
+          if (typeof sessionStorage === 'undefined' || !sessionStorage) return
+          sessionStorage.removeItem(nav.navLocKey())
+        } catch { /* 忽略 */ }
+      },
+      /**
+       * 目录路径是否仍存在于项目当前目录树中（第⑤块验收缺口 3 / ARCH-20261204-02 §6.2）。
+       *
+       * 恢复的是「项目内某目录」，目录若已被删除/改名，`openDir` 只会拿到空列表，
+       * 用户会以为文件全丢了。恢复前逐段确认：tree 缓存命中直接用（零请求），
+       * 未缓存的那一层才调 /api/list 核验（等价 listFiles 口径）。
+       * 空 path = 项目根，恒存在。含 `..` / 空段 / 绝对路径一律判不存在（安全底线）。
+       */
+      async navPathExists(project, path) {
+        const p = String(path || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+        if (!p) return true
+        const segs = p.split('/')
+        if (segs.some((s) => !s || s === '.' || s === '..')) return false
+        let prefix = ''
+        for (const seg of segs) {
+          const node = nav.tree[nav.treeKey(project, prefix)]
+          if (node && Array.isArray(node.children) && node.children.length) {
+            /* 缓存里这一层的子目录名录：命中才算存在（目录树只收 isDir 条目）。 */
+            if (!node.children.some((c) => c && c.name === seg)) return false
+          } else {
+            const q = prefix ? '&path=' + encodeURIComponent(prefix) : ''
+            const r = await api('/privhub/api/list?project=' + encodeURIComponent(project) + q)
+            if (!r || !r.ok || !Array.isArray(r.entries)) return false
+            if (!r.entries.some((e) => e && e.name === seg && e.isDir)) return false
+          }
+          prefix = prefix ? prefix + '/' + seg : seg
+        }
+        return true
+      },
+      /** 落点是否可恢复（三重校验 + 目录存在性）。任一不过 → false，调用方静默落默认 home。 */
+      async navLocValid(loc) {
+        if (!loc || typeof loc !== 'object') return false
+        const view = String(loc.activeView || 'files')
+        /* ② 视图可用：文件族子视图（files/search/favorites/trash）是骨架主路径，恒可用；
+         *    其余必须在当前图标栏里真装得上（barItems 已按 cap / adminOnly 过滤）。 */
+        const FILE_FAMILY = ['files', 'search', 'favorites', 'trash']
+        if (!FILE_FAMILY.includes(view) && !nav.hasBarView(view)) return false
+        /* ③ admin 视图额外要求系统管理员（hasBarView 已按 adminOnly 过滤，这里再显式兜一道）。 */
+        if (view === 'admin' && !(window.PrivHub && window.PrivHub.isSystemAdmin && window.PrivHub.isSystemAdmin())) return false
+        /* ① 项目可见：非空 project 必须在 visibleProjects 口径（projectsList）内。 */
+        const p = loc.project
+        if (p) {
+          if (!Array.isArray(nav.projectsList) || !nav.projectsList.includes(p)) return false
+        }
+        /* ④ 目录存在性（第⑤块验收缺口 3）：FILE_FAMILY 视图恢复的是「项目内某目录」，
+         *    目录已删/改名时必须静默落 home，而不是进一个空列表让用户以为文件丢了。 */
+        if (p && FILE_FAMILY.includes(view) && String(loc.path || '').trim()) {
+          if (!(await nav.navPathExists(p, loc.path))) return false
+        }
+        return true
+      },
+      /** 恢复落点：校验通过则 openProject/openDir + setActiveView；否则落默认 home。 */
+      async restoreNavLoc() {
+        const loc = this.readNavLoc()
+        if (!(await this.navLocValid(loc))) {
+          if (nav.hasBarView('home')) nav.setActiveView('home', { noToggle: true })
+          return
+        }
+        const view = String(loc.activeView || 'files')
+        try {
+          if (loc.project) {
+            /* 先 openDir 到目标目录（它会强制 activeView=files），再按落点视图覆盖。 */
+            await nav.openDir(loc.project, loc.path || '')
+            const key = nav.treeKey(loc.project, '')
+            if (!nav.tree[key]) await nav.toggleTree(loc.project, '')
+            if (view !== 'files') nav.setActiveView(view, { noToggle: true })
+          } else {
+            nav.setActiveView(view, { noToggle: true })
+          }
+        } catch {
+          /* 恢复失败（项目被删/网络）：静默落默认 home，不报错不弹提示（§6.2）。 */
+          if (nav.hasBarView('home')) nav.setActiveView('home', { noToggle: true })
+        }
+      },
+
       async backToWelcome() {
         nav.trashView = false
         nav.searchView = false
@@ -1584,6 +1761,8 @@
         nav.setActiveView('trash')
         // 项目上下文保留（不清空 project）：回收站按当前项目过滤
         nav.entries = []
+        /* 每次进入都重拉一次（列表可能已过期）。回包前 trash-ui 显示「正在加载…」
+         * 而不是「是空的」——见 nav.trashLoaded 与 trash-ui 的空态分支。 */
         await nav.loadTrash()
       },
       async openSearch() {
@@ -1597,17 +1776,29 @@
         nav.entries = []
       },
       async loadTrash() {
-        const r = await api('/privhub/api/trash-list')
-        if (r.ok) {
-          nav.trashList = r.trash
-          // 角标需在列表刷新后同步（回收站视图未挂载时也要更新，例如登录后首次加载）
-          if (window.PrivHub.badges) {
-            const cur = nav.project
-            window.PrivHub.badges.trash = cur
-              ? r.trash.filter((t) => t.project === cur || t.relPath === '').length
-              : r.trash.length
+        /* 进入加载态：回包前 trash-ui 显示「正在加载回收站…」，不能把「还没拉回来」
+         * 误判成「回收站是空的」（2026-12-06 小白全流程第二轮 P1）。
+         * 并发去重：openTrash 与 trash-ui mounted 可能在同一帧各调一次，
+         * 共用一个 in-flight Promise，避免首进回收站发两次 trash-list。
+         * 用模块级 let 而不是 nav 上的字段：Promise 放进 reactive 没有意义。 */
+        if (trashInflight) return trashInflight
+        nav.trashLoaded = false
+        trashInflight = (async () => {
+          const r = await api('/privhub/api/trash-list')
+          if (r.ok) {
+            nav.trashList = r.trash
+            // 角标需在列表刷新后同步（回收站视图未挂载时也要更新，例如登录后首次加载）
+            if (window.PrivHub.badges) {
+              const cur = nav.project
+              window.PrivHub.badges.trash = cur
+                ? r.trash.filter((t) => t.project === cur || t.relPath === '').length
+                : r.trash.length
+            }
           }
-        }
+          /* 无论成功失败都算「已尝试加载」：失败时列表为空 + 空态文案，比永久转圈可诊断。 */
+          nav.trashLoaded = true
+        })().finally(() => { trashInflight = null })
+        return trashInflight
       },
       async restoreTrash(t) {
         const r = await api('/privhub/api/trash-restore', { method: 'POST', body: JSON.stringify({ id: t.id }) })
@@ -1645,6 +1836,9 @@
         })
       },
       async doLogout() {
+        /* §6 主动登出清落点键（A21）：清当前用户键防换用户读到他人落点。
+         * 注意 logout() 内部不清（401 路径要保留落点以便重登录后恢复），所以这里先清。 */
+        nav.clearNavLoc()
         try { await api('/privhub/api/logout') } catch {}
         logout()
       },
@@ -1819,6 +2013,11 @@
     /* 文件内容 URL 工厂也挂上桥：插件侧（explorer-v3/utils.js）会优先保留"先到者"的实现，
      * 于是全站只有一套口径可查 —— 谁想拼 `/f/<id>` 都从 `window.PrivHub.fileContentUrl` 取，
      * 不许在自己文件里再写一份字面量。 */
+    /* 版本过期标记入口（ARCH-20261204-02 §5.1 / 蓝图 A20）：
+     * 插件里的 XHR 直连路径（上传等，不走 api()/原生 fetch 兜底）收到 nginx
+     * 409 `PRIVHUB_CLIENT_STALE` 后调它 → 设置 VERSION.stale，阻断层 `ver.stale`
+     * 自动显示。零新 UI，与 api() wrapper 同一条路径（markVersionStale 幂等）。 */
+    window.PrivHub.markVersionStale = markVersionStale
     window.PrivHub.fileContentUrl = fileContentUrl
     window.PrivHub.previewImageUrl = previewImageUrl
     window.PrivHub.previewPdfUrl = previewPdfUrl
@@ -2139,8 +2338,11 @@
             // 直到用户第一次打开回收站视图才更新）
             // 原型首页 = L1 驾驶舱：登录/恢复后默认落在项目总览（home 装得上时）。
             const afterLogin = () => {
-              nav.loadProjects(); void nav.loadTrash(); bus.emit('auth:login')
-              if (nav.hasBarView('home')) nav.setActiveView('home', { noToggle: true })
+              /* auth:login 立即广播（日历等 SSE 客户端据此重开流），不因落点恢复的 await 而延后。 */
+              void nav.loadTrash(); bus.emit('auth:login')
+              /* §6 落点恢复（A21）：等 projectsList 到位（loadProjects 是异步的）再校验恢复，
+               * 校验不过（项目不可见/视图不可用/admin 权限不足）则静默落默认 home。 */
+              void Promise.resolve(nav.loadProjects()).then(() => nav.restoreNavLoc())
             }
             // 先拉功能开关表再重算图标栏：登录前拿到的是「登录所需的最小集合」，
             // 必须重拉完整清单；若已是完整清单（刷新场景）则只需刷新图标栏。
@@ -2169,8 +2371,9 @@
           // B2：me 恢复用户后必须重刷 barItems（此前 loadBarItems 在 AUTH.user 为 null 时已把 adminOnly 项过滤掉）；
           // 同时把功能开关表拉回来，否则声明了 capFeature 的条目会被误判为不可用
           await window.PrivHub.refreshCaps()
-          // 原型首页 = L1 驾驶舱（与 afterLogin 同口径）
-          if (nav.hasBarView('home')) nav.setActiveView('home', { noToggle: true })
+          // §6 落点恢复（A21）：刷新场景（me 恢复登录态）与 afterLogin 同口径 ——
+          // 先校验落点再恢复，不过则落默认 home（原型首页 = L1 驾驶舱）。
+          await nav.restoreNavLoc()
         }
         /* ⑤ 功能面板 = 视图（llm_wiki 范式）：Esc 回到文件视图（供插件兼容调用）
          *
@@ -2532,6 +2735,43 @@
       `,
     }
 
+    /* ⓘ 气泡边缘翻转（2026-12-05 UI 第二批 D1/D2）：与控制台 tipflip.js 同一套判定。
+     * 骨架不能 import 插件模块（插件是可装卸的），所以就地保留这 ~20 行纯函数。
+     * 打开前量一次触发器矩形 → 写 data-tip-y / data-tip-x，CSS 承接翻转。 */
+    function phTipPlacement(rect, tipW, tipH, vw, vh) {
+      const GAP = 8
+      const r = rect || { top: 0, bottom: 0, left: 0, width: 0 }
+      const above = Number(r.top) || 0
+      const below = (Number(vh) || 0) - (Number(r.bottom) || 0)
+      const y = (above < (Number(tipH) || 0) + GAP && below > above) ? 'down' : 'up'
+      const cx = (Number(r.left) || 0) + (Number(r.width) || 0) / 2
+      const half = (Number(tipW) || 246) / 2
+      let x = ''
+      if (cx + half > (Number(vw) || 0) - GAP) x = 'right'
+      else if (cx - half < GAP) x = 'left'
+      return { y, x }
+    }
+    function placePhTip(host) {
+      if (!host || typeof host.querySelector !== 'function' || typeof host.getBoundingClientRect !== 'function') return
+      const tip = host.querySelector('.ph-tip')
+      if (!tip) return
+      const rect = host.getBoundingClientRect()
+      const { y, x } = phTipPlacement(rect, tip.offsetWidth || 246, tip.offsetHeight || 0, window.innerWidth || 0, window.innerHeight || 0)
+      host.dataset.tipY = y
+      if (x) host.dataset.tipX = x
+      else delete host.dataset.tipX
+    }
+    function bindPhTipFlip() {
+      const onOver = (e) => {
+        const t = e && e.target
+        if (!t || typeof t.closest !== 'function') return
+        const host = t.closest('.ph-info')
+        if (host) placePhTip(host)
+      }
+      document.addEventListener('mouseover', onOver)
+      document.addEventListener('focusin', onOver)
+    }
+
     const app = createApp(App)
     app.component('ph-help', HelpBadge)
     app.mixin({
@@ -2543,6 +2783,8 @@
       },
     })
     app.mount('#app')
+    /* ⓘ 悬停气泡边缘翻转：文档级委托，动态生成的 ⓘ 也能跟随（2026-12-05 第二批）。 */
+    bindPhTipFlip()
   </script>
 </body>
 </html>

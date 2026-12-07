@@ -439,12 +439,17 @@ async function main(): Promise<void> {
     await run('cap', () => ctx.cap.load())
     await run('meta', () => ctx.meta.load())
     await run('templates', () => ctx.meta.loadTemplates())
-    await run('links', () => ctx.links.reload())
+    /* links / model 已于 2026-11-27 新蓝图移入 _deprecated-review（功能砍掉），
+     * 其 L2 服务不再挂载。待命槽的 reload 清单若仍无条件调用 ctx.links/ctx.model，
+     * 会抛 "Cannot read properties of undefined" 并让整个 reload 返回 500，
+     * 蓝绿切换在「新槽刷新状态」这一步失败。这里按能力存在与否跳过，
+     * 既兼容仍有该服务的旧 release，也不再让缺失服务阻断切流。 */
+    if (ctx.links) await run('links', () => ctx.links.reload())
     await run('dup', () => ctx.dup.reload())
     /* 主索引是可写内存态：待命槽预热期间可能已有别的进程写过盘，切流前必须重读，
      * 否则新槽会用陈旧索引供应列表（v6 §3.2 硬约定②）。 */
     await run('fileindex', () => ctx.fileindex.reload())
-    await run('model', () => ctx.model.loadConfig(ctx))
+    if (ctx.model) await run('model', () => ctx.model.loadConfig(ctx))
     core.json(res, failed.length === 0 ? 200 : 500, {
       ok: failed.length === 0,
       reloaded,

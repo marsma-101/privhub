@@ -116,6 +116,10 @@ const TrashView = {
   mounted() {
     this._off = bus.on('trash:changed', () => { this.updateBadge() })
     this.updateBadge()
+    /* 管理控制台「内容治理 > 回收站」挂的是同一个组件，但那条入口不走 nav.openTrash()
+     * （不会刷新列表），管理页的「刷新」也只是重挂组件。这里统一在挂载时拉一次：
+     * 与 openTrash 并发时由 loadTrash 的 in-flight 去重合并，不会发两次。 */
+    void nav.loadTrash()
   },
   beforeUnmount() { if (this._off) this._off() },
   template: `
@@ -132,6 +136,7 @@ const TrashView = {
           <div>回收站仅显示当前项目内的条目。返回文件视图，在左侧选择项目后再查看。</div>
           <button class="btn btn-primary" style="width:auto;margin-top:14px" @click="nav.backToWelcome">去选择项目 →</button>
         </div>
+        <div v-else-if="!nav.trashLoaded" class="empty">正在加载回收站…</div>
         <div v-else-if="shown.length === 0" class="empty">当前项目回收站是空的</div>
         <div v-else class="file-table-wrap">
           <div class="file-table-head" style="grid-template-columns:1fr 110px 130px 140px 170px">

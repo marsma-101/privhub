@@ -55,6 +55,8 @@ function isValidName(name: string): boolean {
 /** fileindex 最小形状（同名 409 判定；reflect 惰性取，未就绪时跳过冲突检查）。 */
 interface FileIndexLike {
   getByPath?(project: string, virtualPath: string): { id: string; trashed?: boolean; size?: number } | null
+  /** ARCH-20261204-02 §2.2：job:closed → 按 id 查 project/virtualPath 转 file:changed。 */
+  get?(id: string): { id: string; project?: string; virtualPath?: string; trashed?: boolean } | null
 }
 function json(res: ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body)
@@ -317,6 +319,43 @@ export function apply(ctx: Context): void {
   bus?.declareListen?.('file:uploaded', 'privhub-files-explorer-v3')
   bus?.declareListen?.('file:deleted', 'privhub-files-explorer-v3')
 
+  /* ---- G7 批次结束 → 逐条转 file:changed（ARCH-20261204-02 §2.2 / 蓝图 A17） ----
+   *
+   * 为什么在这里转：`job:closed` 的载荷只有 id（索引主键），而既有的刷新/全文/图谱/
+   * Webhook 消费面全部认 `file:changed` 的 `{ project, path }`。由 G1 这个「文件门户」
+   * 把 id 翻译成项目内路径，**复用既有消费面，不建第二套广播**。
+   *
+   * 容错纪律：
+   *   · 索引是派生数据，查不到条目就跳过该条（不阻断其余）；
+   *   · 逐条 publish 各自 try（一条坏了不影响后面的条目）；
+   *   · handler 整体 catch —— 事件不阻断发布方（总线既有纪律）。 */
+  const onJobClosed = (payload: unknown): void => {
+    const p = (payload ?? {}) as { ids?: unknown; action?: unknown }
+    const ids = Array.isArray(p.ids) ? p.ids.map((x) => String(x)).filter((x) => x !== '') : []
+    if (ids.length === 0) return
+    const fi = getSvc<FileIndexLike>(ctx, 'fileindex')
+    if (!fi || typeof fi.get !== 'function') return
+    for (const id of ids) {
+      let entry: { project?: string; virtualPath?: string; trashed?: boolean } | null = null
+      try { entry = fi.get(id) ?? null } catch { entry = null }
+      if (!entry || !entry.project || !entry.virtualPath) continue
+      /* 逐字按 ARCH-20261204-02 §2.2 的转发契约：`action: 'transformed'`。
+       * 既有的 file:changed 消费方（svc-meta / svc-dup）只对 renamed/moved/deleted/purged
+       * 分支动作，这个新 action 对它们是无害的 no-op；前端刷新链路按 project/path 收口。 */
+      try {
+        bus?.publish?.('file:changed', {
+          project: entry.project,
+          path: entry.virtualPath,
+          action: 'transformed',
+          fileId: id,
+        }, 'privhub-files-explorer-v3')
+      } catch { /* 单条失败不影响其余条目 */ }
+    }
+  }
+  bus?.declareListen?.('job:closed', 'privhub-files-explorer-v3', 'G7 批次结束 → 逐条转 file:changed')
+  const offJobClosed = bus?.subscribe?.('job:closed', 'privhub-files-explorer-v3', onJobClosed)
+  if (offJobClosed) ctx.effect(() => () => { try { offJobClosed() } catch { /* 忽略 */ } })
+
   const route = (path: string, handler: (req: IncomingMessage, res: ServerResponse) => Promise<void>, label: string): void => {
     ;(privhub as unknown as { route: (p: string, h: typeof handler, l?: string) => void }).route(path, handler, label)
     void ctx
@@ -440,6 +479,35 @@ export function apply(ctx: Context): void {
     if (r.ok) orch.emit('file:saved', { id: r.value?.snowflake_id, actor: u.username })
     okOrErr(res, r)
   }, 'g1-save')
+
+  /* ---- 单文件形态查询：I1 → I2(view) → 索引 ----
+   *
+   * 用途（ARCH-20261204-02 §2.3）：加解密是 202 受理型任务，前端受理后需要
+   * 「单文件确认轮询」——每 5 秒查一次这条目的形态字段是否翻转，命中即完成。
+   * 没有这个只读端点，普通成员就只能靠状态看板（他们没有入口）。
+   *
+   * 只回形态事实，不回物理路径/内容：`encrypted` 由条目物理名（`.enc` 后缀）
+   * 或搬移阶段写入的 `encrypted` 字段判定，两者都是索引里的既有事实。 */
+  route('/privhub/api/g1/file-state', async (req, res) => {
+    const u = userOf(req, res); if (!u) return
+    const url = new URL(req.url ?? '/', 'http://x')
+    const id = url.searchParams.get('id') ?? ''
+    const project = url.searchParams.get('project') ?? ''
+    if (!id) return json(res, 400, { ok: false, error: '缺少 id' })
+    if (!privhub.canAccess(u, project)) return json(res, 403, { ok: false, error: '无权限' })
+    const fi = getSvc<FileIndexLike>(ctx, 'fileindex')
+    if (!fi || typeof fi.get !== 'function') return json(res, 503, { ok: false, error: '主索引未就绪' })
+    let entry: Record<string, unknown> | null = null
+    try { entry = (fi.get(id) ?? null) as Record<string, unknown> | null } catch { entry = null }
+    if (!entry) return json(res, 404, { ok: false, error: '文件不存在' })
+    /* 项目不匹配视为不存在（防跨项目探测 id 是否存在）。 */
+    if (typeof entry.project === 'string' && entry.project !== project) {
+      return json(res, 404, { ok: false, error: '文件不存在' })
+    }
+    const name = String(entry.physical_name ?? entry.physicalId ?? '')
+    const encrypted = entry.encrypted === true || name.endsWith('.enc')
+    json(res, 200, { ok: true, id, encrypted, trashed: entry.trashed === true })
+  }, 'g1-file-state')
 
   /* ---- 加密/解密入口挂点：I1 → I2(edit) → G7（批次5） ---- */
   route('/privhub/api/g1/transform', async (req, res) => {

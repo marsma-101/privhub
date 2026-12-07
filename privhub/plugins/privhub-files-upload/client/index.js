@@ -30,6 +30,7 @@ class UploadError extends Error {
     this.name = 'UploadError'
     this.retryable = !!opts.retryable
     this.status = opts.status || 0
+    this.stale = !!opts.stale   // §5.1：409 PRIVHUB_CLIENT_STALE（版本过期，已弹阻断刷新层）
   }
 }
 
@@ -78,11 +79,17 @@ function xhrUpload(url, file, token, onProgress) {
   })
 }
 
-/** 把服务端响应归类成可行动的错误；5xx 与网络错误可重试。 */
+/** 把服务端响应归类成可行动的错误；5xx 与网络错误可重试。
+ *  ARCH-20261204-02 §5.1（A20）：nginx 版本门 409 `PRIVHUB_CLIENT_STALE` 走骨架阻断刷新，
+ *  标记 retryable=false 终止该文件，不进重试循环。 */
 function responseError(r) {
   const status = Number(r && r.status) || 0
   const msg = (r && r.body && r.body.error)
     || (status ? '服务器返回异常（HTTP ' + status + '）' : '网络错误')
+  if (status === 409 && r.body && r.body.code === 'PRIVHUB_CLIENT_STALE') {
+    try { window.PrivHub.markVersionStale && window.PrivHub.markVersionStale(r.body.error || '系统已更新，请刷新页面') } catch { /* 骨架缺席不影响抛错 */ }
+    return new UploadError(msg, { status, retryable: false, stale: true })
+  }
   if (status === 401) window.PrivHub.logout && window.PrivHub.logout()
   return new UploadError(msg, { status, retryable: status >= 500 })
 }
@@ -427,6 +434,8 @@ const UploadController = {
        * 先本地预检，超限的文件不发请求、直接给出可行动的提示，省掉传一半才失败的流量。 */
       const limitBytes = await fetchUploadLimitBytes()
       for (const f of files) {
+        /* §5.1：本批前面某个文件已判定版本过期（阻断层已弹）→ 剩余文件不再发请求。 */
+        if (VERSION && VERSION.stale) break
         const rel = f._relPath || f.name
         const sub = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : ''
         const name = rel.includes('/') ? rel.split('/').pop() : rel
@@ -477,7 +486,11 @@ const UploadController = {
           bus.emit('file:uploaded', { project, path: (base ? base + '/' : '') + rel, name })
         } catch (e) {
           const err = e instanceof UploadError ? e : new UploadError('网络错误')
-          const msg = err.message || '上传失败'
+          let msg = err.message || '上传失败'
+          /* §5.3 说明书口径：大文件失败后重新选择同一文件会自动跳过已传分片、从断点继续。 */
+          if (f.size >= CHUNK_THRESHOLD && err.retryable !== false && !err.stale) {
+            msg += '（大文件失败后重新选择同一文件会自动跳过已传分片、从断点继续）'
+          }
           fails.push({ name, sub, error: msg })
           this._failed.push({ file: f, base, project, name, sub })
           bus.emit('upload:progress', { name, sub, status: 'fail', error: msg, index: nav.uploadDone, total: files.length })

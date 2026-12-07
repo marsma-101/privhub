@@ -33,6 +33,7 @@ class UploadError extends Error {
     this.name = 'UploadError'
     this.retryable = !!opts.retryable
     this.status = opts.status || 0
+    this.stale = !!opts.stale   // §5.1：409 PRIVHUB_CLIENT_STALE（版本过期，已弹阻断刷新层）
   }
 }
 
@@ -91,11 +92,17 @@ function xhrPostJson(url, payload, token) {
   })
 }
 
-/** 响应归类：5xx / 网络可重试；413/409/401/403 终态。 */
+/** 响应归类：5xx / 网络可重试；413/409/401/403 终态。
+ *  ARCH-20261204-02 §5.1（A20）：nginx 版本门 409 `PRIVHUB_CLIENT_STALE` 不是业务冲突，
+ *  是「旧页面被拒」——必须叫骨架弹阻断刷新层并终止该文件（不进重试循环）。 */
 function responseError(r) {
   const status = Number(r && r.status) || 0
   const msg = (r && r.body && (r.body.error || (r.body.value && r.body.value.error)))
     || (status ? '服务器返回异常（HTTP ' + status + '）' : '网络错误')
+  if (status === 409 && r.body && r.body.code === 'PRIVHUB_CLIENT_STALE') {
+    try { window.PrivHub.markVersionStale && window.PrivHub.markVersionStale(r.body.error || '系统已更新，请刷新页面') } catch { /* 骨架缺席不影响抛错 */ }
+    return new UploadError(msg, { status, retryable: false, stale: true })
+  }
   if (status === 401) window.PrivHub.logout && window.PrivHub.logout()
   return new UploadError(msg, { status, retryable: status >= 500 })
 }
@@ -265,6 +272,8 @@ const G1UploadController = {
       })), project)
       const limitBytes = await fetchUploadLimitBytes()
       for (const f of files) {
+        /* §5.1：本批前面某个文件已判定版本过期（阻断层已弹）→ 剩余文件不再发请求。 */
+        if (VERSION && VERSION.stale) break
         const rel = f._relPath || f.name
         const sub = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : ''
         const name = rel.includes('/') ? rel.split('/').pop() : rel
@@ -305,7 +314,13 @@ const G1UploadController = {
           bus.emit('file:uploaded', { project, path: (base ? base + '/' : '') + rel, name })
         } catch (e) {
           const err = e instanceof UploadError ? e : new UploadError('上传失败')
-          const msg = err.message || '上传失败'
+          /* §5.3 说明书口径：大文件失败后重新选择同一文件 → 自动跳过已传分片、从断点继续。
+           * 只在「大文件 + 非终态」分支补这句提示（终态如超限/同名重选也没用；
+           * 版本过期已由阻断刷新层接管，再叠文案反而干扰）。 */
+          let msg = err.message || '上传失败'
+          if (f.size >= CHUNK_THRESHOLD && err.retryable !== false && !err.stale) {
+            msg += '（大文件失败后重新选择同一文件会自动跳过已传分片、从断点继续）'
+          }
           /* BUG-A5：记录失败状态，批量重试时区分终态（400/409/404/413/401/403）与可重试态；
            * 终态重发同一坏请求永远失败，应提示用户重新选择/改名，而不是假装可重试。 */
           fails.push({ name, sub, error: msg, status: err.status, retryable: err.retryable })

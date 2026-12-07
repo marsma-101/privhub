@@ -24,6 +24,14 @@ const CSS = `
   --admin-primary: var(--accent, #4a7bd6);
   --admin-danger: var(--danger, #dc2626);
   --admin-warn: var(--warn, #c07a2b);
+  /* 2026-12-05 UI 第二批：补齐语义色的「成功」与三档淡底。
+   * 迁前 .ad-chip.on / .ad-toast.is-success 写死 #3f9d63（浅色主题下尚可，
+   * 深色主题不跟随）；警告/危险的淡底则是手写 rgba(…)，切主题不同相。
+   * 统一走骨架令牌，回退值保证控制台在骨架未升级时仍能独立渲染。 */
+  --admin-ok: var(--ok, #1f6b45);
+  --admin-ok-soft: var(--ok-soft, rgba(63, 157, 99, .14));
+  --admin-danger-soft: var(--danger-soft, rgba(208, 90, 90, .07));
+  --admin-warn-soft: var(--warn-soft, rgba(192, 122, 43, .10));
   /* FE-03 P3-1：半径与间距直接引用骨架刻度（值不变，只是不再各写一份）。
    * 颜色那 7 条 「var(变量, 原值)」 的映射是对的，保留 —— 回退值让本插件
    * 在骨架尚未升级时仍能独立渲染。 */
@@ -257,21 +265,23 @@ const CSS = `
 .ad-view .main-body .empty { padding: 40px 20px; text-align: center; color: var(--admin-text-muted); line-height: 1.9; }
 
 /* ============ 按钮三档 ============ */
+/* 2026-12-05 UI 第二批：补骨架令牌回退 —— .ad-pnl 外壳会被审计等 admin-root
+ * 之外的视图复用，那里 --admin-* 未定义，缺回退会让按钮变成无边框透明块。 */
 .ad-btn {
   padding: 6px 12px; font-size: 13px; border-radius: 6px; cursor: pointer;
-  border: 1px solid var(--admin-border);
-  background: var(--admin-card-bg); color: var(--admin-text);
+  border: 1px solid var(--admin-border, var(--line));
+  background: var(--admin-card-bg, var(--panel2)); color: var(--admin-text, var(--text));
   transition: border-color .12s, color .12s, filter .12s;
   white-space: nowrap;
 }
-.ad-btn:hover { border-color: var(--admin-primary); color: var(--admin-primary); }
+.ad-btn:hover { border-color: var(--admin-primary, var(--accent)); color: var(--admin-primary, var(--accent)); }
 .ad-btn:disabled { opacity: .5; cursor: not-allowed; }
-.ad-btn:disabled:hover { border-color: var(--admin-border); color: var(--admin-text); }
+.ad-btn:disabled:hover { border-color: var(--admin-border, var(--line)); color: var(--admin-text, var(--text)); }
 .ad-btn-sm { padding: 4px 10px; font-size: 12px; }
 .ad-btn-primary { background: var(--accent-solid, var(--admin-primary)); border-color: var(--accent-solid, var(--admin-primary)); color: #fff; }
 .ad-btn-primary:hover { color: #fff; background: var(--accent-hover, var(--admin-primary)); }
-.ad-btn-danger { background: transparent; border-color: var(--admin-danger); color: var(--admin-danger); }
-.ad-btn-danger:hover { background: var(--admin-danger); color: #fff; border-color: var(--admin-danger); }
+.ad-btn-danger { background: transparent; border-color: var(--admin-danger, var(--danger)); color: var(--admin-danger, var(--danger)); }
+.ad-btn-danger:hover { background: var(--admin-danger, var(--danger)); color: #fff; border-color: var(--admin-danger, var(--danger)); }
 
 .ad-input {
   padding: 7px 10px; font-size: 13px; border-radius: 6px;
@@ -282,7 +292,7 @@ const CSS = `
 .ad-filterbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .ad-filterbar .ad-input { min-width: 220px; }
 .ad-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--admin-text-muted); cursor: pointer; }
-.ad-dim { font-size: 12px; color: var(--admin-text-muted); }
+.ad-dim { font-size: 12px; color: var(--admin-text-muted, var(--muted)); }
 
 /* ============ 表单字段（存储迁移等自渲染面板复用） ============ */
 .ad-field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
@@ -376,7 +386,7 @@ const CSS = `
 .ad-warn-block {
   margin-top: 8px; padding: 8px 10px; font-size: 12px; line-height: 1.7;
   color: var(--admin-warn);
-  background: rgba(192, 122, 43, .1);
+  background: var(--admin-warn-soft);
   border: 1px solid rgba(192, 122, 43, .3); border-radius: 6px;
 }
 
@@ -394,7 +404,7 @@ const CSS = `
 .ad-kv-k { flex: 0 0 150px; color: var(--admin-text-muted); }
 .ad-kv-v { flex: 1; word-break: break-all; line-height: 1.7; }
 .ad-chip { font-size: 11.5px; padding: 1px 9px; border-radius: 10px; }
-.ad-chip.on { color: #3f9d63; background: rgba(63, 157, 99, .14); }
+.ad-chip.on { color: var(--admin-ok); background: var(--admin-ok-soft); }
 .ad-chip.off { color: var(--admin-text-muted); background: rgba(128, 128, 128, .14); }
 
 /* ============ 数据表 ============ */
@@ -440,12 +450,109 @@ const CSS = `
   margin: 14px; padding: 12px 14px;
   display: flex; align-items: flex-start; gap: 10px;
   border: 1px solid var(--admin-danger); border-radius: var(--admin-radius);
-  background: rgba(208, 90, 90, .07);
+  background: var(--admin-danger-soft);
 }
 .ad-error-icon { font-size: 16px; }
 .ad-error-body { flex: 1; min-width: 0; }
 .ad-error-title { font-size: 13px; font-weight: 600; color: var(--admin-danger); }
 .ad-error-detail { margin-top: 4px; font-size: 12px; color: var(--admin-text-muted); line-height: 1.7; }
+
+/* ============ 面板四态外壳（三态示范模板，2026-12-05 UI 第一批） ============
+ * 一个面板同一时刻只呈现「加载 / 空 / 错误 / 有数据」四态中的一种：
+ * 面板根节点挂 :data-state，四块 .ad-st-* 常驻 DOM，由 CSS 互斥显隐。
+ * 这样状态切换不依赖 v-if 重建，也避免「四态各写一套散装样式」。
+ * 参考 codex 小样的 .panel[data-state] 结构，类名统一 ad- 前缀以免污染其它插件。 */
+/* 2026-12-05 UI 第二批：给外壳补骨架令牌回退 —— 本套类名也会被挂在 admin-root
+ * 之外的 slot（如审计日志独立视图）复用，缺回退时边框/底色会静默消失。 */
+.ad-pnl {
+  display: flex; flex-direction: column; min-width: 0;
+  border: 1px solid var(--admin-border, var(--line));
+  border-radius: var(--admin-radius, var(--r-3, 8px));
+  background: var(--admin-card-bg, var(--panel2));
+  box-shadow: var(--admin-shadow, var(--sh-1));
+}
+.ad-pnl-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 14px; border-bottom: 1px solid var(--admin-border, var(--line)); min-height: 44px;
+}
+.ad-pnl-title { font-size: var(--fs-md, 15px); font-weight: 600; }
+.ad-pnl-tools { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+.ad-pnl-body { padding: 14px; flex: 1 1 auto; min-width: 0; }
+.ad-pnl-body.tight { padding: 0; }
+.ad-pnl-foot {
+  padding: 8px 14px; border-top: 1px solid var(--admin-border, var(--line));
+  display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--admin-text-muted, var(--muted));
+}
+/* 四态互斥：同一面板内只出现一种 */
+.ad-pnl-state { display: none; }
+.ad-pnl[data-state="loading"] .ad-st-loading,
+.ad-pnl[data-state="empty"] .ad-st-empty,
+.ad-pnl[data-state="error"] .ad-st-error,
+.ad-pnl[data-state="data"] .ad-st-data { display: block; }
+.ad-pnl[data-state="error"] { border-color: var(--admin-danger, var(--danger)); }
+.ad-pnl[data-state="error"] .ad-pnl-head { background: var(--admin-danger-soft); }
+.ad-pnl-msg { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.ad-pnl-msg b { font-size: var(--fs-base, 13px); color: var(--admin-text, var(--text)); }
+.ad-pnl-msg p { font-size: var(--fs-sm, 12px); color: var(--admin-text-muted, var(--muted)); max-width: 56ch; line-height: 1.7; }
+.ad-pnl-msg .ad-actions { margin-top: 2px; }
+/* 骨架屏：与 .ad-skeleton 同观感，供四态外壳内联使用 */
+.ad-skel { display: grid; gap: 10px; }
+.ad-skel i {
+  display: block; height: 12px; border-radius: var(--r-1, 4px);
+  background: linear-gradient(90deg, var(--admin-border, var(--line)) 0%, var(--admin-bg, var(--bg)) 40%, var(--admin-border, var(--line)) 80%);
+  background-size: 220% 100%; animation: ad-shimmer 1.3s linear infinite;
+}
+.ad-skel i:nth-child(2) { width: 82%; }
+.ad-skel i:nth-child(3) { width: 64%; }
+.ad-skel i:nth-child(4) { width: 74%; }
+
+/* ============ ⓘ 悬停说明（非常用操作的轻量解释，2026-12-05） ============
+ * 参照 codex 小样的 .info/.tip：纯 CSS，hover/focus 触发，不占布局、不拦点击。
+ * 类名加 ad- 前缀，避免与插件里其它 .info（如总览的 .ov-reason.info）撞名。
+ *
+ * 2026-12-05 UI 第二批（验收缺陷 D1/D2）：边缘翻转。
+ *   第一批的 .ad-tip 固定向上、水平居中 —— 贴着视口顶边时气泡被裁掉，
+ *   贴着右缘时气泡右半截出屏。现由下面的 placeTip()（~30 行，零依赖）在
+ *   hover/focus 时量一次触发器矩形，把结果写成 data-tip-y / data-tip-x：
+ *     data-tip-y="down"         上方放不下 → 改为向下弹（箭头翻到底部）
+ *     data-tip-x="right"/"left" 贴右/左缘 → 气泡改右/左对齐（不再居中溢出）
+ *   位置判定只在打开时算一次（气泡尺寸固定、页面滚动时随触发器走），
+ *   与 floating-ui 同思路但只保留本项目需要的那一小段。 */
+.ad-info {
+  position: relative; display: inline-grid; place-items: center;
+  width: 15px; height: 15px; flex: 0 0 15px; padding: 0;
+  border: 0; border-radius: 50%; background: var(--admin-bg, var(--bg)); color: var(--admin-text-muted, var(--muted));
+  font-size: 10px; font-weight: 700; line-height: 1; cursor: help;
+}
+.ad-info:hover, .ad-info:focus { background: var(--admin-primary-soft); color: var(--admin-primary, var(--accent)); outline: none; }
+.ad-info .ad-tip {
+  position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%);
+  width: 246px; max-width: calc(100vw - 16px);
+  padding: 9px 11px; z-index: var(--z-tooltip, 40);
+  background: var(--admin-card-bg, var(--panel2)); color: var(--admin-text, var(--text));
+  border: 1px solid var(--line-strong, var(--admin-border, var(--line)));
+  border-radius: var(--r-2, 6px); box-shadow: var(--admin-shadow, var(--sh-2));
+  font-size: var(--fs-sm, 12px); font-weight: 400; line-height: 1.7; text-align: left;
+  opacity: 0; visibility: hidden; transition: .12s; pointer-events: none;
+}
+.ad-info .ad-tip b { display: block; margin-bottom: 2px; }
+.ad-info .ad-tip::after {
+  content: ""; position: absolute; top: 100%; left: 50%; margin-left: -5px;
+  border: 5px solid transparent; border-top-color: var(--admin-card-bg, var(--panel2));
+}
+.ad-info:hover .ad-tip, .ad-info:focus .ad-tip { opacity: 1; visibility: visible; }
+
+/* 翻转：贴顶 → 向下弹（箭头挪到气泡上沿） */
+.ad-info[data-tip-y="down"] .ad-tip { bottom: auto; top: calc(100% + 8px); }
+.ad-info[data-tip-y="down"] .ad-tip::after {
+  top: auto; bottom: 100%; margin-left: -5px;
+  border-top-color: transparent; border-bottom-color: var(--admin-card-bg);
+}
+/* 翻转：贴右/左缘 → 改右/左对齐（箭头跟着挪，仍指向触发器中心附近） */
+.ad-info[data-tip-x="right"] .ad-tip { left: auto; right: 0; transform: none; }
+.ad-info[data-tip-x="right"] .ad-tip::after { left: auto; right: 5px; margin-left: 0; }
+.ad-info[data-tip-x="left"] .ad-tip { left: 0; right: auto; transform: none; }
+.ad-info[data-tip-x="left"] .ad-tip::after { left: 5px; margin-left: 0; }
 
 /* ============ 批量操作栏 ============ */
 .ad-bulk {
@@ -500,7 +607,7 @@ const CSS = `
 .ad-danger-zone {
   margin-top: 18px; padding: 12px 14px;
   border: 1px solid var(--admin-danger); border-radius: var(--admin-radius);
-  background: rgba(208, 90, 90, .06);
+  background: var(--admin-danger-soft);
 }
 .ad-danger-title { font-size: 12.5px; font-weight: 600; color: var(--admin-danger); }
 .ad-danger-desc { font-size: 12px; color: var(--admin-text-muted); line-height: 1.7; margin: 4px 0 10px; }
@@ -552,7 +659,7 @@ const CSS = `
   box-shadow: 0 8px 26px rgba(0, 0, 0, .18);
   animation: ad-toast-in .18s ease;
 }
-.ad-toast.is-success { border-left-color: #3f9d63; }
+.ad-toast.is-success { border-left-color: var(--admin-ok); }
 .ad-toast.is-error { border-left-color: var(--admin-danger); }
 .ad-toast.is-warn { border-left-color: var(--admin-warn); }
 .ad-toast.is-info { border-left-color: var(--admin-primary); }
@@ -610,7 +717,7 @@ const CSS = `
 /* ---- 存储卷面板 ---- */
 .st-bar-track {
   height: 8px;
-  background: var(--ad-line);
+  background: var(--admin-border, var(--line));
   border-radius: 4px;
   overflow: hidden;
 }
@@ -619,9 +726,9 @@ const CSS = `
   border-radius: 4px;
   transition: width .3s ease;
 }
-.st-bar-ok { background: #3aa76d; }
-.st-bar-warn { background: #d9a441; }
-.st-bar-danger { background: #d9534f; }
+.st-bar-ok { background: var(--admin-ok); }
+.st-bar-warn { background: var(--admin-warn); }
+.st-bar-danger { background: var(--admin-danger); }
 .st-bar-off { background: #999; width: 100% !important; opacity: .35; }
 
 /* ============ 新手引导弹层（2026-11-17） ============

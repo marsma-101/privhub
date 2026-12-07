@@ -58,6 +58,14 @@ export interface MoveInput {
   ids?: string[]
   /** 续跑时从中读取已完成原子的原始 jobId（原子写到新 job，避免 I4 拒绝终态任务）。 */
   originJobId?: string
+  /**
+   * 本批次动作类型（ARCH-20261204-02 §2.1 `job:closed` 载荷的 `action`）。
+   * 附加可选字段：不传时按 `onlyIds` 形态推断（单文件换形态 vs 批量搬移），
+   * 既有直调方零改动。
+   */
+  action?: 'g7:move' | 'g7:transform'
+  /** 受理方透传（`g7:transform-request` 的 requestedBy），随 `job:closed` 原样广播。 */
+  requestedBy?: string
 }
 
 /** 批次运行态（前端 move-status 用）。 */
@@ -143,6 +151,10 @@ export class StoreOpsOrchestrator {
     const bus = this.safeBus()
     /* G1 g7:transform-request 经 I5 总线 publish。 */
     bus?.declareListen?.('g7:transform-request', 'privhub-storeops', 'G1 加解密入口 → G7 就地换形态')
+    /* 批次结束广播（ARCH-20261204-02 §2.1）：本插件是 `job:closed` 的唯一发布方。
+     * 事件类型在 svc-events 蓝图表中早已登记（`EVENT_TYPES['job:closed']`），
+     * 这里补的是「发布方声明」——控制台/自检据此看到谁在发。 */
+    bus?.declareEmit?.('job:closed', 'privhub-storeops', 'G7 批次结束（搬移/换形态）')
     const offBus = bus?.subscribe('g7:transform-request', 'privhub-storeops', (p) => {
       void this.onTransformRequest(p as Record<string, unknown>).catch(() => { /* 事件不阻断发布方 */ })
     })
@@ -370,8 +382,59 @@ export class StoreOpsOrchestrator {
         detail: JSON.stringify({ target: input.targetVolumeId, mode: input.mode, ok: okCount, failed: this.run.failedCount, canceled: this.run.cancelRequested }),
       }).catch(() => {})
     }
+    /* 批次结束广播（ARCH-20261204-02 §2.1 / 蓝图 A17）：
+     * 202 受理型任务必须给触发方可感知的完成信号 —— 在此之前 G1 只能 toast
+     * 「已提交，进度见状态看板」，普通成员没有看板入口就永远等不到结果。
+     *
+     * 载荷一次性发全（附加契约，不删不改既有字段）：
+     *   job_id / ids / status 是本方案的核心三键；action/actor/ok/failed/total/
+     *   targetVolumeId 供消费方定位与展示；requestedBy 原样透传受理方。
+     * 发布失败**不阻断**批次收尾（总线既有纪律：publish 内部吞异常，这里再兜一层）。 */
+    this.publishJobClosed(deps, jobId, queue, input, okCount)
     /* 对账兜底：批次结束记一条健康快照（重复态/悬空由 G10 对账处理，这里只暴露）。 */
     void this.reconcileSnapshot(deps, jobId)
+  }
+
+  /**
+   * 发 `job:closed`（事件类型在 svc-events 蓝图表中既有，见其 `EVENT_TYPES`）。
+   *
+   * 消费面：`privhub-files-explorer-v3` 逐条转 `file:changed`（前端角标闭环）、
+   * Webhook 外推（`privhub-webhook` 目录登记）。
+   */
+  private publishJobClosed(
+    deps: StoreOpsDeps,
+    jobId: string,
+    queue: FileIndexEntryLike[],
+    input: MoveInput,
+    okCount: number,
+  ): void {
+    try {
+      const bus = deps.eventBus
+      if (!bus || typeof bus.publish !== 'function') return
+      const status: 'done' | 'failed' | 'cancelled' = this.run.cancelRequested
+        ? 'cancelled'
+        : (this.run.failedCount > 0 ? 'failed' : 'done')
+      const action: 'g7:move' | 'g7:transform' = input.action
+        ?? (input.onlyIds && input.onlyIds.length === 1 && queue.length <= 1 ? 'g7:transform' : 'g7:move')
+      /* 用局部 emit 绑定发布方：与 task-board 同一写法（`emit('task:changed', …)`），
+       * 也让 `tests/integrity.mjs` 的「全仓实际 emit」扫描认得出这条事件
+       * （它按 `emit('…')` 字面收集，只写 `bus.publish(` 会被判成幽灵事件）。 */
+      const emit = (type: string, payload: unknown): void => { bus.publish(type, payload, 'privhub-storeops') }
+      emit('job:closed', {
+        job_id: jobId,
+        action,
+        actor: input.actor,
+        status,
+        ok: okCount,
+        failed: this.run.failedCount,
+        total: this.run.target,
+        targetVolumeId: input.targetVolumeId ?? null,
+        ids: queue.map((e) => e.id),
+        ...(input.requestedBy ? { requestedBy: input.requestedBy } : {}),
+      })
+    } catch (e) {
+      console.warn('[g7] job:closed 广播失败（不影响批次结果）：' + msgOf(e))
+    }
   }
 
   /* ==================== 单文件六原子链 ==================== */
@@ -469,6 +532,29 @@ export class StoreOpsOrchestrator {
       : this.dirOfVolume(deps, targetVolumeId, entry)
 
     const { snap, via, reason } = await this.snapshot(deps, entry)
+
+    /* issue #6 P1：decrypt + 指定目标卷的「已在目标卷」跳过。
+     *
+     * 场景：用户把一批文件解密搬到卷 V，中途刷新/重试后再次提交同一批 ids。
+     * 这些条目已经落在 V 上且源字节已是明文 —— 解密目标已达成，再跑一遍
+     * 只会白白重写字节、改物理名。
+     *
+     * 为什么放在 moveOne 而不是 startMove 的 queue.filter：
+     *   前端 startMove 始终传 `ids`（"看到的就是搬的"），而 startMove 里既有的
+     *   keep 收敛过滤在「显式 ids」时被刻意绕过（用户点名的要照办，I3），
+     *   所以只补 queue.filter 对 UI 路径不生效。moveOne 是 ids 路径与直调路径
+     *   的公共汇合点，判断放这里才能同时覆盖。
+     *
+     * 判据必须同时满足：指定了目标卷（decrypt + null 是就地解密，没有"目标卷"
+     * 概念，不跳过）、条目已在目标卷、且源字节真值为明文（仍加密的条目必须继续
+     * 解密，不能因为卷对了就跳过）。真值来自 P-RESOLVE 预检缓存，不额外读盘。 */
+    if (input.mode === 'decrypt' && targetVolumeId !== null
+      && (entry.volumeId ?? null) === targetVolumeId
+      && snap !== null && snap.sourceEncrypted === false) {
+      this.run.skipped++
+      return { ok: true }
+    }
+
     /* 源字节可能已被上一轮删掉（续跑点 ≥ 删源）——用原子记录里的 sourcePath 兜底。 */
     const sourcePath = snap?.sourcePath ?? resume.sourcePath ?? ''
     const srcInfo = { sourcePath, via: via || (resume.sourcePath ? 'resume-atom' : 'none') }
@@ -649,6 +735,10 @@ export class StoreOpsOrchestrator {
     const r = await this.startMove({
       targetVolumeId: entry.volumeId ?? null,
       mode, includePersonal: true, actor, gapMs: 0, onlyIds: [id],
+      /* ARCH-20261204-02 §2.1：`job:closed` 要能区分「换形态」与「搬移」，
+       * 并把受理方透传给前端（角标闭环按 requestedBy 认领）。 */
+      action: 'g7:transform',
+      ...(typeof p.requestedBy === 'string' && p.requestedBy !== '' ? { requestedBy: p.requestedBy } : {}),
     })
     await deps.ledger?.entry({
       actor, action: 'g7:transform', target: id,

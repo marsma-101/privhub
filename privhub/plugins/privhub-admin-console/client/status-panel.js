@@ -53,6 +53,19 @@ const StatusPanel = {
   computed: {
     running() { return this.jobs.filter((j) => j.status === 'running') },
     failed() { return this.jobs.filter((j) => j.status === 'failed' || Number(j.failed) > 0) },
+    /**
+     * 任务列表区的四态（2026-12-05 UI 第二批，套用备份面板外壳）。
+     * 顺序：出错 > 读取中 > 空 > 有数据。刷新时已有列表保持 data，
+     * 只在刷新按钮上提示「刷新中…」，不把已读任务清空成骨架屏。
+     * 注意 jobsError 与顶层 error 分开：jobs 失败只影响这一块，
+     * 账本健康 / 排空卡片仍正常显示（既有行为不变）。
+     */
+    jobsState() {
+      if (this.jobsError) return 'error'
+      if (this.loading && !this.jobs.length) return 'loading'
+      if (!this.jobs.length) return 'empty'
+      return 'data'
+    },
   },
   mounted() {
     this.load()
@@ -152,7 +165,8 @@ const StatusPanel = {
       </div>
 
       <div v-if="error" class="ad-status-err">{{ error }}</div>
-      <div v-if="jobsError" class="ad-status-hint">任务列表：{{ jobsError }}（下方账本健康 / 排空状态不受影响）</div>
+      <!-- jobsError 的可见反馈收进下方任务区的四态外壳错误态（2026-12-05 第二批），
+           不再另起一条重复提示；账本健康 / 排空卡片始终独立显示，不受影响。 -->
 
       <div class="ad-status-cards">
         <div class="ad-status-card">
@@ -178,45 +192,79 @@ const StatusPanel = {
       </div>
       <div v-if="drain && !drain.drained" class="ad-status-hint">{{ drain.hint }}</div>
 
-      <div v-if="loading && !jobs.length" class="ad-status-empty">加载中…</div>
-      <div v-else-if="jobsError && !jobs.length" class="ad-status-empty">任务列表暂不可用，上方账本健康与排空状态仍正常显示。</div>
-      <div v-else-if="!jobs.length" class="ad-status-empty">当前没有未完成的任务。失败且已收口的任务可在审计日志中按 job_id 查询。</div>
-      <div v-else class="ad-status-body">
-        <div v-for="j in jobs" :key="j.jobId" class="ad-status-job" :class="'st-' + j.status">
-          <div class="ad-status-job-head">
-            <span class="ad-status-badge" :class="'st-' + j.status">{{ statusLabel(j.status) }}</span>
-            <span class="ad-status-job-action">{{ j.action || '（未命名任务）' }}</span>
-            <code class="ad-status-job-id" :title="'I4 任务关联键：' + j.jobId">{{ j.jobId }}</code>
-            <span v-if="j.target" class="ad-status-job-target">{{ j.target }}</span>
-            <span class="ad-status-job-time">{{ fmtTime(j.openedAt) }}</span>
+      <!-- 任务列表：统一「加载 / 空 / 错误 / 有数据」四态外壳（2026-12-05 第二批）。
+           账本健康 / 排空卡片在上面独立渲染，jobs 失败只影响这一块（既有行为不变）。 -->
+      <div class="ad-pnl" :data-state="jobsState">
+        <div class="ad-pnl-head">
+          <span class="ad-pnl-title">📋 未完成任务</span>
+          <span class="ad-pnl-tools">
+            <span class="ad-info" tabindex="0" role="button" aria-label="重试说明">i<span class="ad-tip"><b>重试</b>对失败的任务从断点继续跑，不是重启服务。只有失败任务可点；重试请求登记后，实际执行由后台消费事件完成，进度稍后自动刷新。</span></span>
+          </span>
+        </div>
+
+        <!-- 错误态 -->
+        <div class="ad-pnl-body ad-pnl-state ad-st-error">
+          <div class="ad-pnl-msg">
+            <b>任务列表没取到</b>
+            <p>{{ jobsError || '服务器暂时没有响应。上方的账本健康与排空状态不受影响，稍后重试即可。' }}</p>
+            <div class="ad-actions"><button class="ad-btn ad-btn-primary ad-btn-sm" @click="load()">重试</button></div>
           </div>
-          <div class="ad-status-progress">
-            <div class="ad-status-bar"><i :style="{ width: percent(j) + '%' }"></i></div>
-            <span class="ad-status-count">{{ j.ok }} / {{ j.total }} 原子 · {{ percent(j) }}%</span>
+        </div>
+
+        <!-- 加载态 -->
+        <div class="ad-pnl-body ad-pnl-state ad-st-loading" aria-hidden="true">
+          <div class="ad-skel"><i></i><i></i><i></i></div>
+        </div>
+
+        <!-- 空态 -->
+        <div class="ad-pnl-body ad-pnl-state ad-st-empty">
+          <div class="ad-pnl-msg">
+            <b>当前没有未完成的任务</b>
+            <p>任务全部跑完时会停在这里。失败且已收口的任务可在审计日志中按 job_id 查询。</p>
           </div>
-          <div v-if="j.error" class="ad-status-job-err">{{ j.error }}</div>
-          <div class="ad-status-job-actions">
-            <button class="ad-btn ad-btn-sm" @click="toggleExpand(j)">{{ expandedId === j.jobId ? '收起步骤' : '查看原子步骤' }}</button>
-            <button class="ad-btn ad-btn-sm ad-btn-primary" :disabled="busyId === j.jobId || j.status !== 'failed'"
-                    :title="j.status === 'failed' ? '逐任务重试（非重启服务）' : '仅失败任务可重试'"
-                    @click="retry(j)">{{ busyId === j.jobId ? '提交中…' : '重试' }}</button>
-          </div>
-          <div v-if="expandedId === j.jobId" class="ad-status-steps">
-            <div v-if="!plans[j.jobId]" class="ad-status-empty">加载重放计划…</div>
-            <template v-else>
-              <div v-if="plans[j.jobId].reason" class="ad-status-hint">{{ plans[j.jobId].reason }}</div>
-              <div v-if="plans[j.jobId].resumeFrom" class="ad-status-hint">将从第 {{ plans[j.jobId].resumeFrom }} 个原子续跑</div>
-              <div v-for="s in plans[j.jobId].steps" :key="s.seq" class="ad-status-step" :class="'st-' + s.status">
-                <span class="ad-status-step-seq">{{ s.seq }}</span>
-                <span class="ad-status-step-action">{{ s.action }}</span>
-                <span v-if="s.target" class="ad-status-step-target">{{ s.target }}</span>
-                <span class="ad-status-step-status">{{ s.status === 'ok' ? '✅' : '❌' }}</span>
-                <span v-if="s.error" class="ad-status-step-err">{{ s.error }}</span>
+        </div>
+
+        <!-- 有数据态 -->
+        <div class="ad-pnl-body ad-pnl-state ad-st-data">
+          <div class="ad-status-body">
+            <div v-for="j in jobs" :key="j.jobId" class="ad-status-job" :class="'st-' + j.status">
+              <div class="ad-status-job-head">
+                <span class="ad-status-badge" :class="'st-' + j.status">{{ statusLabel(j.status) }}</span>
+                <span class="ad-status-job-action">{{ j.action || '（未命名任务）' }}</span>
+                <code class="ad-status-job-id" :title="'I4 任务关联键：' + j.jobId">{{ j.jobId }}</code>
+                <span v-if="j.target" class="ad-status-job-target">{{ j.target }}</span>
+                <span class="ad-status-job-time">{{ fmtTime(j.openedAt) }}</span>
               </div>
-            </template>
+              <div class="ad-status-progress">
+                <div class="ad-status-bar"><i :style="{ width: percent(j) + '%' }"></i></div>
+                <span class="ad-status-count">{{ j.ok }} / {{ j.total }} 原子 · {{ percent(j) }}%</span>
+              </div>
+              <div v-if="j.error" class="ad-status-job-err">{{ j.error }}</div>
+              <div class="ad-status-job-actions">
+                <button class="ad-btn ad-btn-sm" @click="toggleExpand(j)">{{ expandedId === j.jobId ? '收起步骤' : '查看原子步骤' }}</button>
+                <button class="ad-btn ad-btn-sm ad-btn-primary" :disabled="busyId === j.jobId || j.status !== 'failed'"
+                        :title="j.status === 'failed' ? '逐任务重试（非重启服务）' : '仅失败任务可重试'"
+                        @click="retry(j)">{{ busyId === j.jobId ? '提交中…' : '重试' }}</button>
+              </div>
+              <div v-if="expandedId === j.jobId" class="ad-status-steps">
+                <div v-if="!plans[j.jobId]" class="ad-status-empty">加载重放计划…</div>
+                <template v-else>
+                  <div v-if="plans[j.jobId].reason" class="ad-status-hint">{{ plans[j.jobId].reason }}</div>
+                  <div v-if="plans[j.jobId].resumeFrom" class="ad-status-hint">将从第 {{ plans[j.jobId].resumeFrom }} 个原子续跑</div>
+                  <div v-for="s in plans[j.jobId].steps" :key="s.seq" class="ad-status-step" :class="'st-' + s.status">
+                    <span class="ad-status-step-seq">{{ s.seq }}</span>
+                    <span class="ad-status-step-action">{{ s.action }}</span>
+                    <span v-if="s.target" class="ad-status-step-target">{{ s.target }}</span>
+                    <span class="ad-status-step-status">{{ s.status === 'ok' ? '✅' : '❌' }}</span>
+                    <span v-if="s.error" class="ad-status-step-err">{{ s.error }}</span>
+                  </div>
+                </template>
+              </div>
+            </div>
           </div>
         </div>
       </div>
+
       <div v-if="jobsTotal > jobsLimit" class="ad-status-pager">
         <button class="ad-btn ad-btn-sm" :disabled="jobsOffset === 0" @click="jobsOffset = Math.max(0, jobsOffset - jobsLimit); load(true)">上一页</button>
         <span class="ad-status-meta">第 {{ jobsOffset + 1 }}–{{ Math.min(jobsOffset + jobsLimit, jobsTotal) }} / {{ jobsTotal }} 条</span>
@@ -227,7 +275,11 @@ const StatusPanel = {
   `,
 }
 
-/* 内联样式（前缀 ad-status-，不与骨架 137 个类名冲突；dev-g16 槽位裁剪不影响本页）。 */
+/* 内联样式（前缀 ad-status-，不与骨架 137 个类名冲突；dev-g16 槽位裁剪不影响本页）。
+ * 2026-12-05 UI 第一批：清除写死的 GitHub 深色色值（#58a6ff / #f85149 / #3fb950 /
+ * #d29922 及其 rgba 底），一律改走骨架双主题语义令牌（--accent/--danger/--ok/--warn
+ * 与各自 -soft 淡底）。浅色主题下这些文字对比度均 ≥4.5:1（--accent 5.00、--danger 5.60、
+ * --ok 5.71、--warn 5.02，见 frontend/index.html 令牌层注释）。 */
 const STYLE = `
 .ad-status{padding:18px 22px;color:var(--ad-text,var(--text));font-size:13px}
 .ad-status-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:14px}
@@ -235,8 +287,8 @@ const STYLE = `
 .ad-status-sub{font-size:12px;color:var(--ad-dim,var(--muted));margin-top:4px}
 .ad-status-actions{display:flex;align-items:center;gap:10px;flex-shrink:0}
 .ad-status-meta{font-size:11px;color:var(--ad-dim,var(--muted))}
-.ad-status-err{padding:9px 12px;border-radius:6px;background:rgba(248,81,73,.12);color:#f85149;margin-bottom:12px}
-.ad-status-hint{padding:8px 12px;border-radius:6px;background:rgba(210,153,34,.12);color:var(--ad-warn,#d29922);margin:8px 0;font-size:12px}
+.ad-status-err{padding:9px 12px;border-radius:6px;background:var(--danger-soft,var(--ad-soft-danger,#fbeaea));color:var(--danger,#b83c3c);margin-bottom:12px}
+.ad-status-hint{padding:8px 12px;border-radius:6px;background:var(--warn-soft,var(--ad-soft-warn,#fdf3e6));color:var(--ad-warn,var(--warn,#b45309));margin:8px 0;font-size:12px}
 .ad-status-cards{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:14px}
 .ad-status-card{min-width:120px;padding:10px 14px;border:1px solid var(--ad-border,var(--line));border-radius:8px;background:var(--ad-card,var(--bg))}
 .ad-status-card-v{font-size:20px;font-weight:600}
@@ -244,33 +296,33 @@ const STYLE = `
 .ad-status-empty{padding:28px;text-align:center;color:var(--ad-dim,var(--muted))}
 .ad-status-body{display:flex;flex-direction:column;gap:10px}
 .ad-status-job{border:1px solid var(--ad-border,var(--line));border-radius:8px;padding:12px 14px;background:var(--ad-card,var(--bg))}
-.ad-status-job.st-failed{border-color:rgba(248,81,73,.5)}
+.ad-status-job.st-failed{border-color:var(--danger,#b83c3c)}
 .ad-status-job-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.ad-status-badge{padding:2px 8px;border-radius:10px;font-size:11px;background:rgba(88,166,255,.15);color:#58a6ff}
-.ad-status-badge.st-failed{background:rgba(248,81,73,.15);color:#f85149}
-.ad-status-badge.st-done{background:rgba(63,185,80,.15);color:#3fb950}
+.ad-status-badge{padding:2px 8px;border-radius:10px;font-size:11px;background:var(--accent-soft,var(--ad-soft-accent,#e7edf9));color:var(--accent,#3a63be)}
+.ad-status-badge.st-failed{background:var(--danger-soft,var(--ad-soft-danger,#fbeaea));color:var(--danger,#b83c3c)}
+.ad-status-badge.st-done{background:var(--ok-soft,var(--ad-soft-ok,#e2f1e8));color:var(--ok,#1f6b45)}
 .ad-status-job-action{font-weight:600}
 .ad-status-job-id{font-size:11px;color:var(--ad-dim,var(--muted))}
 .ad-status-job-target{font-size:11px;color:var(--ad-dim,var(--muted))}
 .ad-status-job-time{margin-left:auto;font-size:11px;color:var(--ad-dim,var(--muted))}
 .ad-status-progress{display:flex;align-items:center;gap:10px;margin-top:10px}
 .ad-status-bar{flex:1;height:7px;border-radius:4px;background:var(--ad-border,var(--line));overflow:hidden}
-.ad-status-bar i{display:block;height:100%;background:var(--ad-primary,#58a6ff);transition:width .3s}
+.ad-status-bar i{display:block;height:100%;background:var(--ad-primary,var(--accent,#3a63be));transition:width .3s}
 .ad-status-count{font-size:11px;color:var(--ad-dim,var(--muted));white-space:nowrap}
-.ad-status-job-err{margin-top:8px;color:#f85149;font-size:12px}
+.ad-status-job-err{margin-top:8px;color:var(--danger,#b83c3c);font-size:12px}
 .ad-status-job-actions{display:flex;gap:8px;margin-top:10px}
 .ad-status-steps{margin-top:10px;border-top:1px dashed var(--ad-border,var(--line));padding-top:8px}
 .ad-status-step{display:flex;gap:8px;align-items:center;padding:3px 0;font-size:12px}
 .ad-status-step-seq{width:20px;text-align:right;color:var(--ad-dim,var(--muted))}
 .ad-status-step-target{color:var(--ad-dim,var(--muted))}
 .ad-status-step-status{margin-left:auto}
-.ad-status-step-err{color:#f85149}
+.ad-status-step-err{color:var(--danger,#b83c3c)}
 .ad-status-foot{margin-top:14px;font-size:11px;color:var(--ad-dim,var(--muted))}
 .ad-status-pager{display:flex;align-items:center;gap:10px;justify-content:center;margin-top:14px}
 .ad-status .ad-btn{padding:5px 11px;border-radius:6px;border:1px solid var(--ad-border,var(--line));background:var(--ad-bg,var(--bg));color:inherit;cursor:pointer;font-size:12px}
 .ad-status .ad-btn:disabled{opacity:.5;cursor:not-allowed}
 .ad-status .ad-btn-sm{padding:3px 9px;font-size:11px}
-.ad-status .ad-btn-primary{border-color:var(--ad-primary,#58a6ff);color:var(--ad-primary,#58a6ff)}
+.ad-status .ad-btn-primary{border-color:var(--ad-primary,var(--accent,#3a63be));color:var(--ad-primary,var(--accent,#3a63be))}
 `
 
 if (typeof document !== 'undefined' && !document.getElementById('ad-status-style')) {

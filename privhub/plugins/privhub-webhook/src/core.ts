@@ -53,6 +53,10 @@ export const EVENTS: EventSpec[] = [
   { name: 'dashboard:changed', desc: '项目看板（纵向分区页）变更' },
   { name: 'roster:changed', desc: '智能体名册变更（人工登记 / 智能体自注册 / 编辑 / 删除）' },
   { name: 'file:moved', desc: '物理迁移完成（文件字节换卷；虚拟路径与稳定 ID 不变，旧卷字节进入观察期）' },
+  /* ARCH-20261204-02 §2.4 / 蓝图 A17：G7 受理型任务的完成广播。
+   * 载荷带 job_id / ids / status，外部系统据此对接「搬移/换形态跑完了」，
+   * 不必轮询状态看板（普通成员也没有看板入口）。 */
+  { name: 'job:closed', desc: '任务链结束（搬移/换形态等受理型任务完成）' },
 ]
 
 /** 事件名集合（校验订阅的 events 字段用）。 */

@@ -8,6 +8,9 @@
  */
 
 const { api } = window.PrivHub
+/* 模板里不能写裸 `window.`：Vue 运行时编译器把它解析成 `_ctx.window`（undefined），
+ * 整个模板渲染抛错 → 用户管理白屏。骨架的全局对象在模块顶部取一次，模板只调方法。 */
+const PrivHub = window.PrivHub
 
 const UserAdmin = {
   name: 'user-admin',
@@ -33,6 +36,10 @@ const UserAdmin = {
     await this.load()
   },
   methods: {
+    /* 角色中文名：骨架统一口径（新老角色值都认）。模板只调本方法，不直接碰 window。 */
+    roleLabel(r) {
+      return (PrivHub && PrivHub.roleLabel) ? PrivHub.roleLabel(r) : r
+    },
     async load() {
       const r = await api('/privhub/api/admin/users')
       if (r.ok) { this.adminUsers = r.users; this.adminAllProjects = r.allProjects }
@@ -121,7 +128,7 @@ const UserAdmin = {
               <tr class="u-row" v-for="u in adminUsers" :key="u.username">
                 <td>{{ u.username }}</td>
                 <td>{{ u.displayName }}</td>
-                <td>{{ (window.PrivHub && window.PrivHub.roleLabel) ? window.PrivHub.roleLabel(u.role) : u.role }}</td>
+                <td>{{ roleLabel(u.role) }}</td>
                 <td><span class="u-project-chip" v-for="p in u.projects" :key="p">{{ p }}</span></td>
                 <td>
                   <button class="small-btn" @click="openEditUser(u)">编辑</button>

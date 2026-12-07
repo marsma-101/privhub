@@ -8,7 +8,7 @@
  *    使之后注册的【全部文件相关路由】经过 ACL 守卫（2026-09-05 扩展至 L3 写路由）：
  *       view   → list/preview/preview-raw/download/doc(GET)/doc/versions/comments(GET)/
  *                 office/read/office-preview/office2/lock/office2/raw/export/
- *                 fulltext/search/search/kg/meta/tags(GET)/meta/tagged/publish/list/versions(GET)
+ *                 fulltext/search/search/kg/meta/tags(GET)/publish/list/versions(GET)
  *       upload → upload/mkdir
  *       delete → delete/trash-purge
  *       edit   → rename/move/doc(PUT)/doc/restore/text/save/versions/snapshot/versions/restore/
@@ -146,7 +146,13 @@ const GUARD_PATHS: Record<string, Partial<Record<string, MethodGuard>>> = {
    * kg 插件内部做；这里管住被查询的那个文件本身（project/path 走 query）。 */
   '/privhub/api/kg/backlinks': { GET: { action: 'view' } },
   '/privhub/api/meta/tags': { GET: { action: 'view' }, POST: { action: 'edit', fromBody: true } },
-  '/privhub/api/meta/tagged': { GET: { action: 'view' } },
+  /* 2026-12-05：`/privhub/api/meta/tagged` 的条目已删除 —— 它唯一的路由注册者
+   * `privhub-files-tags` 已隔离进 `_deprecated-review/`，现网没有任何代码再注册
+   * 这个路径（守卫对未注册路由是无害空转，但留着会让「GUARD_PATHS 覆盖全部
+   * 文件路由」这张表看起来比实际可信）。前端也无人调用它。
+   * 注意 `/privhub/api/meta/tags` 本身**保留**：路由已由 `privhub-svc-meta` 重新
+   * 提供（标签读写 HTTP 面补回），且 POST 按 project+path 写侧车数据，仍属
+   * 「按路径授权」的写动作 —— 去掉守卫会让只读成员也能改标签。 */
   '/privhub/api/mdpage/generate': { POST: { action: 'edit', fromBody: true } },
   '/privhub/api/dataview/new': { POST: { action: 'edit', fromBody: true } },
   '/privhub/api/publish': { POST: { action: 'edit', fromBody: true } },

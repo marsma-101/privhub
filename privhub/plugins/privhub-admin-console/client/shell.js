@@ -35,6 +35,7 @@ import {
 import { OverviewPanel, ProjectsPanel, PublishPanel, BackupPanel, WatermarkPanel, DoctorPanel } from './panels.js'
 import { StoragePanel, STORAGE_PANEL_CSS } from './storage-panel.js'
 import { StatusPanel } from './status-panel.js'
+import { bindTipFlip } from './tipflip.js'
 
 /** 由本插件自渲染的面板（builtin 名 → 组件）。 */
 const BUILTINS = {
@@ -116,6 +117,8 @@ const AdminShell = {
   },
   mounted() {
     this._offPanel = bindPanelBus()
+    /* ⓘ 气泡边缘翻转（2026-12-05 UI 第二批 D1/D2）：文档级委托，跟随动态 DOM。 */
+    this._offTipFlip = bindTipFlip()
     enterOnce()
     /* 首次进入自动给一次上手引导（看过一次就不再自动弹；顶栏 ? 可重看）。 */
     try {
@@ -124,6 +127,7 @@ const AdminShell = {
   },
   beforeUnmount() {
     if (this._offPanel) this._offPanel()
+    if (this._offTipFlip) this._offTipFlip()
   },
   methods: {
     reload() { this.reloadSeq++ },

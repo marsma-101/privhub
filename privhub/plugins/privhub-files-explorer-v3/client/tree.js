@@ -7,7 +7,7 @@ import { nav, bus, AUTH, fileIcon } from './deps.js'
 import { store } from './store.js'
 import { openTab } from './tabs.js'
 import { loadTree, treeOf, toggleTree } from './treecache.js'
-import { openMenuFor, cancelRename, submitRename, submitMkdirV3, newSheetFile, newPageFile, newMindmapFile } from './ops.js'
+import { openMenuFor, cancelRename, submitRename, submitMkdirV3, newDocFile, newSheetFile, newPageFile, newMindmapFile } from './ops.js'
 import { esc, inline } from './content.js'
 import { titleCollision } from './collide.js'
 
@@ -131,7 +131,7 @@ const TreeV3 = {
       nav.openDir(nav.project, '')
     },
     onNewFolder() { store.newMenu = false; submitMkdirV3() },
-    onNewDoc() { store.newMenu = false; nav.setActiveView('template') },
+    onNewDoc() { store.newMenu = false; void newDocFile() },
     onNewSheet() { store.newMenu = false; void newSheetFile() },
     onNewPage() { store.newMenu = false; void newPageFile() },
     onNewDataview() { store.newMenu = false; bus.emit('dataview:new') },

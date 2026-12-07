@@ -1377,6 +1377,14 @@ export function apply(ctx: Context, config: Config): void {
     () => svc as unknown as never,
     () => (ctx as unknown as { reflect?: { get?: (k: string, d?: unknown) => unknown } })
       .reflect?.get?.('volumes', false) as never,
+    /* 待命闸门（ARCH-20261204-02 §1.1）：惰性闭包，每轮现读 core 的 standby。
+     * 未就绪（privhub 还没挂载）一律视为待命 —— 宁可少搬一轮，不可双槽并发搬移。 */
+    () => {
+      const ph = (ctx as unknown as { reflect?: { get?: (k: string, d?: unknown) => unknown } })
+        .reflect?.get?.('privhub', false) as { standby?: boolean } | null
+      if (!ph || typeof ph !== 'object') return true
+      return ph.standby !== false
+    },
   )
   /* 暴露给管理台的「立即搬移」按钮。
    *
@@ -1399,8 +1407,37 @@ export function apply(ctx: Context, config: Config): void {
   }
   void svc.ready.then(() => { exposeTiering() }).catch(() => { /* ready 内部已记录 */ })
 
-  /* 定时搬移：等索引与卷都就绪后再起，避免和启动 IO 抢带宽。 */
-  void Promise.all([svc.ready]).then(() => {
-    runner.start(5 * 60 * 1000)
-  }).catch(() => { /* ready 内部已记录 */ })
+  /* 定时搬移：等索引与卷都就绪后再起，避免和启动 IO 抢带宽。
+   *
+   * 蓝绿闸门（ARCH-20261204-02 §1.1 启动层）：**必须**包在 `ctx.privhub.onActivate` 里。
+   * 待命槽预热期间起定时器 = 两个进程并发搬同一批文件（单飞保护互不可见），
+   * 是本方案要根除的原始风险。onActivate 在非待命进程上立即执行，语义与旧代码等价。
+   *
+   * 为什么轮询取 ctx.privhub 而不是直接读：本插件（L2）挂载早于 core（L1），
+   * apply 期 `reflect.get('privhub')` 还是 null —— 沿用本文件 `exposeTiering` 的
+   * 既有 reflect 轮询模式（上限 60 秒，超时明确报错，不留静默死路）。 */
+  const startTiering = (tries = 600): void => {
+    const ph = (ctx as unknown as {
+      reflect?: { get?: (k: string, d?: unknown) => unknown }
+    }).reflect?.get?.('privhub', false) as {
+      onActivate?: (fn: () => void | Promise<void>) => () => void
+    } | null
+    if (ph && typeof ph === 'object' && typeof ph.onActivate === 'function') {
+      /* 激活回调里再等一次 ready：待命槽可能长时间预热，索引/卷就绪后才该起定时器。 */
+      const off = ph.onActivate(async () => {
+        try { await Promise.all([svc.ready]) } catch { /* ready 内部已记录 */ }
+        runner.start(5 * 60 * 1000)
+      })
+      ctx.effect(() => () => { try { off() } catch { /* 已执行，无需清理 */ } })
+      return
+    }
+    if (tries <= 0) {
+      /* 装配顺序异常：明确告警，但**不**退化成「无条件起定时器」——
+       * 拿不到 privhub 就不知道本进程是不是待命槽，贸然起跑正是要避免的双写。 */
+      console.error('[fileindex] 等待 privhub 超时，分层搬移定时器未启动（装配顺序异常）')
+      return
+    }
+    setTimeout(() => { startTiering(tries - 1) }, 100).unref?.()
+  }
+  void svc.ready.then(() => { startTiering() }).catch(() => { /* ready 内部已记录 */ })
 }

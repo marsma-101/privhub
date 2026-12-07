@@ -158,6 +158,10 @@ styleEl.textContent = `
 .file-table-row .v3-row-dots { visibility:hidden; margin-left:auto; width:22px; height:22px; border-radius:5px; text-align:center; line-height:20px; font-size:13px; color:var(--muted); cursor:pointer; flex-shrink:0; }
 .file-table-row:hover .v3-row-dots { visibility:visible; }
 .file-table-row .v3-row-dots:hover { background:var(--panel); color:var(--accent); }
+/* 「处理中」角标（ARCH-20261204-02 §2.3）：加密/解密 202 受理后的可感知信号。
+ * 列表与网格两个视图共用同一条规则，文案由模板提供（角标只是容器）。 */
+.v3-pending-badge { display:inline-block; margin-left:6px; padding:0 6px; border-radius:8px; font-size:10.5px; line-height:16px; background:var(--warn); color:#fff; white-space:nowrap; vertical-align:middle; }
+.file-card .v3-pending-badge { margin-left:0; margin-top:3px; }
 
 /* ================= 文件区重排（2026-11-13 二次）：中间列表 + 右侧可伸缩边栏 =================
  * 文件夹与文件一起进中间区；上传/新建/查重/详情合并进右侧边栏（操作/详情两标签，side.js）。

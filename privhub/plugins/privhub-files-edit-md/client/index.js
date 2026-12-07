@@ -92,6 +92,58 @@ function noteLife(kind, p) {
   bus.emit(EVENT_LIFE, { kind, id: 'privhub-files-edit-md', project: p && p.project, path: p && p.path, reason: (p && p.reason) || '' })
 }
 
+/* ============ §4 本地草稿（ARCH-20261204-02 §4.2 / 蓝图 A19）============
+ * 键 `privhub_md_draft_<username>`（按用户隔离，参照 tabs.js 的 TABS_KEY + username 模式），
+ * 值 `{ [project + '|' + path]: { doc, baseMtime, version, at } }`。
+ * sessionStorage 语义 = 单标签页会话：关标签即消失（与说明书口径一致）。
+ * **存储被禁用 / 单测无 sessionStorage 一律静默跳过**（与 tabs.js 容错口径相同，
+ * 持久化是锦上添花，读不到不该炸模块 —— 本项目头号事故类型）。 */
+const DRAFT_KEY = 'privhub_md_draft_'
+const DRAFT_DEBOUNCE_MS = 800
+
+function draftStore() {
+  try {
+    if (typeof sessionStorage === 'undefined' || !sessionStorage) return null
+    return sessionStorage
+  } catch { return null }   // 隐私模式 / 被禁用时访问会抛
+}
+function draftStoreKey() {
+  const u = AUTH && AUTH.user
+  return DRAFT_KEY + (u && u.username ? u.username : 'anon')
+}
+function draftEntryKey(project, path) { return String(project || '') + '|' + String(path || '') }
+function readDraftMap() {
+  const st = draftStore()
+  if (!st) return {}
+  try {
+    const raw = st.getItem(draftStoreKey())
+    const m = raw ? JSON.parse(raw) : {}
+    return m && typeof m === 'object' ? m : {}
+  } catch { return {} }
+}
+function writeDraftMap(m) {
+  const st = draftStore()
+  if (!st) return
+  try { st.setItem(draftStoreKey(), JSON.stringify(m || {})) } catch { /* 配额满/被禁用：静默 */ }
+}
+function readDraft(project, path) {
+  const m = readDraftMap()
+  const d = m[draftEntryKey(project, path)]
+  return d && typeof d.doc === 'string' ? d : null
+}
+function writeDraft(project, path, payload) {
+  const m = readDraftMap()
+  m[draftEntryKey(project, path)] = payload
+  writeDraftMap(m)
+}
+function clearDraft(project, path) {
+  const m = readDraftMap()
+  const k = draftEntryKey(project, path)
+  if (!(k in m)) return
+  delete m[k]
+  writeDraftMap(m)
+}
+
 /**
  * 同步问宿主：现在能不能内嵌（舱位在、且内容区正承载这个文件）？
  * 做法是「发问 → 宿主同步答 → 收回监听」：总线是同步派发，所以拿到的是**当下**的答案，
@@ -270,6 +322,11 @@ const MdEditor = {
        * 代码与动作表逻辑保留，设计好后把这里改回 true 即可恢复。 */
       menuOpen: '',
       aiEnabled: false,
+      /* §4 本地草稿（ARCH-20261204-02 / 蓝图 A19）：打开文件时命中本用户草稿 →
+       * 底部给「恢复草稿 / 丢弃」两个常驻按钮（不用 confirm 阻塞主路径）。 */
+      draftAvailable: false,
+      draftAt: 0,
+      draftStale: false,   // 草稿基线 mtime 与服务端不一致（文件已被他人更新）
     }
   },
   computed: {
@@ -332,6 +389,7 @@ const MdEditor = {
         self.doc = self.mde.value()
         self.dirty = true
         self.status = '未保存修改…'
+        self.scheduleDraft()   // §4.2：浮层形态同样防抖落草稿（inline 走 onSrcInput）
       })
     },
     destroyMde() {
@@ -431,6 +489,8 @@ const MdEditor = {
       this.dirty = false
       this.status = this.mode === 'inline' ? '' : '已打开 · ' + this.fmtTime(Date.now())
       this.open = true
+      /* §4.2：检查本用户是否留有该文件的草稿（有则在底部给「恢复/丢弃」入口，不阻塞主路径）。 */
+      this.checkDraft()
       if (this.mode === 'inline') {
         /* 只读预览的隐藏交给**宿主的编辑态布局**（styles.js 的 `.v3-content--editor`）：
          * 本插件不再去别家的节点上写内联 display（写进去还得自己负责还原，正是老毛病的来源）。 */
@@ -535,6 +595,7 @@ const MdEditor = {
     onSrcInput() {
       this.dirty = true
       this.status = '未保存修改…'
+      this.scheduleDraft()   // §4.2：inline 形态防抖落草稿
     },
     onSrcKeydown(ev) {
       if (!ev) return
@@ -670,6 +731,100 @@ const MdEditor = {
       if (this._onDocKey && d && typeof d.removeEventListener === 'function') d.removeEventListener('keydown', this._onDocKey)
       this._onDocKey = null
     },
+    /* ============ §4.1 beforeunload 拦截（A19）============
+     * 有未保存修改（`open && dirty`）时刷新/关闭页面必须被浏览器拦截。
+     * 组件级去重：`_onBeforeUnload` 只挂一份（mounted 挂、beforeUnmount 摘），
+     * 多入口（inline/float）共用同一个 handler —— 与 bindDocKeys 同一条纪律。
+     * 环境判断在先：单测 DOM 桩没有 addEventListener 时什么都不做、不抛错。 */
+    bindBeforeUnload() {
+      if (this._onBeforeUnload) return
+      const w = typeof window !== 'undefined' ? window : null
+      if (!w || typeof w.addEventListener !== 'function') return
+      this._onBeforeUnload = (ev) => {
+        if (!this.open || !this.dirty) return
+        /* 刷新前把草稿刷进 sessionStorage（防抖可能还没到期）——F5 后同标签页仍能恢复。 */
+        try { this.persistDraftNow() } catch { /* 存储不可用：不影响拦截 */ }
+        ev.preventDefault()
+        /* 兼容旧浏览器：returnValue 非空才会弹确认框（Chrome 现代版忽略文案、只显示通用提示）。 */
+        ev.returnValue = '有未保存的修改'
+        return '有未保存的修改'
+      }
+      w.addEventListener('beforeunload', this._onBeforeUnload)
+    },
+    unbindBeforeUnload() {
+      const w = typeof window !== 'undefined' ? window : null
+      if (this._onBeforeUnload && w && typeof w.removeEventListener === 'function') w.removeEventListener('beforeunload', this._onBeforeUnload)
+      this._onBeforeUnload = null
+    },
+    /* ============ §4.2 草稿写入 / 恢复 / 清除（A19）============
+     * 写入：onInput（inline）与 EasyMDE change（float）都经 scheduleDraft 防抖 800ms；
+     * 两形态同源，均从 `doc` 取当前正文（float 在 initMde 的 change 里已同步 this.doc）。
+     * 清除：保存成功 / 用户点「丢弃」/ 退出编辑态且无修改，三者任一命中即清对应条目。 */
+    scheduleDraft() {
+      if (!this.project || !this.path) return
+      if (this._draftTimer && typeof clearTimeout === 'function') clearTimeout(this._draftTimer)
+      if (typeof setTimeout !== 'function') return
+      const project = this.project
+      const path = this.path
+      this._draftTimer = setTimeout(() => {
+        this._draftTimer = null
+        if (this.project !== project || this.path !== path) return // 已切文件：不把 A 的草稿写到 B
+        this.persistDraftNow()
+      }, DRAFT_DEBOUNCE_MS)
+    },
+    /** 立即写一份草稿（防抖到期 / 页面卸载前调用）。 */
+    persistDraftNow() {
+      if (!this.project || !this.path) return
+      if (!this.open || !this.dirty) return
+      /* 第⑤块验收缺口 2：401 登出瞬间 AUTH.user 已被清空，此时再写会落到
+       * `privhub_md_draft_anon` 这个永不再读的孤儿键（重新登录后读的是
+       * privhub_md_draft_<username>），既丢内容又留垃圾。直接放弃写入。 */
+      if (!(AUTH && AUTH.user)) return
+      const doc = this.mde ? this.mde.value() : this.doc
+      writeDraft(this.project, this.path, {
+        doc: typeof doc === 'string' ? doc : '',
+        baseMtime: this.baseMtime || 0,
+        version: this.expectedUpdatedAt || 0,
+        at: Date.now(),
+      })
+    },
+    clearDraftNow() {
+      if (this._draftTimer && typeof clearTimeout === 'function') clearTimeout(this._draftTimer)
+      this._draftTimer = null
+      if (this.project && this.path) clearDraft(this.project, this.path)
+      this.draftAvailable = false
+      this.draftStale = false
+      this.draftAt = 0
+    },
+    /** 打开文件后检查是否有本用户草稿（正文不同才提示；与服务端一致则顺手清掉）。 */
+    checkDraft() {
+      this.draftAvailable = false; this.draftStale = false; this.draftAt = 0
+      const d = readDraft(this.project, this.path)
+      if (!d || typeof d.doc !== 'string') return
+      if (d.doc === this.doc) { clearDraft(this.project, this.path); return }   // 与服务端一致：无需恢复
+      this.draftAvailable = true
+      this.draftAt = d.at || 0
+      /* 基线 mtime 与服务端不一致 ⇒ 恢复仍允许，但状态条提示可能冲突（§4.2 边界）。 */
+      this.draftStale = !!(d.baseMtime && this.baseMtime && d.baseMtime !== this.baseMtime)
+    },
+    /** 恢复草稿：doc = 草稿正文、dirty = true，随后正常走保存链（乐观锁照常拦截冲突）。 */
+    restoreDraft() {
+      const d = readDraft(this.project, this.path)
+      if (!d || typeof d.doc !== 'string') { this.draftAvailable = false; return }
+      this.doc = d.doc
+      if (this.mde) this.mde.value(d.doc)
+      this.dirty = true
+      this.status = '已恢复草稿（' + this.fmtTime(d.at || Date.now()) + '）· 未保存'
+      this.draftAvailable = false
+    },
+    /** 丢弃草稿：清条目，保持当前服务端正文不变。 */
+    discardDraft() {
+      clearDraft(this.project, this.path)
+      this.draftAvailable = false
+      this.draftStale = false
+      this.draftAt = 0
+      this.status = '已丢弃草稿'
+    },
     /* 三态切换：点的是「自己那一态」的按钮 ⇒ 再点一次回纯编辑；点另一态 ⇒ 直接过去。
      * ⚠ 语义（已定，按这个做）：纯预览**不是**退出编辑态 —— 正文（doc）与编辑会话（_session）
      *   一个字都不动，dirty 也保留，点回纯编辑接着改。退出编辑态只有「✕ 只读」那一条路。 */
@@ -765,6 +920,8 @@ const MdEditor = {
       this._manualReadonly = true
       this.emitEditorState(false, 'exit')
       noteLife('editor-close', { project: this.project, path: this.path, reason: 'exit' })
+      /* §4.2：退出编辑态且无修改 → 清对应草稿条目（有修改时保留，用户已确认丢弃也清）。 */
+      this.clearDraftNow()
       this.open = false
       this.mode = 'float'
       this.releaseLock() // Y 批：退出编辑 → 放锁
@@ -815,7 +972,11 @@ const MdEditor = {
     leaveInline(reason) {
       if (!this.open || this.mode !== 'inline') return false
       const why = reason || 'interrupt'
+      /* §4.2：退场且无修改 → 清草稿；有修改走静默保存（成功后由 save() 清，失败则保留草稿可恢复）。 */
+      if (!this.dirty) this.clearDraftNow()
       if (this.dirty && this.canEditProject(this.project)) {
+        /* §4.2：静默保存是异步的；先把当前正文落一份草稿，保存失败/回包前刷新也不丢字。 */
+        this.persistDraftNow()
         const snap = this.captureForSave(why)
         noteLife('save-capture', { project: snap.project, path: snap.path, reason: why, bytes: utf8Bytes(snap.doc) })
         this._pendingSave = this.save(false, snap)
@@ -843,7 +1004,7 @@ const MdEditor = {
       const p = (n) => String(n).padStart(2, '0')
       return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes())
     },
-    onInput() { this.dirty = true; this.status = '未保存修改…' },
+    onInput() { this.dirty = true; this.status = '未保存修改…'; this.scheduleDraft() },
     /**
      * 保存。`save(force)` = 手工保存（按钮 / Ctrl+S）；`save(force, snap)` = 用**快照**保存
      * （静默路径专用，见 `captureForSave` / `leaveInline`）。
@@ -865,6 +1026,7 @@ const MdEditor = {
           const tr = await api('/privhub/api/text/save', { method: 'POST', body: JSON.stringify({ project: s.project, path: s.path, text: s.doc }) })
           if (tr.ok) {
             if (mine()) { this.dirty = false; this.status = '✅ 已保存 ' + this.fmtTime(Date.now()) }
+            clearDraft(s.project, s.path)   // §4.2：保存成功即清草稿（非 md 文本同口径）
             bus.emit('md:changed', { project: s.project, path: s.path })
             bus.emit('file:saved', { project: s.project, path: s.path, name: s.name })
           } else {
@@ -911,6 +1073,8 @@ const MdEditor = {
             this.dirty = false
             this.status = '✅ 已保存 ' + this.fmtTime(r.mtime)
           }
+          /* §4.2：保存成功即清草稿（用快照的 project/path，静默保存上一轮文件时也清对条目）。 */
+          clearDraft(s.project, s.path)
           bus.emit('md:changed', { project: s.project, path: s.path })
           // Git 即时备份钩子（privhub-git-backup 自动捕获保存）
           bus.emit('file:saved', { project: s.project, path: s.path, name: s.name })
@@ -951,6 +1115,7 @@ const MdEditor = {
     },
     tryClose() {
       if (this.dirty && !confirm('有未保存的修改，确定关闭？')) return
+      this.clearDraftNow()   // §4.2：关闭浮层 → 清草稿（用户已确认）
       this.open = false
       this.releaseLock() // Y 批：关闭浮层 → 放锁
       this.destroyMde()
@@ -1008,6 +1173,7 @@ const MdEditor = {
      * 挂在 mounted 而不是 openEditor：组件活着的整个期间只挂一次，摘在 beforeUnmount；
      * 处理函数里用 `this.open` 闸住，编辑器没开时一个键都不吞。 */
     this.bindDocKeys()
+    this.bindBeforeUnload()   // §4.1：组件级去重的 beforeunload（有未保存修改时拦截刷新/关闭）
     // payload = { entry, project, path }（骨架 openEntry emit；显式编辑入口）
     this._off = bus.on('entry:open', (payload) => {
       this._manualReadonly = false
@@ -1045,6 +1211,7 @@ const MdEditor = {
     this.leaveInline('unmount')
     this.releaseLock() // Y 批：组件卸载 → 兜底放锁（leaveInline 已排过一次，这里是幂等的保险）
     this.unbindDocKeys()
+    this.unbindBeforeUnload()   // §4.1：摘 beforeunload（组件活着的期间只挂一份）
     if (this._off) this._off()
     if (this._offAuto) this._offAuto()
     if (this._offInt) this._offInt()
@@ -1095,6 +1262,14 @@ const MdEditor = {
           </div>
         </div>
         <!-- 底部状态条 -->
+        <!-- §4.2 草稿恢复条（A19）：命中本用户草稿时常驻两个按钮，不用 confirm 阻塞主路径。 -->
+        <div v-if="draftAvailable" style="display:flex;align-items:center;gap:10px;padding:6px 14px;border-top:1px solid var(--line);font-size:12px;background:var(--panel2);flex-shrink:0">
+          <span style="color:var(--warn)">📝 发现上次未保存的草稿（{{ fmtTime(draftAt) }}）</span>
+          <span v-if="draftStale" style="color:var(--muted)">· 文件已被他人更新，保存时可能提示冲突</span>
+          <span style="flex:1"></span>
+          <button class="small-btn" @click="restoreDraft()">恢复草稿</button>
+          <button class="small-btn" @click="discardDraft()">丢弃</button>
+        </div>
         <div style="display:flex;gap:14px;padding:4px 14px;border-top:1px solid var(--line);font-size:11.5px;color:var(--muted);background:var(--panel);flex-shrink:0">
           <span>{{ status }}</span>
           <span style="flex:1"></span>
@@ -1211,6 +1386,14 @@ const MdEditor = {
             <div style="padding:6px 14px;font-size:12px;color:var(--muted);background:var(--bg)">预览（双链 [[文件名]] 可点击定位）</div>
             <div class="md-preview" v-html="previewHtml" @click="onPreviewClick" style="flex:1;overflow:auto;padding:14px 18px;background:var(--panel2);color:var(--text);font-size:14px;line-height:1.7"></div>
           </div>
+        </div>
+        <!-- §4.2 草稿恢复条（A19）：浮层形态同源（inline 与 float 共用一份草稿）。 -->
+        <div v-if="draftAvailable" style="display:flex;align-items:center;gap:10px;padding:6px 16px;border-top:1px solid var(--line);font-size:12px;background:var(--bg)">
+          <span style="color:var(--warn)">📝 发现上次未保存的草稿（{{ fmtTime(draftAt) }}）</span>
+          <span v-if="draftStale" style="color:var(--muted)">· 文件已被他人更新，保存时可能提示冲突</span>
+          <span style="flex:1"></span>
+          <button class="small-btn" @click="restoreDraft()">恢复草稿</button>
+          <button class="small-btn" @click="discardDraft()">丢弃</button>
         </div>
         <!-- 底部状态 -->
         <div style="display:flex;gap:14px;padding:6px 16px;border-top:1px solid var(--line);font-size:12px;color:var(--muted);background:var(--panel2)">

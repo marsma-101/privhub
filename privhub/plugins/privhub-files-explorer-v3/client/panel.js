@@ -289,6 +289,14 @@ const PanelV3 = {
     this._viewerSession = createViewerSession({ refresh: () => { this.syncViewer('viewers-changed') } }).start()
   },
   methods: {
+    /* 模板里不能写裸 `window.`：Vue 运行时编译器会把它解析成 `_ctx.window`（undefined），
+     * 模板渲染直接抛错。骨架的全局判定统一在这里取，模板只调方法名。 */
+    roleLabel(r) {
+      return (window.PrivHub && window.PrivHub.roleLabel) ? window.PrivHub.roleLabel(r) : r
+    },
+    isManager() {
+      return !!(window.PrivHub && window.PrivHub.isManager && window.PrivHub.isManager())
+    },
     /* ---- 标签栏 ---- */
     openFile(e) { openTab(e, nav.project, nav.path) },
     activate(k) { activateTab(k) },
@@ -676,6 +684,9 @@ const PanelV3 = {
     cancelPrompt() { store.promptState = null },
     /* ---- 批量选择 ---- */
     isChecked(name) { return nav.checked[name] === true },
+    /* 「处理中」角标（ARCH-20261204-02 §2.3）：条目 id 在 store.pending 里即显示。
+     * 按 id 而不是按名字判：改名不影响角标归属。 */
+    isPending(e) { return !!(e && e.id && store.pending && store.pending[e.id]) },
     toggleCheck(e, ev) {
       ev.stopPropagation()
       if (nav.checked[e.name]) delete nav.checked[e.name]
@@ -826,6 +837,23 @@ const PanelV3 = {
       if (t && !!t.dirty !== !!p.dirty) { t.dirty = !!p.dirty; persistTabs() }
     })
     this._offTabOpened = bus.on('v3:tab-opened', () => {}) // 占位：未来跨组件联动
+    /* 「处理中」角标（ARCH-20261204-02 §2.3）：transform.js 在 202 受理后 emit pending，
+     * 完成/超时后 emit done。角标状态存 store.pending（按条目 id），与列表刷新解耦。 */
+    this._offPending = bus.on('g1:transform:pending', (p) => {
+      if (!p || !p.id) return
+      store.pending[p.id] = { name: p.name || '', mode: p.mode || '', at: Date.now() }
+    })
+    this._offPendingDone = bus.on('g1:transform:done', (p) => {
+      if (!p || !p.id) return
+      delete store.pending[p.id]
+    })
+    /* 确认轮询命中：刷新当前目录（形态翻转后列表/预览都该更新）。 */
+    this._offPendingSettled = bus.on('g1:transform:settled', (p) => {
+      if (!p || nav.project === null) return
+      if (p.project !== nav.project) return
+      void nav.openDir(nav.project, nav.path)
+      void refreshTree()
+    })
     /* 编辑舱位（第二步 c）：三条线——① 同步回答「能不能内嵌」；② 接收编辑态开/关（驱动布局类）；
      * ③ 接收插件的顺序取证事件（写进宿主的顺序流水）。 */
     this._offEditorAsk = bus.on('v3:editor-host-ask', (p) => { bus.emit('v3:editor-host', this.editorHostInfo(p)) })
@@ -851,6 +879,9 @@ const PanelV3 = {
     if (this._offRef) this._offRef()
     if (this._offDirty) this._offDirty()
     if (this._offTabOpened) this._offTabOpened()
+    if (this._offPending) this._offPending()
+    if (this._offPendingDone) this._offPendingDone()
+    if (this._offPendingSettled) this._offPendingSettled()
   },
   template: `
     <div style="display:contents">
@@ -1043,6 +1074,8 @@ const PanelV3 = {
                     >⚠ 同目录已有「{{ renameCollision.conflict }}」</span>
                   </div>
                   <div class="file-name" v-else>{{ e.name }}</div>
+                  <!-- 「处理中」角标（ARCH-20261204-02 §2.3）：加密/解密 202 受理后挂在对应文件上 -->
+                  <div v-if="isPending(e)" class="v3-pending-badge" title="后台处理中，完成后会自动刷新">处理中…</div>
                   <div class="file-meta">{{ e.isDir ? '文件夹' : e.sizeText }} · {{ e.mtime ? e.mtime.replace('T', ' ').slice(5, 16) : '—' }}</div>
                   <span class="v3-row-dots" title="操作" @click.stop="onDots(e, $event)">⋯</span>
                 </div>
@@ -1126,7 +1159,7 @@ const PanelV3 = {
                         >⚠ 与「{{ renameCollision.conflict }}」前 {{ renameCollision.n }} 字相同，可能撞名</span>
                       </span>
                     </template>
-                    <template v-else><span class="tico">{{ fileIcon(e.type, e.isDir) }}</span>{{ e.name }}</template>
+                    <template v-else><span class="tico">{{ fileIcon(e.type, e.isDir) }}</span>{{ e.name }}<span v-if="isPending(e)" class="v3-pending-badge" title="后台处理中，完成后会自动刷新">处理中…</span></template>
                   </span>
                   <span class="col-size">{{ e.isDir ? '—' : e.sizeText }}</span>
                   <span class="col-type">{{ e.isDir ? '文件夹' : e.type }}</span>
@@ -1178,10 +1211,10 @@ const PanelV3 = {
           <div class="modal-body">
             <div v-if="store.permTarget.loading" style="color:var(--muted);font-size:12.5px;padding:10px 0">加载中…</div>
             <template v-else>
-              <div class="kv"><span class="k">当前用户</span><span>{{ AUTH.user.username }}（{{ (window.PrivHub && window.PrivHub.roleLabel) ? window.PrivHub.roleLabel(AUTH.user.role) : AUTH.user.role }}）</span></div>
+              <div class="kv"><span class="k">当前用户</span><span>{{ AUTH.user.username }}（{{ roleLabel(AUTH.user.role) }}）</span></div>
               <div class="kv"><span class="k">项目可见</span><span>{{ (nav.projectsList || []).includes(store.permTarget.project) ? '✅ 可访问' : '⛔ 不可访问' }}</span></div>
               <div style="margin-top:12px;font-size:12.5px;color:var(--muted)">
-                <template v-if="window.PrivHub && window.PrivHub.isManager && window.PrivHub.isManager()">
+                <template v-if="isManager()">
                   以下为该项目/路径生效的 ACL 规则：
                   <div v-if="store.permTarget.rules && store.permTarget.rules.length" style="margin-top:8px">
                     <div v-for="(r, i) in store.permTarget.rules" :key="i" class="kv">

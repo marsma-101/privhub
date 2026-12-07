@@ -17,7 +17,7 @@ import { api, nav, bus, AUTH, fileIcon } from './deps.js'
 import { isEditableText, downloadUrl } from './utils.js'
 import { store } from './store.js'
 import { openTab, activateTab } from './tabs.js'
-import { submitMkdirV3, newSheetFile, newPageFile, newMindmapFile, openPermFor, convertDocToDocx } from './ops.js'
+import { submitMkdirV3, newDocFile, newSheetFile, newPageFile, newMindmapFile, openPermFor, convertDocToDocx } from './ops.js'
 
 const SidePanel = {
   name: 'v3-side',
@@ -97,6 +97,7 @@ const SidePanel = {
     addFile() { bus.emit('upload:request') },
     addFolder() { bus.emit('upload:request-dir') },
     mkdir() { submitMkdirV3() },
+    newDoc() { newDocFile() },
     newSheet() { newSheetFile() },
     newPage() { newPageFile() },
     newMindmap() { newMindmapFile() },
@@ -195,11 +196,16 @@ const SidePanel = {
       bus.emit('entry:open', { entry: { name: t.name, isDir: false }, project: t.project, path: dir })
     },
     perm() { const t = this.target; if (t) void openPermFor({ name: t.name, isDir: t.isDir, sizeText: t.sizeText, type: t.type, mtime: t.mtime }, t.project, t.path.includes('/') ? t.path.slice(0, t.path.lastIndexOf('/')) : '') },
+    /* dev 类按钮（当前文件类型不支持该操作）：点了不能「静默无反应」。
+     * 小白全流程第二轮 P0：.html 等不可编辑类型的「✏️ 编辑 / 💬 批注 / 🌐 生成页面 /
+     * 🔗 发布链接 / 🕘 版本历史」原先写成 `@click="isX ? fn() : null"`，
+     * 用户点下去什么也不发生，误以为界面坏了。统一给一句明确文案。 */
+    notSupported() { window.PrivHub.toast('该类型暂不支持在线编辑', 'warn') },
+    /* 反馈时序：成功/失败由 favorites.js 的 fav:add 监听在 POST 回包后统一 toast。 */
     fav() {
       const t = this.target
       if (!t || t.isDir) return
       bus.emit('fav:add', { project: t.project, path: t.path, name: t.name, isDir: false })
-      window.PrivHub.toast('已加入收藏 ⭐')
     },
     comments() { const t = this.target; if (t && !t.isDir) bus.emit('file:comments', { project: t.project, path: t.path, name: t.name }) },
     genpage() { const t = this.target; if (t && !t.isDir) bus.emit('md:genpage', { project: t.project, path: t.path }) },
@@ -229,8 +235,9 @@ const SidePanel = {
         <button class="v3-act primary" title="整个文件夹上传到当前目录（保留子目录结构）" @click="addFolder"><span class="v3-act-ico">🗂</span><span class="v3-act-t">上传文件夹</span></button>
         <button class="v3-act" title="在当前目录下新建子文件夹" @click="mkdir"><span class="v3-act-ico">📁</span><span class="v3-act-t">新建文件夹</span></button>
         <div class="v3-side-sec">新建文档</div>
+        <button class="v3-act primary" title="新建 Markdown 文档（.md，建完直接进编辑器）" @click="newDoc"><span class="v3-act-ico">📄</span><span class="v3-act-t">Markdown 文档</span></button>
         <button class="v3-act" title="新建 Excel 表格（.xlsx）" @click="newSheet"><span class="v3-act-ico">📊</span><span class="v3-act-t">Excel 表格</span></button>
-        <button class="v3-act" title="新建 HTML 页面（.html）" @click="newPage"><span class="v3-act-ico">🌐</span><span class="v3-act-t">HTML 页面</span></button>
+        <button class="v3-act" title="新建 HTML 页面（.html，暂不支持在线编辑）" @click="newPage"><span class="v3-act-ico">🌐</span><span class="v3-act-t">HTML 页面</span></button>
         <button class="v3-act" title="新建思维导图（.mindmap 大纲）" @click="newMindmap"><span class="v3-act-ico">🧠</span><span class="v3-act-t">思维导图</span></button>
         <div class="v3-side-sec">整理</div>
         <button class="v3-act" :disabled="!hasRag" :title="hasRag ? '打开本项目查重（内容级，可一键清理重复）' : 'AI 工具未启用'" @click="dupScan"><span class="v3-act-ico">🔁</span><span class="v3-act-t">项目查重</span></button>
@@ -290,11 +297,11 @@ const SidePanel = {
             <template v-if="isFile">
               <div class="v3-detail-act" title="收藏到星标列表" @click="fav"><span class="v3-detail-act-ico">⭐</span>收藏</div>
               <div class="v3-detail-act" title="下载文件" @click="download"><span class="v3-detail-act-ico">⬇️</span>下载</div>
-              <div class="v3-detail-act" :title="isEdit ? '在编辑器中打开' : '仅支持 md / Office / 文本文件'" :class="{ dev: !isEdit }" @click="isEdit ? edit() : null"><span class="v3-detail-act-ico">✏️</span>编辑</div>
-              <div class="v3-detail-act" :title="isMd ? '选中正文添加评论 / 查看评论线程' : '仅支持 md 文档'" :class="{ dev: !isMd }" @click="isMd ? comments() : null"><span class="v3-detail-act-ico">💬</span>批注评论</div>
-              <div class="v3-detail-act" :title="isMd ? '一键生成 HTML 展示页' : '仅支持 md 文档'" :class="{ dev: !isMd }" @click="isMd ? genpage() : null"><span class="v3-detail-act-ico">🌐</span>生成页面</div>
-              <div class="v3-detail-act" :title="isHtml ? '发布为内网只读链接' : '仅支持 HTML 页面'" :class="{ dev: !isHtml }" @click="isHtml ? publish() : null"><span class="v3-detail-act-ico">🔗</span>发布链接</div>
-              <div class="v3-detail-act" :title="isText ? '创建/查看版本快照（最近 20 版）' : '仅支持文本类文件'" :class="{ dev: !isText }" @click="isText ? versions() : null"><span class="v3-detail-act-ico">🕘</span>版本历史</div>
+              <div class="v3-detail-act" :title="isEdit ? '在编辑器中打开' : '仅支持 md / Office / 文本文件'" :class="{ dev: !isEdit }" @click="isEdit ? edit() : notSupported()"><span class="v3-detail-act-ico">✏️</span>编辑</div>
+              <div class="v3-detail-act" :title="isMd ? '选中正文添加评论 / 查看评论线程' : '仅支持 md 文档'" :class="{ dev: !isMd }" @click="isMd ? comments() : notSupported()"><span class="v3-detail-act-ico">💬</span>批注评论</div>
+              <div class="v3-detail-act" :title="isMd ? '一键生成 HTML 展示页' : '仅支持 md 文档'" :class="{ dev: !isMd }" @click="isMd ? genpage() : notSupported()"><span class="v3-detail-act-ico">🌐</span>生成页面</div>
+              <div class="v3-detail-act" :title="isHtml ? '发布为内网只读链接' : '仅支持 HTML 页面'" :class="{ dev: !isHtml }" @click="isHtml ? publish() : notSupported()"><span class="v3-detail-act-ico">🔗</span>发布链接</div>
+              <div class="v3-detail-act" :title="isText ? '创建/查看版本快照（最近 20 版）' : '仅支持文本类文件'" :class="{ dev: !isText }" @click="isText ? versions() : notSupported()"><span class="v3-detail-act-ico">🕘</span>版本历史</div>
             </template>
             <div class="v3-detail-act" title="复制完整路径" @click="copyPath"><span class="v3-detail-act-ico">📋</span>复制路径</div>
             <div class="v3-detail-act" title="查看/管理权限规则" @click="perm"><span class="v3-detail-act-ico">🔐</span>权限</div>

@@ -78,8 +78,16 @@
  * | `files:refresh` | 内容区 → 目录树 | `{ project, path }` | 「文件列表变了，刷目录树缓存」 | 发：`ops.js:253`（另有 `privhub-files-template`）；收：`panel.js:697` → `refreshTree()` | out |
  * | `upload:request` | 内容区 → upload | `{ path }` | 「往这个目录传【文件】」（与下一行的区别：这条开的是**文件**选择框，那条开的是**文件夹**选择框；浏览器同一个 file input 无法两者通吃） | 发：`panel.js:541`；收：`privhub-files-upload` | out |
  * | `upload:request-dir` | 内容区 → upload | `{ path }` | 「往这个目录传【整个文件夹】（含子目录）」 | 发：`panel.js:548`、`tree.js:103`；收：`privhub-files-upload` | out |
+ * | `upload:progress` | upload → 上传队列 | `{ name, sub, status, percent?, index, total, error?, terminal? }` | 单文件进度/失败（`status` = uploading/ok/fail） | 发：`g1upload.js` 的逐文件循环；收：`g1upload.js` 的队列组件 | bus |
+ * | `upload:done` | upload → 上传队列 | `{ ok, total, fails }` | 「这一批传完了」→ 队列收尾并刷新列表 | 发：`g1upload.js:318`；收：`g1upload.js:434` | bus |
+ * | `upload:retry-failed` | 上传队列 → 上传队列 | `{}` | 「重试失败项」（按钮与队列组件同插件内自循环） | 发：`g1upload.js:416`；收：`g1upload.js:374` | bus |
+ * | `file:uploaded` | upload → （跨插件） | `{ project, path, name }` | 「这个文件传完了」→ 收藏/最近等侧车登记 | 发：`g1upload.js:305`；收：跨插件消费方 | out |
  * | `invite:open` | 内容区 → invite | `{ project }` | 「打开邀请面板」 | 发：`panel.js:555`；收：`privhub-files-invite` | out |
  * | `dataview:new` | 目录树 → dataview | `{ project, path }` | 「在这里新建数据视图」 | 发：`tree.js:101`；收：`privhub-files-dataview` | out |
+ * | `g1:transform` | 内容区 → transform | `{ entry, project, path, mode }` | 「加密/解密这个文件」→ G1 后端 202 受理 → G7 六原子链 | 发：`panel.js` 的 `doTransform()`；收：`transform.js` | bus |
+ * | `g1:transform:pending` | transform → 文件列表 | `{ id, name, mode }` | 「202 受理了，给这个文件挂处理中角标」（ARCH-20261204-02 §2.3） | 发：`transform.js` 的 `requestTransform()`；收：`panel.js` 的 `store.pending` | bus |
+ * | `g1:transform:done` | transform → 文件列表 | `{ id }` | 「摘掉处理中角标」（完成 / 超时 / 登出三条退场路径共用） | 发：`transform.js` 的 `settle()`；收：`panel.js` | bus |
+ * | `g1:transform:settled` | transform → 文件列表 | `{ id, project, mode, name }` | 「确认轮询命中形态已翻转」→ 刷新当前目录与目录树 | 发：`transform.js` 的确认轮询；收：`panel.js` | bus |
  * | `file:trash` | 内容区 → （无监听） | `{ id, project, path }` | 「删了这些文件」。**有发无听**（`08-连线契约.md` §4.1 已备案；骨架那一发 payload 形状与这里不一致） | 发：`ops.js:181`；收：**无** | out |
  * | `v3:viewer-host` | —— | —— | **不存在这个事件**（0 处 emit / 0 处 on）。viewer 的挂载点是**选择器** `.v3-viewer-host`（`HOST_SELECTOR`），由宿主模板写出、插件只往里建节点 | —— | info |
  * | ~~`v3:md-rendered`~~ | —— | —— | **已作废**（emit/on 各 0 处；发在 Vue 渲染**之前**，锚点根那时还不存在）。取代它的是 `v3:md-root` | 来历：`content.js:54-59`、`panel.js:130-132` | retired |

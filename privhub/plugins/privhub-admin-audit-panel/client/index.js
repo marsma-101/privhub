@@ -45,6 +45,8 @@ const AuditPanel = {
       loading: false,
       lastRefresh: null,
       refreshMsg: '',
+      // 列表读取失败（与 refreshMsg 的「已是最新」提示分开：一个管错误态，一个管状态回执）
+      loadError: '',
       // 项目下拉
       projects: [],
     }
@@ -52,6 +54,17 @@ const AuditPanel = {
   computed: {
     isAdmin() { return !!(window.PrivHub && window.PrivHub.isManager && window.PrivHub.isManager()) },
     pages() { return Math.max(1, Math.ceil(this.total / this.pageSize)) },
+    /**
+     * 列表区四态（2026-12-05 UI 第二批，套用备份面板外壳 .ad-pnl[data-state]）。
+     * 顺序：错误 > 读取中 > 空 > 有数据。
+     * 刷新时若已有记录则保持 data（只在按钮上提示读取中），不把已读记录清空成骨架屏。
+     */
+    listState() {
+      if (this.loadError) return 'error'
+      if (this.loading && !this.entries.length) return 'loading'
+      if (!this.entries.length) return 'empty'
+      return 'data'
+    },
   },
   methods: {
     /* P0-3：历史记录 action 可能带 `audit:` 前缀（旧版 privhub-files 的写法）。
@@ -82,9 +95,14 @@ const AuditPanel = {
           this.entries = r.entries
           this.total = r.entries.length
           this.lastRefresh = Date.now()
+          this.loadError = ''
         } else {
-          this.refreshMsg = r.error || '加载失败'
+          this.loadError = r.error || '加载失败'
+          this.refreshMsg = this.loadError
         }
+      } catch (e) {
+        this.loadError = String((e && e.message) || e) || '加载失败'
+        this.refreshMsg = this.loadError
       } finally { this.loading = false }
     },
     async applyFilter() {
@@ -155,18 +173,53 @@ const AuditPanel = {
             <span style="font-size:12px;color:var(--muted)">{{ refreshMsg }}</span>
           </div>
 
-          <!-- 列表 -->
-          <div class="file-table-wrap" style="max-height:420px;overflow:auto">
-            <div class="file-table-head" style="grid-template-columns:150px 110px 110px 1fr 200px">
-              <span>时间</span><span>用户</span><span>操作</span><span>目标</span><span>详情</span>
+          <!-- 列表：统一「加载 / 空 / 错误 / 有数据」四态外壳（2026-12-05 UI 第二批，
+               复用管理控制台 styles.js 的 .ad-pnl[data-state]；样式集中在那边，本面板不自写）。 -->
+          <div class="ad-pnl" :data-state="listState">
+            <div class="ad-pnl-head">
+              <span class="ad-pnl-title">🧾 审计记录</span>
+              <span class="ad-pnl-tools">
+                <span class="ad-dim" v-if="listState === 'data'">共 {{ total }} 条</span>
+                <span class="ad-info" tabindex="0" role="button" aria-label="导出 CSV 说明">i<span class="ad-tip"><b>导出 CSV</b>把当前筛选条件下的审计记录下载成表格文件，便于离线核对或归档。导出的是筛选结果，不是全量；如需全量请先清空筛选。</span></span>
+              </span>
             </div>
-            <div v-if="entries.length === 0" class="empty" style="padding:24px">暂无审计记录</div>
-            <div v-for="e in entries" :key="e.id" class="file-table-row" style="grid-template-columns:150px 110px 110px 1fr 200px;cursor:default">
-              <span class="col-time">{{ fmtTime(e.at) }}</span>
-              <span class="col-type">{{ e.user }}</span>
-              <span class="col-type"><span :class="e.action === 'login' || e.action === 'logout' || e.action === 'register' ? '' : ''">{{ actionLabel(e.action) }}</span></span>
-              <span class="col-name" :title="e.target">{{ e.target || '—' }}</span>
-              <span class="col-time" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" :title="e.detail">{{ e.detail || '' }}</span>
+
+            <!-- 错误态 -->
+            <div class="ad-pnl-body ad-pnl-state ad-st-error">
+              <div class="ad-pnl-msg">
+                <b>审计记录没取到</b>
+                <p>{{ loadError || '服务器暂时没有响应。你现有的文件没有受影响，稍后重试即可。' }}</p>
+                <div class="ad-actions"><button class="ad-btn ad-btn-primary ad-btn-sm" @click="load">重试</button></div>
+              </div>
+            </div>
+
+            <!-- 加载态 -->
+            <div class="ad-pnl-body ad-pnl-state ad-st-loading" aria-hidden="true">
+              <div class="ad-skel"><i></i><i></i><i></i><i></i></div>
+            </div>
+
+            <!-- 空态 -->
+            <div class="ad-pnl-body ad-pnl-state ad-st-empty">
+              <div class="ad-pnl-msg">
+                <b>没有符合条件的审计记录</b>
+                <p>换个时间范围或清空筛选再试。审计记录保留 60 天，更早的记录会被自动清理。</p>
+              </div>
+            </div>
+
+            <!-- 有数据态 -->
+            <div class="ad-pnl-body tight ad-pnl-state ad-st-data">
+              <div class="file-table-wrap" style="max-height:420px;overflow:auto">
+                <div class="file-table-head" style="grid-template-columns:150px 110px 110px 1fr 200px">
+                  <span>时间</span><span>用户</span><span>操作</span><span>目标</span><span>详情</span>
+                </div>
+                <div v-for="e in entries" :key="e.id" class="file-table-row" style="grid-template-columns:150px 110px 110px 1fr 200px;cursor:default">
+                  <span class="col-time">{{ fmtTime(e.at) }}</span>
+                  <span class="col-type">{{ e.user }}</span>
+                  <span class="col-type"><span :class="e.action === 'login' || e.action === 'logout' || e.action === 'register' ? '' : ''">{{ actionLabel(e.action) }}</span></span>
+                  <span class="col-name" :title="e.target">{{ e.target || '—' }}</span>
+                  <span class="col-time" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" :title="e.detail">{{ e.detail || '' }}</span>
+                </div>
+              </div>
             </div>
           </div>
           <div style="display:flex;align-items:center;gap:10px;margin-top:8px;font-size:13px;color:var(--muted)">

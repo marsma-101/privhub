@@ -323,6 +323,51 @@ export const name = 'privhub-svc-meta'
  * 可选链也挡不住（历史踩坑）。svc-events 在 main.ts 的挂载顺序里排在本插件之前，
  * 所以这个注入是安全的。 */
 export const inject = ['storage', 'eventBus']
+
+/* ============ HTTP 面（标签读写） ============
+ *
+ * 背景：标签能力一直在 ctx.meta 里（getTags/setTags/allTags/taggedFiles 齐全），
+ * 但唯一的 HTTP 注册者 `privhub-files-tags` 已被隔离进 `_deprecated-review/`，
+ * 于是前端 explorer-v3 的 `GET|POST /privhub/api/meta/tags` 全部 404 ——
+ * 「员工给文件打标签」这个功能整条链路断在最后一跳。
+ *
+ * 权限口径（蓝图《三级权限功能映射表》）：给项目内的文件/目录打标签属于
+ * 🟢员工级「项目内文件操作」，即**任何能访问该项目的登录用户**都可以读写；
+ * 不是 🟡项目级的「管理控制台·内容治理」（那是标签库/模板的后台管理面）。
+ * 因此这里只做「登录 + 项目可见性」，不设管理员门槛。
+ *
+ * 文件级 ACL：标签是按 `project + path` 存的侧车数据，POST 会写某个具体路径，
+ * 所以 `/privhub/api/meta/tags` 仍需留在 privhub-admin-acl 的 GUARD_PATHS 表里
+ * （GET=view / POST=edit）。本路由经 `ctx.privhub.route` 注册，会经过那层守卫。
+ *
+ * 装配时序：本插件在 L2 先于 core/auth 挂载。若把 webServer/privhub/privhubAuth
+ * 写进 inject，整个 meta 服务会一直等到 auth 就绪才提供，拖慢所有 inject 'meta'
+ * 的消费方（与 svc-cap 同款处理）：服务立刻可用，路由等依赖就绪后另起子 fiber 注册。
+ */
+
+interface AuthLike {
+  requireUser(req: unknown, res: unknown): { username: string; role: string } | null
+}
+interface PrivhubLike {
+  route(path: string, handler: (req: unknown, res: unknown) => void | Promise<void>, label?: string): void
+  canAccess(user: { username: string; role: string; projects?: readonly string[] }, project: string): boolean
+  resolveInProject(project: string, relPath: string): string | null
+}
+function json(res: unknown, code: number, body: unknown): void {
+  const r = res as { statusCode?: number; setHeader?: (k: string, v: string) => void; end?: (s: string) => void }
+  if (r.statusCode !== undefined) r.statusCode = code
+  r.setHeader?.('Content-Type', 'application/json; charset=utf-8')
+  r.end?.(JSON.stringify(body))
+}
+async function readJsonBody(req: unknown): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = []
+  for await (const c of req as AsyncIterable<Buffer | string>) {
+    chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(String(c)))
+  }
+  if (chunks.length === 0) return {}
+  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>
+}
+
 export function apply(ctx: Context, config: Config): void {
   const svc = new MetaService(ctx, config)
   /* 侧车数据按 `project + relPath` 存 ⇒ 文件改名/移动/删除后必须跟着搬或清，
@@ -350,6 +395,48 @@ export function apply(ctx: Context, config: Config): void {
       if (action === 'deleted' || action === 'purged') run(svc.removePath(e.project, e.path))
     })
     return () => { off() }
+  })
+
+  /* ---- 标签 HTTP 面：GET|POST /privhub/api/meta/tags ---- */
+  ctx.inject(['privhub', 'privhubAuth'], (c: Context) => {
+    const core = (c as unknown as { privhub?: PrivhubLike }).privhub
+    const auth = (c as unknown as { privhubAuth?: AuthLike }).privhubAuth
+    if (!core || typeof core.route !== 'function' || !auth) return
+
+    core.route('/privhub/api/meta/tags', async (req: any, res: any) => {
+      /* 顺序：method → auth → authz → work */
+      const method = String(req.method ?? 'GET').toUpperCase()
+      if (method !== 'GET' && method !== 'POST') {
+        return json(res, 405, { ok: false, error: 'method not allowed' })
+      }
+      const u = auth.requireUser(req, res) // 未登录时自行写 401
+      if (!u) return
+      try {
+        if (method === 'GET') {
+          const url = new URL(req.url ?? '/', 'http://x')
+          const project = url.searchParams.get('project') ?? ''
+          const relPath = url.searchParams.get('path') ?? ''
+          if (!core.canAccess(u, project)) return json(res, 403, { ok: false, error: '无权限' })
+          return json(res, 200, { ok: true, tags: await svc.getTags(project, relPath) })
+        }
+        let body: Record<string, unknown>
+        try { body = await readJsonBody(req) } catch { return json(res, 400, { ok: false, error: 'invalid json' }) }
+        const project = String(body.project ?? '')
+        const relPath = String(body.path ?? '')
+        if (!core.canAccess(u, project)) return json(res, 403, { ok: false, error: '无权限' })
+        /* 路径安全：标签键直接来自请求，必须挡住 `..` 越界与空路径（空路径会把
+         * 整个项目根当成标签目标，语义上不成立）。 */
+        if (relPath === '' || core.resolveInProject(project, relPath) === null) {
+          return json(res, 400, { ok: false, error: '路径无效' })
+        }
+        const rawTags = Array.isArray(body.tags) ? body.tags : []
+        const tags = rawTags.map((t: unknown) => String(t))
+        await svc.setTags(project, relPath, tags)
+        return json(res, 200, { ok: true, tags: await svc.getTags(project, relPath) })
+      } catch (e) {
+        return json(res, 400, { ok: false, error: e instanceof Error ? e.message : '操作失败' })
+      }
+    }, 'meta-tags')
   })
 }
 

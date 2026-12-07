@@ -57,11 +57,11 @@ import type { DeliveryRecord, Hook, HookView } from './core'
 export const name = 'privhub-webhook'
 export const inject = ['privhub', 'storage', 'audit', 'eventBus', 'cap']
 
-/** 监听的 9 个事件（与 core.ts 的 EVENTS 一一对应；改一边必须改另一边）。 */
+/** 监听的 10 个事件（与 core.ts 的 EVENTS 一一对应；改一边必须改另一边）。 */
 const LISTEN = [
   'file:changed', 'file:saved', 'meta:changed', 'personal:renamed',
   'audit:logged', 'task:changed', 'dashboard:changed', 'roster:changed',
-  'file:moved',
+  'file:moved', 'job:closed',
 ] as const
 
 const dataRootDir = process.env.PRIVHUB_DATA_ROOT?.trim() || process.env.PRIVHUB_ROOT?.trim() || process.cwd()

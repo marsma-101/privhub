@@ -191,6 +191,54 @@ export function build() {
     eq(r.status, 400, '非法文件名应 400')
   })
 
+  /* 标签 HTTP 面（P1 回归）：`/privhub/api/meta/tags` 此前唯一注册者在
+   * `_deprecated-review/privhub-files-tags`，路由整条 404，前端标签面板静默失败。
+   * 路由已补进 privhub-svc-meta；这里钉住「404 → 200」以及最小权限契约。 */
+  s.test('标签路由：读写往返 + 越权/未登录/坏路径', async () => {
+    const path = PFX + 'dir/' + PFX + 'tag.txt'
+    const up = await uploadFile(admin, PROJECT, PFX + 'dir', PFX + 'tag.txt', 'tag-target')
+    ok(up.json && up.json.ok, '上传标签用例文件失败：' + up.text.slice(0, 120))
+
+    // 未登录：401（不是 404 —— 404 说明路由根本没注册）
+    const anon = await GET('/privhub/api/meta/tags?' + new URLSearchParams({ project: PROJECT, path }))
+    eq(anon.status, 401, '未登录读标签应 401（404 即路由缺失）')
+
+    // 读：新文件标签为空数组
+    const read0 = await GET('/privhub/api/meta/tags?' + new URLSearchParams({ project: PROJECT, path }), { token: admin })
+    eq(read0.status, 200, '读标签应 200：' + read0.text.slice(0, 160))
+    ok(read0.json && read0.json.ok && Array.isArray(read0.json.tags), 'tags 应为数组')
+
+    // 写：整体替换 → 回读一致
+    const write = await POST('/privhub/api/meta/tags', { token: admin, body: { project: PROJECT, path, tags: ['回归', '标签'] } })
+    eq(write.status, 200, '写标签应 200：' + write.text.slice(0, 160))
+    ok(write.json && write.json.ok, '写标签失败：' + write.text.slice(0, 160))
+    eq((write.json.tags || []).join(','), '回归,标签', '写入后应回显标签')
+
+    // 清空：空数组即清除
+    const clear = await POST('/privhub/api/meta/tags', { token: admin, body: { project: PROJECT, path, tags: [] } })
+    ok(clear.json && clear.json.ok && (clear.json.tags || []).length === 0, '空数组应清除标签')
+
+    // 越权：user1 不在 B项目 → 403
+    const denied = await GET('/privhub/api/meta/tags?' + new URLSearchParams({ project: 'B项目', path }), { token: user1 })
+    eq(denied.status, 403, '无权项目读标签应 403')
+
+    // 三级权限口径（蓝图映射表）：打标签属 🟢员工级「项目内文件操作」，
+    // 普通员工对自己有权访问的项目必须能读写 —— 不能悄悄收紧成管理员专属。
+    const empWrite = await POST('/privhub/api/meta/tags', { token: user1, body: { project: PROJECT, path, tags: ['员工标签'] } })
+    eq(empWrite.status, 200, '员工在自己项目内打标签应 200：' + empWrite.text.slice(0, 160))
+    ok(empWrite.json && empWrite.json.ok && (empWrite.json.tags || []).includes('员工标签'), '员工标签应写入成功')
+    const empClear = await POST('/privhub/api/meta/tags', { token: user1, body: { project: PROJECT, path, tags: [] } })
+    ok(empClear.json && empClear.json.ok && (empClear.json.tags || []).length === 0, '员工可清空自己项目的标签')
+
+    // 坏路径：空路径 / 穿越 → 400
+    const empty = await POST('/privhub/api/meta/tags', { token: admin, body: { project: PROJECT, path: '', tags: ['x'] } })
+    eq(empty.status, 400, '空路径写标签应 400')
+    const escape = await POST('/privhub/api/meta/tags', { token: admin, body: { project: PROJECT, path: '../escape.txt', tags: ['x'] } })
+    eq(escape.status, 400, '穿越路径写标签应 400')
+
+    // 收尾：标签已清空，文件随后由清理用例删掉
+  })
+
   // 清理
   s.test('清理测试产物', async () => {
     for (const c of created) await safeDelete(admin, c.project, c.path)
