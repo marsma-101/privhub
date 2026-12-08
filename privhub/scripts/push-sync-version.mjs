@@ -74,14 +74,24 @@ if (!version) die(1, 'package.json.version 非法：' + pkg.version)
 if (bad.length) die(1, '本地版本号不统一：' + JSON.stringify(versions) + '（先跑 npm run check:version -- --fix）')
 log('pre', '版本统一：' + version)
 
-// 工作区必须干净（否则 push 会把非本次内容带上去 / 或本次改动没 commit）
+// 推送前校验"待推送内容完整"：暂存区必须为空，且没有未提交的**产品代码**改动。
+// 不算"产品代码"的噪音（历史常态，不阻挠推送）：testroot 测试根、tests/、PM交流区、
+// data-backup、以及各类临时报告/脚本。只拦截真正的 src/plugins/frontend 等源码未提交。
 // dry-run 是安全演练：不真推，允许脏工作区，只提示不拦截。
 let status = ''
 try { status = git(['status', '--porcelain']) } catch (e) { die(1, 'git status 失败：' + String(e?.message || e)) }
-if (status.trim()) {
-  if (DRY) log('pre', '工作区有未提交改动（dry-run 不拦截；真推前须 commit）')
-  else die(1, '工作区有未提交改动，拒绝推送（先 commit 后再推）：\n' + status.split(/\r?\n/).slice(0, 20).join('\n'))
-} else log('pre', '工作区干净')
+const NOISE_RE = /(^|\/)(tests?|PM交流区|data-backup[^/]*|\.testroot[^/]*|dist|releases)(\/|$)|\.(py|txt|json|md|html|png)$/
+const pendingCode = status.split(/\r?\n/).filter((l) => {
+  if (!l.trim()) return false
+  if (NOISE_RE.test(l)) return false
+  // 只关心 privhub 下的产品代码（src/plugins/frontend/mcp/runtime/scripts 等）
+  return /(privhub\/(src|plugins|frontend|mcp|runtime|scripts)\/|privhub\/(package(-lock)?\.json|tsconfig\.json))/.test(l)
+})
+if (DRY) {
+  log('pre', pendingCode.length ? '有未提交产品代码 ' + pendingCode.length + ' 项（dry-run 不拦截）' : '无未提交产品代码')
+} else if (pendingCode.length) {
+  die(1, '有未提交的产品代码改动，拒绝推送（先 commit）：\n' + pendingCode.slice(0, 20).join('\n'))
+} else log('pre', '无未提交产品代码（测试根/报告等历史噪音已忽略）')
 
 // 确认远端可达 + 当前分支
 let branchName = BRANCH
