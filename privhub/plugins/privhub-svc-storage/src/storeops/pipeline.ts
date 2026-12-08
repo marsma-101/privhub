@@ -103,7 +103,10 @@ export function resolveSource(spec: SourceSnapshot, targetVolumeId: string | nul
 
 /** 原子 ①：读源。J1 字节唯一通道，store.read 透明解密返回明文字节。 */
 export function readSource(spec: MoveSpec, deps: StoreOpsDeps): Promise<Buffer> {
-  return deps.store.read(spec.id)
+  /* issue #7：批量搬移优先走线程池读（解密不阻塞主线程）；未提供时回落同步 read。 */
+  const s = deps.store
+  if (typeof s.readPooled === 'function') return s.readPooled(spec.id)
+  return s.read(spec.id)
 }
 
 /**
@@ -112,7 +115,18 @@ export function readSource(spec: MoveSpec, deps: StoreOpsDeps): Promise<Buffer> 
  */
 export async function transform(plain: Buffer, mode: TransformMode, sourceEncrypted: boolean, deps: StoreOpsDeps): Promise<Transformed> {
   const wantEncrypted = mode === 'encrypt' || (mode === 'keep' && sourceEncrypted)
-  const bytes = wantEncrypted ? Buffer.from(await deps.crypto.encrypt(plain)) : plain
+  /* issue #7：加密走线程池（批量路径 CPU 密集，主线程不阻塞）；线程池同程返回目标
+   * 字节 MD5，省掉主线程一次同步 createHash（32MB 约 36ms，第二个阻塞源）。
+   * 明文形态分支（decrypt/keep 且源明文）字节就是 plain，但 G7 仍要 MD5 —— 同样走池。 */
+  if (wantEncrypted && typeof deps.crypto.encryptPooled === 'function') {
+    const r = await deps.crypto.encryptPooled(plain)
+    return { bytes: r.data, encrypted: true, plainSize: plain.length, md5: r.md5 ?? deps.crypto.md5(r.data) }
+  }
+  if (!wantEncrypted) {
+    const md5 = typeof deps.crypto.md5Pooled === 'function' ? await deps.crypto.md5Pooled(plain) : deps.crypto.md5(plain)
+    return { bytes: plain, encrypted: false, plainSize: plain.length, md5 }
+  }
+  const bytes = Buffer.from(await deps.crypto.encrypt(plain))
   return { bytes, encrypted: wantEncrypted, plainSize: plain.length, md5: deps.crypto.md5(bytes) }
 }
 

@@ -48,6 +48,8 @@ export interface StorageLike {
 /** J1 字节唯一通道（ctx.store）。 */
 export interface StoreLike {
   read(id: string): Promise<Buffer>
+  /** issue #7：批量搬移专用线程池读（解密不阻塞主线程）；缺失时回落 read。 */
+  readPooled?(id: string): Promise<Buffer>
   delete(id: string, opts?: { jobId?: string | null }): Promise<{ ok: true; id: string }>
   write?(bytes: Buffer, project: string, isEncrypted?: boolean, opts?: Record<string, unknown>): Promise<unknown>
 }
@@ -65,6 +67,9 @@ export interface FileIndexEntryLike {
   isDir?: boolean
   mtime?: number
   snowflake_id?: string
+  size?: number
+  contentHash?: string
+  sha256?: string
 }
 
 export interface I3ApiLike {
@@ -84,6 +89,11 @@ export interface FileIndexLike {
   bridgeMutate?(id: string, mutate: (e: FileIndexEntryLike) => void): FileIndexEntryLike | null
   /** 单一落盘路径：每条落位后调用一次。 */
   commit(): Promise<void>
+  /* ---- 哈希倒排表（蓝图 3-D §3.2）---- */
+  /** 按内容哈希查全部持有该内容的条目（跨项目，排除回收站）。 */
+  findByContentHash?(hash: string): FileIndexEntryLike[]
+  /** 把内容哈希写进条目（幂等；走 reindex 同步倒排表）。 */
+  setContentHash?(id: string, hash: string): boolean
 }
 
 export interface VolumeRecordLike {
@@ -158,6 +168,14 @@ export interface CryptoLike {
   decrypt(bytes: Buffer): Buffer | Promise<Buffer>
   md5(bytes: Buffer): string
   isEncrypted?(bytes: Buffer): boolean
+  /** issue #7：线程池版（批量路径用；缺失时回落 encrypt/decrypt）。 */
+  encryptPooled?(bytes: Buffer): Promise<{ data: Buffer; md5?: string }>
+  decryptPooled?(bytes: Buffer): Promise<{ data: Buffer; md5?: string }>
+  /** issue #7：线程池 MD5（明文形态分支用；缺失时回落 md5）。 */
+  md5Pooled?(bytes: Buffer): Promise<string>
+  /** 内容哈希：线程池 SHA-256（建表/迁移查重用；缺失时回落内置）。 */
+  sha256Pooled?(bytes: Buffer): Promise<string>
+  sha256?(bytes: Buffer): string
 }
 
 /** 注入给流水线的完整依赖束。 */
@@ -215,6 +233,18 @@ export function createDepsResolver(ctx: Context): () => StoreOpsDeps | null {
           decrypt: (b) => cryptoSvc.decrypt(b),
           md5: (b) => (typeof cryptoSvc.md5 === 'function' ? cryptoSvc.md5(b) : md5Of(b)),
           isEncrypted: cryptoSvc.isEncrypted ? (b) => cryptoSvc.isEncrypted!(b) : undefined,
+          /* issue #7：批量路径优先走线程池（主线程不被同步 AES/md5 阻塞）。 */
+          ...(typeof cryptoSvc.encryptPooled === 'function'
+            ? { encryptPooled: (b: Buffer) => cryptoSvc.encryptPooled!(b) } : {}),
+          ...(typeof cryptoSvc.decryptPooled === 'function'
+            ? { decryptPooled: (b: Buffer) => cryptoSvc.decryptPooled!(b) } : {}),
+          ...(typeof cryptoSvc.md5Pooled === 'function'
+            ? { md5Pooled: (b: Buffer) => cryptoSvc.md5Pooled!(b) } : {}),
+          /* 内容哈希：线程池 SHA-256（建表/迁移查重走线程池，主线程不阻塞）。 */
+          ...(typeof cryptoSvc.sha256Pooled === 'function'
+            ? { sha256Pooled: (b: Buffer) => cryptoSvc.sha256Pooled!(b) } : {}),
+          ...(typeof cryptoSvc.sha256 === 'function'
+            ? { sha256: (b: Buffer) => cryptoSvc.sha256!(b) } : {}),
         }
       : {
           encrypt: (b) => st!.encryptBuffer(b),

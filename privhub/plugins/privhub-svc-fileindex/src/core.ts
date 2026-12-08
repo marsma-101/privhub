@@ -145,6 +145,16 @@ export interface FileEntry {
    * **不动 `virtualPath`**，所以前端、URL、侧车状态全都不受影响。
    */
   volumeId?: string | null
+  /**
+   * 字节形态真值：true = 盘上是 `PHENC1` 密文。
+   *
+   * 由 storeinfo 扫描（`storeinfo/index.ts`）与 storeops 搬移阶段二
+   * （`orchestrator.ts` 的 `bridgeMutate`）写入并随索引落盘；消费方见
+   * `storeops/resolve.ts`（「索引标密文但磁盘非密文且 <36B」的 7 字节探针
+   * 残留判据）与 `files-explorer-v3`（只读形态回显）。
+   * 旧索引没有此列 → 缺省 undefined（按明文/现场探测），零迁移。
+   */
+  encrypted?: boolean
   /** 老库模式下的相对路径（`source='legacy'` 时有值）。 */
   legacyPath?: string
   /**
@@ -185,11 +195,20 @@ export interface FileEntry {
   /** 最后一次触碰时间（用于条目上限淘汰与增量对账）。 */
   at: number
   /**
-   * 内容指纹（sha256 原始哈希，十六进制）。用于查重合并：
-   * 同项目内 `sha256` 相同的多个文件可以共用同一个 `physicalId`（引用计数）。
-   * 老库只读扫描阶段若未算（省时间），这里为 undefined。
+   * 内容指纹（sha256 原始哈希，十六进制）。历史列，语义等同 `contentHash`；
+   * 保留是为了老索引零迁移（老扫描写的是这一列）。
    */
   sha256?: string
+  /**
+   * 内容哈希（蓝图 3-D §3.1）：SHA-256，按**文件字节**逐位计算。
+   *
+   * 供**查重**（判定"这是不是同一份文件"）；MD5 仍供**传输校验**（搬移写目标后
+   * 读回比对），两者并存各管一件事。哈希随生命周期维护：首次入索引时计算一次；
+   * 搬移与就地换形态只挪位置不改内容，**不重算**。
+   *
+   * 老索引没有此列 → undefined，零迁移；由哈希倒排表的建表任务补齐。
+   */
+  contentHash?: string
   /* ---- I3 四表字段（files 主表扩展；全部可选，老数据零迁移） ---- */
   /** 全局唯一逻辑身份：雪花 ID（41+10+12 bit）。登记成功时发放。 */
   snowflake_id?: string
@@ -567,6 +586,17 @@ export function normalizeStore(raw: unknown): FileIndexStore {
       mtime: num(o.mtime, 0),
       physicalId,
       source,
+      /* 多卷归属：flush() 写盘时该列就在条目对象里，加载时若不拷回来，
+       * 运行时索引全部回落到默认卷（volumeId 缺省 = 默认卷）。后果是
+       * storeops 的「decrypt + 指定目标卷」续跑判据 `entry.volumeId === target`
+       * 永假 —— 中断→重启→重跑会重搬已搬条目（issue #6 跨重启场景）。
+       * 空串/null 不写：与 createFile 的「默认卷留空」口径一致，旧索引零迁移。 */
+      ...(typeof o.volumeId === 'string' && o.volumeId !== '' ? { volumeId: o.volumeId } : {}),
+      /* 形态真值（schema 对齐，非新功能）：flush() 会把 storeinfo/storeops 写入的
+       * `encrypted` 一并落盘，加载时丢了它，resolve.ts 的 7 字节探针残留判据
+       * 与 files-explorer 的形态回显就会在重启后退化为「按明文猜」。只在确为
+       * 布尔时保留，非布尔形状丢弃该列而不是丢条目（宽容读取口径）。 */
+      ...(typeof o.encrypted === 'boolean' ? { encrypted: o.encrypted } : {}),
       ...(typeof o.legacyPath === 'string' && o.legacyPath !== '' ? { legacyPath: o.legacyPath } : {}),
       ...(typeof o.legacyRoot === 'string' && o.legacyRoot !== '' ? { legacyRoot: o.legacyRoot } : {}),
       ...(o.trashed === true ? { trashed: true } : {}),
@@ -577,6 +607,8 @@ export function normalizeStore(raw: unknown): FileIndexStore {
       createdAt: num(o.createdAt, 0),
       at: num(o.at, 0),
       ...(typeof o.sha256 === 'string' && o.sha256 !== '' ? { sha256: o.sha256 } : {}),
+      ...(typeof o.contentHash === 'string' && /^[0-9a-f]{64}$/i.test(o.contentHash)
+        ? { contentHash: o.contentHash.toLowerCase() } : {}),
       /* I3 四表字段：宽容读取，旧索引无这些列时缺省 undefined（零迁移）。 */
       ...(typeof o.snowflake_id === 'string' && o.snowflake_id !== '' ? { snowflake_id: o.snowflake_id } : {}),
       ...(typeof o.physical_name === 'string' && o.physical_name !== '' ? { physical_name: o.physical_name } : {}),

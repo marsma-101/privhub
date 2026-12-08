@@ -42,6 +42,11 @@ interface CryptoServiceLike {
   encrypt: (bytes: Buffer, key?: Buffer | string) => Buffer
   decrypt: (bytes: Buffer, key?: Buffer | string) => Buffer
   md5?: (bytes: Buffer) => string
+  /** issue #7：线程池版（批量路径用）。返回 { data, md5? }。 */
+  encryptPooled?: (bytes: Buffer, key?: Buffer | string, hash?: boolean) => Promise<{ data: Buffer; md5?: string }>
+  decryptPooled?: (bytes: Buffer, key?: Buffer | string, hash?: boolean) => Promise<{ data: Buffer; md5?: string }>
+  /** issue #7：线程池 MD5（批量路径用）。 */
+  md5Pooled?: (bytes: Buffer) => Promise<string>
 }
 /* ── 2026-11-24 C 项家族合并：存储运维三兄弟（volumes / storeinfo / storeops）并入本插件 ──
  * 各自仍是独立的 Service 类（不与 StorageService 混体），由本插件的 apply 统一装配；
@@ -424,6 +429,33 @@ export class StorageService extends Service {
       }
     }
     return data // 明文透传（未加密旧数据）
+  }
+
+  /** issue #7：线程池版解密（批量路径）。返回明文字节；与 decryptBuffer 逐字节一致。 */
+  async decryptBufferPooled(data: Buffer): Promise<Buffer> {
+    if (!(data.length >= HEADER_LEN && data.subarray(0, MAGIC.length).equals(MAGIC))) return data
+    const crypto = this.cryptoService()
+    if (!crypto || typeof crypto.decryptPooled !== 'function') return this.decryptBuffer(data)
+    const key = await this.ensureKey()
+    try { return (await crypto.decryptPooled(data, key)).data }
+    catch (e) { throw this.explainKeyMismatch(e) }
+  }
+
+  /** issue #7：线程池版加密（批量路径）。返回密文字节 + 目标字节 MD5（省主线程同步 md5）。 */
+  async encryptBufferPooled(plain: Buffer): Promise<{ data: Buffer; md5: string }> {
+    const crypto = this.cryptoService()
+    if (!crypto || typeof crypto.encryptPooled !== 'function') {
+      const data = await this.encryptBuffer(plain)
+      return { data, md5: crypto?.md5 ? crypto.md5(data) : createHash('md5').update(data).digest('hex') }
+    }
+    const key = await this.ensureKey()
+    try {
+      const r = await crypto.encryptPooled(plain, key, true)
+      return { data: r.data, md5: r.md5 ?? (crypto.md5 ? crypto.md5(r.data) : createHash('md5').update(r.data).digest('hex')) }
+    } catch {
+      const data = await this.encryptBuffer(plain)
+      return { data, md5: crypto.md5 ? crypto.md5(data) : createHash('md5').update(data).digest('hex') }
+    }
   }
 
   /**
@@ -1194,7 +1226,15 @@ export class StorageService extends Service {
     try {
       await writeFile(tmp, bytes)
       const crypto = this.cryptoService()
-      const md5 = crypto?.md5 ? crypto.md5(bytes) : createHash('md5').update(bytes).digest('hex')
+      /* issue #7：批量搬移的 writeAt 也走线程池算 MD5（主线程不再同步 createHash）。
+       * 双保险语义不变：仍与 md5Expected 比对；下面的磁盘读回逐字节比对照旧。 */
+      let md5: string
+      if (crypto && typeof crypto.md5Pooled === 'function') {
+        try { md5 = await crypto.md5Pooled(bytes) }
+        catch { md5 = crypto.md5 ? crypto.md5(bytes) : createHash('md5').update(bytes).digest('hex') }
+      } else {
+        md5 = crypto?.md5 ? crypto.md5(bytes) : createHash('md5').update(bytes).digest('hex')
+      }
       if (opts.md5Expected && md5 !== opts.md5Expected) throw new Error('J1.store.writeAt 内容校验失败：MD5 不符')
       const back = await readFile(tmp)
       if (!back.equals(bytes)) throw new Error('J1.store.writeAt 读回比对不一致')
@@ -1215,6 +1255,18 @@ export class StorageService extends Service {
 
   /** J1.store.read：I3.resolve(id) → 物理路径 → 透明读字节（不存在/dangling → 结构化错误）。 */
   async storeRead(id: string): Promise<Buffer> {
+    return this.storeReadImpl(id, false)
+  }
+
+  /**
+   * issue #7：批量搬移专用的线程池版读字节。解密交给工作线程，主线程不被 GCM 阻塞。
+   * 与 storeRead 输出逐字节一致；普通用户 API 仍走 storeRead（同步解密，量小不阻塞）。
+   */
+  async storeReadPooled(id: string): Promise<Buffer> {
+    return this.storeReadImpl(id, true)
+  }
+
+  private async storeReadImpl(id: string, pooled: boolean): Promise<Buffer> {
     const fi = this.fileindexService()
     if (!fi) throw new Error('J1.store.read 失败：I3 主索引服务未就绪')
     /* ID 口径（根因 6）：I3.resolve 返回 snowflake_id（无 F 前缀），而 byId 的键是
@@ -1249,6 +1301,7 @@ export class StorageService extends Service {
     if (!physical || !existsSync(physical)) {
       throw new Error('J1.store.read 失败：物理路径解析为空或不存在 ' + id)
     }
+    if (pooled) return this.decryptBufferPooled(await readFile(physical))
     return this.readBuffer(physical) // 自动识别密文/明文，老数据兼容
   }
 
@@ -1277,6 +1330,8 @@ function attachJ1Store(ctx: Context, svc: StorageService): void {
     writeAt: (bytes: Buffer, physicalName: string, volumeId: string | null, opts?: { targetDir?: string; md5Expected?: string; project?: string; jobId?: string | null }) =>
       svc.storeWriteAt(bytes, physicalName, volumeId, opts),
     read: (id: string) => svc.storeRead(id),
+    /** issue #7：批量搬移专用（解密走线程池，主线程不阻塞）。 */
+    readPooled: (id: string) => svc.storeReadPooled(id),
     delete: (id: string, opts?: { jobId?: string | null }) => svc.storeDelete(id, opts),
     /* mount/unmount/usage 委托 ctx.volumes（J1 卷模块，3D§三）。reflect 可选探测。 */
     mount: (input: { root: string; label?: string; role?: 'hot' | 'cold' | 'any'; highWatermark?: number; note?: string; layout?: 'flat' | 'tiered' }) => {

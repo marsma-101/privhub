@@ -33,12 +33,15 @@ const AdminSidebar = {
     open(key) { openAdminRoute(key) },
     isActive(key) { return this.st.activeSubView === key },
     closeDrawer() { this.st.drawerOpen = false },
-    /** 折叠态下鼠标悬停的提示（含「暂未接入」说明） */
+    /** 折叠态下鼠标悬停的提示（含「暂未接入」说明 + 该页一句通俗说明） */
     tip(it) {
       if (it.pending) return it.label + '（所属插件未装载）'
       /* G16 槽位裁剪：停用入口仍可达（保留旧书签），但明确提示已停用。 */
       if (it.deprecated) return it.label + '（已停用：保留兼容旧链接，当前暂不可用）'
-      return it.label + (it.provider ? ' · ' + it.provider : '')
+      /* 2026-12-08 UI 重排 v1 第 5 点：每条路由都带一句通俗说明，
+       * 折叠成图标时它是唯一能读到「这页干什么」的地方。 */
+      const base = it.label + (it.provider ? ' · ' + it.provider : '')
+      return it.hint ? base + '\n' + it.hint : base
     },
     /**
      * 该组是否展开「更多」。

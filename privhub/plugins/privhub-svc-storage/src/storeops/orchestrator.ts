@@ -66,6 +66,11 @@ export interface MoveInput {
   action?: 'g7:move' | 'g7:transform'
   /** 受理方透传（`g7:transform-request` 的 requestedBy），随 `job:closed` 原样广播。 */
   requestedBy?: string
+  /**
+   * 迁移方式（蓝图 3-D §2.5）：`incremental`（默认，跳过账本已完成 + 查重命中跳过）
+   * / `full`（忽略记录与查重，全部重搬）。不传 = incremental，既有直调方零改动。
+   */
+  migrationMode?: 'incremental' | 'full'
 }
 
 /** 批次运行态（前端 move-status 用）。 */
@@ -103,6 +108,8 @@ export interface RunState {
   /** 本轮镜像链接数 / 包含的个人条目数（G13/前端面板展示）。 */
   mirrored: number
   personalIncluded: number
+  /** 本轮因查重命中而跳过的条目数（蓝图 3-D §3.2：增量模式下"已存在，跳过搬运并改指向"）。 */
+  dedupSkipped: number
   /** 本轮扫描段登记结果（scan+build）。 */
   scanResult: { scanned: number; created: number; updated: number; failed: number } | null
 }
@@ -115,7 +122,7 @@ function emptyRun(): RunState {
     stagePhase: null, candidateCount: 0,
     excludedCounts: { dangling: 0, orphanFailure: 0, unattributed: 0 },
     failedRecent: [], mirrorFailed: [],
-    mirrored: 0, personalIncluded: 0, scanResult: null,
+    mirrored: 0, personalIncluded: 0, dedupSkipped: 0, scanResult: null,
   }
 }
 
@@ -202,6 +209,38 @@ export class StoreOpsOrchestrator {
   }
 
   /**
+   * P-RESOLVE 并发预检（issue #7：preview 与 startMove 共用，固定上限 16）。
+   *
+   * 每条候选要 isEncrypted + stat + plainSize 三次磁盘读；串行跑 634 条按 40ms/条
+   * 就是 >25s（搬移启动首请求 25341ms 的根因之一）。这里固定上限 16 并发：
+   *   · 每条候选的判定与顺序完全不变（结果按下标回填，不 push 乱序）；
+   *   · 并发上限避免一次打开上千个文件句柄 / 把线程池打满。
+   *
+   * 返回值与 queue 等长同序：orphan-failure 条目为 null（调用方按需计数）。
+   */
+  private async resolveAll(
+    deps: StoreOpsDeps,
+    queue: FileIndexEntryLike[],
+  ): Promise<Array<Awaited<ReturnType<typeof resolvePhysicalSource>> | null>> {
+    const LIMIT = 16
+    const results: Array<Awaited<ReturnType<typeof resolvePhysicalSource>> | null> = new Array(queue.length).fill(null)
+    let cursor = 0
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        const i = cursor++
+        if (i >= queue.length) return
+        const e = queue[i]
+        if (isOrphanFailure(deps, e.id)) { results[i] = null; continue }
+        results[i] = await resolvePhysicalSource(deps, e)
+      }
+    }
+    const slots = new Array<Promise<void>>(Math.min(LIMIT, queue.length))
+    for (let i = 0; i < slots.length; i++) slots[i] = worker()
+    await Promise.all(slots)
+    return results
+  }
+
+  /**
    * 候选预览（只读）：按 ids 显式候选集跑 P-RESOLVE 预检，返回逐条明细 + 排除计数。
    * 契约字段逐字对齐工单 §6 / ARCH §3.3。
    */
@@ -209,55 +248,51 @@ export class StoreOpsOrchestrator {
     candidates: CandidateView[]
     excludedCounts: { dangling: number; orphanFailure: number; unattributed: number }
     candidateCount: number
+    /** 查重预检（蓝图 3-D §4.5）：增量模式下将因「已存在同内容」被跳过的条数。 */
+    dedupSkip: number
   }> {
     const queue = this.candidates(deps, input)
-    /* A7（性能）：P-RESOLVE 每条要 isEncrypted + stat + plainSize 三次磁盘读，原先在
-     * 一个 for 循环里 await 串行跑，634 条按 40ms/条就是 >25s，首屏被拖住。
-     * 这里改成固定上限 16 的并发（最多 16 条同时在飞）：
-     *   · 每条候选的判定与顺序完全不变（结果按下标回填，不 push 乱序）；
-     *   · 并发上限避免一次打开上千个文件句柄 / 把线程池打满；
-     *   · 只改这一处读路径，startMove 的预检与 moveOne 的快照链路一字未动。 */
-    const LIMIT = 16
-    const slots = new Array<Promise<void>>(Math.min(LIMIT, queue.length))
-    const results: Array<{ view: CandidateView; dangling: boolean; unattributed: boolean } | null> = new Array(queue.length)
-    let cursor = 0
-    const worker = async (): Promise<void> => {
-      for (;;) {
-        const i = cursor++
-        if (i >= queue.length) return
-        const e = queue[i]
-        if (isOrphanFailure(deps, e.id)) {
-          results[i] = {
-            view: {
-              id: e.id, project: e.project, virtualPath: e.virtualPath,
-              size: Number((e as unknown as { size?: number }).size ?? 0), isEncrypted: false,
-              sourcePath: '', via: 'none', status: 'orphan-failure',
-              reason: '失败清单记录无对应索引条目（fileindex.get(id)===null）',
-            },
-            dangling: false, unattributed: false,
-          }
-          continue
-        }
-        const r = await resolvePhysicalSource(deps, e)
-        results[i] = {
-          view: toCandidateView(e, r),
-          dangling: r.kind === 'dangling',
-          unattributed: !(e.project || '').trim(),
-        }
-      }
-    }
-    for (let i = 0; i < slots.length; i++) slots[i] = worker()
-    await Promise.all(slots)
+    /* A7（性能）：P-RESOLVE 固定上限 16 并发（详见 resolveAll）。 */
+    const resolved = await this.resolveAll(deps, queue)
 
     const candidates: CandidateView[] = []
     const excludedCounts = { dangling: 0, orphanFailure: 0, unattributed: 0 }
-    for (const r of results) {
-      if (!r) continue
-      if (r.dangling) excludedCounts.dangling++
-      if (r.unattributed) excludedCounts.unattributed++
-      candidates.push(r.view)
+    /* 查重预检计数：只看**已有内容哈希**的候选（不读字节，避免预检变慢）——
+     * 哈希倒排表已建表时每条候选都有哈希，命中另一条池内同哈希条目即"将跳过"。 */
+    const incremental = input.migrationMode !== 'full'
+    let dedupSkip = 0
+    const seenDedup = new Set<string>()
+    for (let i = 0; i < queue.length; i++) {
+      const e = queue[i]
+      const r = resolved[i]
+      if (!r) {
+        candidates.push({
+          id: e.id, project: e.project, virtualPath: e.virtualPath,
+          size: Number((e as unknown as { size?: number }).size ?? 0), isEncrypted: false,
+          sourcePath: '', via: 'none', status: 'orphan-failure',
+          reason: '失败清单记录无对应索引条目（fileindex.get(id)===null）',
+        })
+        continue
+      }
+      if (r.kind === 'dangling') excludedCounts.dangling++
+      if (!(e.project || '').trim()) excludedCounts.unattributed++
+      candidates.push(toCandidateView(e, r))
+      if (incremental && r.kind !== 'dangling') {
+        const h = String((e as unknown as { contentHash?: string }).contentHash
+          ?? (e as unknown as { sha256?: string }).sha256 ?? '').toLowerCase()
+        if (/^[0-9a-f]{64}$/.test(h) && typeof deps.fileindex.findByContentHash === 'function') {
+          /* 判据与 moveOne 完全对齐：池内 + 有 physicalId + 非回收站 + 同扩展名。
+           * 扩展名不一致时 moveOne 会回落正常重搬，预检若仍计跳过就会与实际口径打架。 */
+          const extKey = (v: unknown): string => String(v ?? '').toLowerCase()
+          const hit = deps.fileindex.findByContentHash(h)
+            .find((x) => x.id !== e.id && x.source === 'pool' && !!x.physicalId
+              && !(x as unknown as { trashed?: boolean }).trashed
+              && extKey(x.ext) === extKey(e.ext))
+          if (hit && !seenDedup.has(e.id)) { dedupSkip++; seenDedup.add(e.id) }
+        }
+      }
     }
-    return { candidates, excludedCounts, candidateCount: candidates.length }
+    return { candidates, excludedCounts, candidateCount: candidates.length, dedupSkip }
   }
 
   /** 受理一次搬移。返回 null = 依赖未就绪（调用方回 503）。 */
@@ -282,13 +317,18 @@ export class StoreOpsOrchestrator {
     if (candidateCount === 0) return { started: false, queued: 0 }
 
     /* P-RESOLVE 预检：dangling/orphan 不进搬移队列（N6/I6），进对账人工确认。
-     * 预检结果缓存进 resolveCache，moveOne 复用，避免重复探测。 */
+     * 预检结果缓存进 resolveCache，moveOne 复用，避免重复探测。
+     * issue #7：改走 resolveAll（固定上限 16 并发）—— 原先这里是**串行 for + await**，
+     * 634 条按 40ms/条 >25s，正是「搬移启动首请求极端 25341ms」的根因之一。
+     * 并发后顺序不变（结果按下标回填），排除计数口径一字未动。 */
+    const resolved = await this.resolveAll(deps, queue)
     const resolveCache = new Map<string, Awaited<ReturnType<typeof resolvePhysicalSource>>>()
     const excluded = { dangling: 0, orphanFailure: 0, unattributed: 0 }
     const movable: FileIndexEntryLike[] = []
-    for (const e of queue) {
-      if (isOrphanFailure(deps, e.id)) { excluded.orphanFailure++; continue }
-      const r = await resolvePhysicalSource(deps, e)
+    for (let i = 0; i < queue.length; i++) {
+      const e = queue[i]
+      const r = resolved[i]
+      if (!r) { excluded.orphanFailure++; continue }
       resolveCache.set(e.id, r)
       if (r.kind === 'dangling') { excluded.dangling++; continue }
       if (!(e.project || '').trim()) excluded.unattributed++
@@ -428,6 +468,7 @@ export class StoreOpsOrchestrator {
         ok: okCount,
         failed: this.run.failedCount,
         total: this.run.target,
+        dedupSkipped: this.run.dedupSkipped,
         targetVolumeId: input.targetVolumeId ?? null,
         ids: queue.map((e) => e.id),
         ...(input.requestedBy ? { requestedBy: input.requestedBy } : {}),
@@ -546,9 +587,16 @@ export class StoreOpsOrchestrator {
      *   的公共汇合点，判断放这里才能同时覆盖。
      *
      * 判据必须同时满足：指定了目标卷（decrypt + null 是就地解密，没有"目标卷"
-     * 概念，不跳过）、条目已在目标卷、且源字节真值为明文（仍加密的条目必须继续
-     * 解密，不能因为卷对了就跳过）。真值来自 P-RESOLVE 预检缓存，不额外读盘。 */
-    if (input.mode === 'decrypt' && targetVolumeId !== null
+     * 概念，不跳过）、条目是池内条目（legacy 仍要搬进池完成收敛，不能因卷号相同
+     * 就跳过）、条目已在目标卷、且源字节真值为明文（仍加密的条目必须继续解密，
+     * 不能因为卷对了就跳过）。真值来自 P-RESOLVE 预检缓存，不额外读盘。
+     *
+     * `resume.from === 0` 限定「本轮从零开始」：若续跑点已越过某个原子（例如
+     * repoint 已 ok、只差删源），必须让它把剩余原子补完，不能被本捷径提前拦下
+     * —— 否则 G13 重试会永久留下「目标已写、源未删」的重复态。 */
+    if (resume.from === 0
+      && input.mode === 'decrypt' && targetVolumeId !== null
+      && entry.source === 'pool'
       && (entry.volumeId ?? null) === targetVolumeId
       && snap !== null && snap.sourceEncrypted === false) {
       this.run.skipped++
@@ -600,9 +648,14 @@ export class StoreOpsOrchestrator {
       /* ============ 阶段一：真实搬移（读源→形态→领名→写目标+读回校验→删源），不碰索引 ============ */
       this.run.stagePhase = 'phase-one'
       let t: Transformed
+      /** 源**明文**字节（查重算内容哈希用；仅 resume.from<=1 分支有）。 */
+      let plainForHash: Buffer | null = null
+      /** 源内容哈希（SHA-256，明文口径）。查重与正常搬移都写进条目，保证后续可查。 */
+      let srcContentHash = ''
 
       if (resume.from <= 1) {
         const plain = await readSource(spec, deps)
+        plainForHash = plain
         await atom(ATOMS.read, entry.id, 'ok', JSON.stringify({ sourcePath, bytes: plain.length }))
         t = await transform(plain, input.mode, spec.sourceEncrypted, deps)
         await atom(ATOMS.transform, entry.id, 'ok', JSON.stringify({ md5: t.md5, encrypted: t.encrypted, plainSize: t.plainSize }))
@@ -617,6 +670,74 @@ export class StoreOpsOrchestrator {
           return { ok: false, reason: '续跑时已写目标字节 MD5 不符，需重新发起搬移', ...srcInfo, phase: 'phase-one' }
         }
         t = { bytes: disk, encrypted: /\.enc$/i.test(priorName), plainSize: disk.length, md5: priorMd5 || deps.crypto.md5(disk) }
+      }
+
+      /* ============ 查重（蓝图 3-D §3.2）：领新名/写目标之前先查哈希倒排表 ============
+       * 只在「增量模式 + 从头开始」时查：全量模式按主人意图全部重搬，续跑（from>0）
+       * 已经动过字节，不再回退到查重分支。
+       * 命中 = 库里已有同一份内容的**池内副本**（source='pool' 且有 physicalId）：
+       *   · 跳过搬运，不写目标字节；
+       *   · 把已存在副本的物理定位替换进源条目（源条目从此指向那份文件，不再留重复字节）。
+       * 未命中 = 正常走六原子链。
+       * 内容哈希在**明文**上算（与建表口径一致：透明解密后的字节），encrypt 模式下也
+       * 先算明文再加密，否则同一文件换个形态就查不到自己。 */
+      if (plainForHash) {
+        /* 内容哈希在明文上算一次；正常搬移与查重共用（encrypt 模式下也算明文，否则
+         * 同一文件换个形态就查不到自己）。 */
+        srcContentHash = await contentHashOf(plainForHash, deps)
+      }
+      if (resume.from === 0 && input.migrationMode !== 'full' && srcContentHash
+        && typeof deps.fileindex.findByContentHash === 'function') {
+        const contentHash = srcContentHash
+        {
+          /* 命中判据必须带扩展名：改指向后源条目保留自己的 ext，物理路径由
+           * `resolvePhysical` 按 `physicalId + '.' + 源ext` 自拼（index.ts:704）。
+           * 跨扩展名命中（如 .txt 命中 .md 副本）会把源条目指到不存在的
+           * `<pid>.txt` → 条目悬空 404。跨扩展名一律视为未命中，回落正常重搬。 */
+          const extKey = (v: unknown): string => String(v ?? '').toLowerCase()
+          const hit = deps.fileindex.findByContentHash(contentHash)
+            .find((x) => x.id !== entry.id && x.source === 'pool' && !!x.physicalId
+              && !(x as unknown as { trashed?: boolean }).trashed
+              && extKey(x.ext) === extKey(entry.ext))
+          if (hit) {
+            const hitPath = deps.fileindex.resolvePhysical(hit) ?? ''
+            /* 改指向：源条目指到已存在副本（不写字节、不删源字节 —— 源字节与副本字节
+             * 内容相同，但源可能是 legacy 老库只读区，不删；池内源字节由引用计数兜底）。 */
+            const before = deps.fileindex.get(entry.id)
+            const prior = before ? { ...before } : null
+            try {
+              if (typeof deps.fileindex.bridgeMutate === 'function') {
+                deps.fileindex.bridgeMutate(entry.id, (x) => {
+                  const extra = x as FileIndexEntryLike & { encrypted?: boolean; physicalPath?: string; legacyPath?: string }
+                  extra.physicalId = hit.physicalId
+                  extra.physical_name = hit.physical_name ?? hit.physicalId ?? undefined
+                  if (hit.volumeId) extra.volumeId = hit.volumeId
+                  else delete (extra as { volumeId?: string | null }).volumeId
+                  extra.source = 'pool'
+                  extra.physicalPath = hitPath
+                  extra.contentHash = contentHash
+                  extra.size = Number((hit as unknown as { size?: number }).size ?? (x as unknown as { size?: number }).size ?? 0)
+                  delete extra.legacyPath
+                })
+              }
+              await deps.fileindex.commit()
+            } catch (e) {
+              /* 改指向失败 → 补偿回滚内存索引，本条报失败（不进 moved）。 */
+              if (prior && typeof deps.fileindex.bridgeMutate === 'function') {
+                deps.fileindex.bridgeMutate(entry.id, (x) => { Object.assign(x, prior) })
+              }
+              return { ok: false, reason: '查重命中改指向失败：' + msgOf(e), ...srcInfo, phase: 'phase-two' }
+            }
+            await atom(ATOMS.repoint, entry.id, 'ok', JSON.stringify({
+              dedup: true, physicalName: hit.physical_name ?? hit.physicalId, volumeId: hit.volumeId ?? null,
+              contentHash,
+            }))
+            this.run.dedupSkipped++
+            this.run.skipped++
+            this.run.stagePhase = 'phase-three'
+            return { ok: true, physicalName: hit.physical_name ?? hit.physicalId ?? undefined, ...srcInfo, phase: 'phase-three' }
+          }
+        }
       }
 
       if (resume.from <= 2) {
@@ -666,12 +787,13 @@ export class StoreOpsOrchestrator {
           if (typeof deps.fileindex.bridgeMutate === 'function') {
             const targetPath = allocated.targetPath
             deps.fileindex.bridgeMutate(entry.id, (x) => {
-              const extra = x as FileIndexEntryLike & { encrypted?: boolean; physicalPath?: string; legacyPath?: string; size?: number }
+              const extra = x as FileIndexEntryLike & { encrypted?: boolean; physicalPath?: string; legacyPath?: string; size?: number; contentHash?: string }
               extra.source = 'pool'
               delete extra.legacyPath
               extra.encrypted = t.encrypted
               extra.size = t.plainSize
               extra.physicalPath = targetPath
+              if (srcContentHash) extra.contentHash = srcContentHash
             })
           }
           await atom(ATOMS.repoint, entry.id, 'ok', JSON.stringify({ physicalName: allocated.physicalName, volumeId: targetVolumeId, encrypted: t.encrypted, plainSize: t.plainSize }))
@@ -735,6 +857,8 @@ export class StoreOpsOrchestrator {
     const r = await this.startMove({
       targetVolumeId: entry.volumeId ?? null,
       mode, includePersonal: true, actor, gapMs: 0, onlyIds: [id],
+      /* 就地换形态不做查重跳过（换形态就是要改字节形态，跳过就违背意图）。 */
+      migrationMode: 'full',
       /* ARCH-20261204-02 §2.1：`job:closed` 要能区分「换形态」与「搬移」，
        * 并把受理方透传给前端（角标闭环按 requestedBy 认领）。 */
       action: 'g7:transform',
@@ -878,6 +1002,20 @@ export class StoreOpsOrchestrator {
       console.warn('[g7] 任务规格落盘失败（I4 原子仍可续跑）：' + msgOf(e))
     }
   }
+}
+
+/**
+ * 算一段明文字节的内容哈希（SHA-256）。优先线程池（批量路径不阻塞主线程），
+ * 缺失/失败回落 crypto.sha256 或内置 createHash。
+ */
+async function contentHashOf(bytes: Buffer, deps: StoreOpsDeps): Promise<string> {
+  const c = deps.crypto
+  if (typeof c.sha256Pooled === 'function') {
+    try { return await c.sha256Pooled(bytes) } catch { /* 回落 */ }
+  }
+  if (typeof c.sha256 === 'function') return c.sha256(bytes)
+  const { createHash } = await import('node:crypto')
+  return createHash('sha256').update(bytes).digest('hex')
 }
 
 /** 安全读盘文件（不存在返回 null）。 */

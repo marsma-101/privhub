@@ -49,15 +49,46 @@ import {
   type FileEntry, type FileIndexStore, type ListItem,
 } from './core'
 import { registerFileRoutes } from './auth'
+import { registerIndexAdminRoutes } from './index-admin'
 import { checkMimeCoverage } from './mime'
 import { createTieringRunner } from './tiering'
 import { I3IndexApi, type IndexBridge } from './index-api'
+import { HashIndex } from './hash-index'
 
 export interface Config {
-  /** 索引文件路径；空 = `<dataRoot>/data/fileindex.json` */
+  /** 索引文件路径；空 = `<dataRoot>/data/fileindex.json`（旧单文件格式；分片后仅作迁移来源） */
   file: string
   /** 扁平池目录；空 = `<dataFiles>/.pool` */
   poolDir: string
+}
+
+/** 分片目录名（相对旧索引文件所在目录）：每项目一个分片文件。 */
+export const SHARD_DIRNAME = 'fileindex.shards'
+/** 分片文件内部形状版本（与旧单文件 version 分开演进）。 */
+export const SHARD_VERSION = 1
+
+/** 分片文件形状（一个项目一个文件）。 */
+export interface ProjectShard {
+  version: number
+  /** 分片所属项目（载入时以此为准，不依赖文件名解码）。 */
+  project: string
+  entries: FileEntry[]
+}
+
+/**
+ * 项目 → 分片文件名。
+ *
+ * 用「可读前缀 + 项目名哈希后缀」：前缀方便人工排查（一眼看出是哪个项目），
+ * 后缀保证 Windows 非法字符/超长名/重名（大小写不敏感）都不会撞。项目名本身
+ * 由分片内容里的 `project` 字段承载，文件名**不是**权威来源。
+ */
+export function shardFileName(project: string): string {
+  const h = createHash('sha256').update(project, 'utf8').digest('hex').slice(0, 8)
+  const safe = String(project)
+    .replace(/[\\/:*?"<>|\x00-\x1f]/g, '_')
+    .replace(/^\.+/, '_')
+    .slice(0, 40) || '_'
+  return safe + '--' + h + '.json'
 }
 
 export const name = 'privhub-svc-fileindex'
@@ -98,8 +129,10 @@ const dataRootDir = process.env.PRIVHUB_DATA_ROOT?.trim() || process.env.PRIVHUB
 const dataFilesDir = process.env.PRIVHUB_DATA_FILES?.trim() || join(dataRootDir, 'data-files')
 
 export class FileIndexService extends Service {
-  /** 落盘文件（绝对路径）。 */
+  /** 旧单文件索引（绝对路径）。分片改造后仅作**迁移来源**与归档基准。 */
   readonly file: string
+  /** 分片目录（绝对路径）。 */
+  readonly shardDir: string
   /** 扁平池目录（绝对路径）。 */
   readonly poolDir: string
   /** 文件库根（项目顶层目录所在）。 */
@@ -114,32 +147,50 @@ export class FileIndexService extends Service {
   private byParent = new Map<string, string[]>()
   /** `project\0物理ID` → 引用它的条目 id 列表（查重合并后 >1）。 */
   private byPhysical = new Map<string, string[]>()
-  /** `project\0sha256` → 条目 id 列表（内容查重）。 */
+  /** `project\0sha256` → 条目 id 列表（历史内容查重；新口径见 byContentHash）。 */
   private bySha = new Map<string, string[]>()
+  /** 全局内容哈希（sha256）→ 条目 id 列表（哈希倒排表；跨项目，见蓝图 3-D §3.2）。 */
+  private byContentHash = new Map<string, string[]>()
+  /** 项目 → 该分片是否已从盘载入（懒载入；见 `ensureProjectLoaded`）。 */
+  private loadedShards = new Set<string>()
+  /** 项目 → 分片文件绝对路径。 */
+  private shardPathOf = new Map<string, string>()
 
   /** 落盘节流：短时间内多次变更合并成一次写。 */
   private dirty = false
+  /** 有变更的项目（分片按项目分别落盘）。 */
+  private dirtyProjects = new Set<string>()
   private flushTimer: NodeJS.Timeout | null = null
   /** 索引此前被判定损坏 → 拒绝写回（避免覆盖可能还能救回的文件）。 */
   private corrupt = false
+  /** 分片目录整体不可写（极端：磁盘满/权限）→ 拒绝写回并留痕。 */
+  private shardCorrupt = false
 
   /** D4：初始化完成信号（main.ts / 消费方在 listen 前 await）。 */
   ready: Promise<void> = Promise.resolve()
 
   /** I3 索引登记的 10 个蓝图 API（3A §四），挂 `ctx.fileindex.api`。 */
   readonly api: I3IndexApi
+  /** 哈希倒排表侧车（蓝图 3-D §3.2；内存态在 `byContentHash`）。 */
+  readonly hashSidecar: HashIndex
 
   constructor(ctx: Context, private readonly config: Config) {
     super(ctx, 'fileindex')
     const f = (config?.file ?? '').trim()
     this.file = f === '' ? join(dataRootDir, 'data', STORE_FILE) : resolve(f)
+    this.shardDir = join(dirname(this.file), SHARD_DIRNAME)
     const p = (config?.poolDir ?? '').trim()
     this.poolDir = p === '' ? join(dataFilesDir, POOL_DIRNAME) : resolve(p)
     this.dataFiles = dataFilesDir
     this.api = new I3IndexApi(ctx, this as unknown as IndexBridge)
+    this.hashSidecar = new HashIndex(ctx.storage as never)
     this.ready = (async () => {
       await this.load()
       await this.api.ready()
+      /* 倒排表侧车随主索引一起载入；载入后按内存条目自愈重建（条目可能比侧车新）。 */
+      await this.hashSidecar.load()
+      this.rebuildHashTable()
+      this.hashSidecar.syncFrom(this.exportHashSnapshot())
     })().catch(() => { /* 已在 load 内记录；索引不是启动阻塞项 */ })
   }
 
@@ -152,7 +203,7 @@ export class FileIndexService extends Service {
     return this.store.entries.some((e) => (e.physical_name ?? e.physicalId ?? '') === name)
   }
   /** 插入一条完整条目（走 adopt 同步四张派生索引）。 */
-  bridgeInsert(e: FileEntry): void { this.adopt(e); this.markDirty() }
+  bridgeInsert(e: FileEntry): void { this.adopt(e); this.markDirty(e.project) }
   /** 原地改条目字段（走 reindex 保证派生索引一致）。 */
   bridgeMutate(id: string, mutate: (e: FileEntry) => void): FileEntry | null {
     const e = this.byId.get(id)
@@ -176,24 +227,150 @@ export class FileIndexService extends Service {
     this.byParent.clear()
     this.byPhysical.clear()
     this.bySha.clear()
+    this.byContentHash.clear()
+    this.loadedShards.clear()
+    this.shardPathOf.clear()
+    this.dirtyProjects.clear()
     this.dirty = false
     this.corrupt = false
+    this.shardCorrupt = false
     if (this.flushTimer) { clearTimeout(this.flushTimer); this.flushTimer = null }
     await this.load()
+    await this.hashSidecar.load()
+    this.rebuildHashTable()
+    this.hashSidecar.syncFrom(this.exportHashSnapshot())
   }
 
+  /**
+   * 启动载入：**优先分片目录**；分片不存在但有旧单文件 → 自动迁移转换。
+   *
+   * 老格式自动迁移（蓝图 §4.1 兼容要求）：
+   *   1. 读旧单文件 `fileindex.json`（宽容）；
+   *   2. 按项目分组，逐项目写分片（`fileindex.shards/<项目>--<hash>.json`）；
+   *   3. 旧文件**改名归档**为 `fileindex.json.migrated-<时间戳>`（不删，可回滚）；
+   *   4. 之后所有读写只碰分片。
+   * 任何一步失败都退回「只读旧文件、不删不归档」的安全态（见 catch）。
+   */
   private async load(): Promise<void> {
-    /* 宽容读取：索引是**派生**数据，损坏时退回空表并置 corrupt 标志拦住后续写回。
-     * 不用严格版的原因：严格版会抛错，而构造函数里那一抛会连带把「文件还在不在」
-     * 这个最基本的能力也挡掉 —— 索引坏了不该让人打不开文件。 */
+    /* 宽容读取：索引是**派生**数据，损坏时退回空表并置 corrupt 标志拦住后续写回。 */
     try {
+      const shardsExist = await this.shardsPresent()
+      if (shardsExist) {
+        await this.loadShards()
+        return
+      }
+      /* 没有分片：看有没有旧单文件，有就迁移。 */
       const raw = await readJsonStoreLenient<unknown>(this.ctx.storage, this.file, null)
-      if (raw === null) return
-      for (const e of normalizeStore(raw).entries) this.adopt(e)
+      if (raw === null) {
+        /* 全新库：建空分片目录（后续写分片时再按项目落文件）。 */
+        await mkdir(this.shardDir, { recursive: true }).catch(() => { /* 写时再试 */ })
+        return
+      }
+      const entries = normalizeStore(raw).entries
+      for (const e of entries) this.adopt(e)
+      await this.migrateToShards()
     } catch (e) {
       this.corrupt = true
       console.error('[fileindex] 主索引读取失败（写入已拒绝，避免覆盖）：' + msgOf(e))
     }
+  }
+
+  /** 分片目录里是否已有至少一个分片文件。 */
+  private async shardsPresent(): Promise<boolean> {
+    try {
+      const ents = await readdir(this.shardDir, { withFileTypes: true })
+      return ents.some((d) => d.isFile() && d.name.endsWith('.json'))
+    } catch { return false }
+  }
+
+  /**
+   * 载入全部分片（启动时一次读全，供跨项目视图与 `all()` 使用）。
+   *
+   * 注意：分片是**读优化**结构（单项目读写只碰自己的小文件），但 `all()` /
+   * 搜索 / 查重 / 统计仍需要全量视图。启动时把所有分片读进内存（内存态与
+   * 分片改造前逐字节等价），写入时只落**变更项目**的分片。
+   */
+  private async loadShards(): Promise<void> {
+    let files: string[]
+    try {
+      const ents = await readdir(this.shardDir, { withFileTypes: true })
+      files = ents.filter((d) => d.isFile() && d.name.endsWith('.json')).map((d) => d.name)
+    } catch (e) {
+      this.corrupt = true
+      console.error('[fileindex] 分片目录读取失败（写入已拒绝）：' + msgOf(e))
+      return
+    }
+    for (const f of files) {
+      const abs = join(this.shardDir, f)
+      try {
+        const raw = await readJsonStoreLenient<unknown>(this.ctx.storage, abs, null)
+        if (raw === null) continue
+        const src = raw as { project?: unknown; entries?: unknown }
+        const entries = normalizeStore(raw).entries
+        const project = typeof src.project === 'string' && src.project !== ''
+          ? src.project
+          : (entries[0]?.project ?? '')
+        if (project !== '') {
+          this.shardPathOf.set(project, abs)
+          this.loadedShards.add(project)
+        }
+        for (const e of entries) this.adopt(e)
+      } catch (e) {
+        /* 项目间损坏隔离（蓝图 §4.4）：单个分片坏了只影响该项目，其余照常。 */
+        console.error('[fileindex] 分片读取失败（仅影响该项目）：' + f + ' — ' + msgOf(e))
+      }
+    }
+  }
+
+  /**
+   * 把当前内存里的全部条目按项目写成分片，并把旧单文件归档。
+   *
+   * 只在「旧单文件 → 分片」这一次转换里调用。写分片走 `ctx.storage`（加密），
+   * 与旧单文件同一口径。归档用 `rename`（同盘原子），保留可回滚性。
+   */
+  private async migrateToShards(): Promise<void> {
+    const byProject = new Map<string, FileEntry[]>()
+    for (const e of this.store.entries) {
+      const arr = byProject.get(e.project)
+      if (arr) arr.push(e)
+      else byProject.set(e.project, [e])
+    }
+    await mkdir(this.shardDir, { recursive: true })
+    let written = 0
+    for (const [project, entries] of byProject) {
+      const abs = join(this.shardDir, shardFileName(project))
+      const payload: ProjectShard = { version: SHARD_VERSION, project, entries }
+      await this.ctx.storage.writeText(abs, JSON.stringify(payload))
+      this.shardPathOf.set(project, abs)
+      this.loadedShards.add(project)
+      written++
+    }
+    /* 旧文件归档：改名保留（不删），下次启动就只认分片。 */
+    if (existsSync(this.file)) {
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+      const archive = `${this.file}.migrated-${stamp}`
+      try {
+        await rename(this.file, archive)
+        console.log('[fileindex] 旧单文件索引已迁移为 ' + written + ' 个项目分片，旧文件归档：' + basename(archive))
+      } catch (e) {
+        /* 归档失败不阻断：分片已写好，旧文件留着下次再归档（读路径优先分片，不会重复迁移）。 */
+        console.warn('[fileindex] 旧索引归档失败（分片已生效，下次启动重试）：' + msgOf(e))
+      }
+    } else {
+      console.log('[fileindex] 已建立 ' + written + ' 个项目分片')
+    }
+  }
+
+  /**
+   * 懒载入某项目的分片（读路径用）。
+   *
+   * 分片改造后启动即全量载入（`loadShards`），这里主要是**防御**：某项目在
+   * 运行期才出现（新上传）时，`adopt` 会把它标进 `dirtyProjects`，不需要懒载。
+   * 若某项目既没载入过也没在内存里（例如外部新增了分片文件），调用方走
+   * `all()` 前应先 `ensureProjectLoaded`。当前实现里启动已全量载入，故为幂等空操作。
+   */
+  async ensureProjectLoaded(_project: string): Promise<void> {
+    /* 启动时 loadShards 已全量载入；此方法保留为将来「按需只读分片」的扩展点。 */
   }
 
   /** 把一条记录挂进内存索引（载入与新增共用；不触发落盘）。 */
@@ -204,6 +381,12 @@ export class FileIndexService extends Service {
     this.indexAdd(this.byParent, kParent(e.project, dirOf(e.virtualPath)), e.id)
     if (e.physicalId) this.indexAdd(this.byPhysical, kPhys(e.project, e.physicalId), e.id)
     if (e.sha256) this.indexAdd(this.bySha, kSha(e.project, e.sha256), e.id)
+    const ch = contentHashOf(e)
+    if (ch) {
+      this.indexAdd(this.byContentHash, ch, e.id)
+      /* 侧车同步（启动载入期间 isLoaded=false，跳过；载入完成后由 rebuildHashTable 对齐）。 */
+      if (this.hashSidecar.isLoaded) this.hashSidecar.note(ch, e.id)
+    }
   }
 
   /** 从内存索引里摘掉一条（删除/替换时用；不触发落盘）。 */
@@ -213,6 +396,11 @@ export class FileIndexService extends Service {
     this.indexRemove(this.byParent, kParent(e.project, dirOf(e.virtualPath)), e.id)
     if (e.physicalId) this.indexRemove(this.byPhysical, kPhys(e.project, e.physicalId), e.id)
     if (e.sha256) this.indexRemove(this.bySha, kSha(e.project, e.sha256), e.id)
+    const ch = contentHashOf(e)
+    if (ch) {
+      this.indexRemove(this.byContentHash, ch, e.id)
+      if (this.hashSidecar.isLoaded) this.hashSidecar.drop(ch, e.id)
+    }
     const arr = this.store.entries
     const i = arr.indexOf(e)
     if (i >= 0) arr.splice(i, 1)
@@ -257,12 +445,13 @@ export class FileIndexService extends Service {
        * 那比索引键不同步严重得多。 */
       this.adopt(e)
     }
-    this.markDirty()
+    this.markDirty(e.project)
   }
 
   /** 标记有变更，节流落盘（800ms 合并窗口；进程退出前由 flushNow 兜底）。 */
-  private markDirty(): void {
+  private markDirty(project?: string): void {
     this.dirty = true
+    if (project !== undefined && project !== '') this.dirtyProjects.add(project)
     if (this.flushTimer) return
     this.flushTimer = setTimeout(() => {
       this.flushTimer = null
@@ -278,26 +467,74 @@ export class FileIndexService extends Service {
     await this.flush()
     /* I3 四表侧车随主表一起落盘（name_seq/change_log/tags/volumes）。 */
     await this.api.tables.flush()
+    /* 哈希倒排表侧车一并落盘。 */
+    await this.hashSidecar.flush()
   }
 
+  /**
+   * 落盘：**只写变更项目的分片**（蓝图 §4.1「写哪个项目就动哪个分片」）。
+   *
+   * 与旧单文件的关键差别：不再把全库条目写成一个文件，而是按 `dirtyProjects`
+   * 逐项目写各自的分片。项目间损坏隔离，单分片小、读写快。
+   * 项目被整体改名时，旧项目的分片会变空 —— 见 `writeShard` 的空分片清理。
+   */
   private async flush(): Promise<void> {
     if (!this.dirty) return
     if (this.corrupt) {
       /* 损坏标志在：宁可本次不落盘（丢的是这次增量，可重建），也不覆盖可能还能救的文件。 */
       console.warn('[fileindex] 索引此前被判定损坏，跳过本次写回（可用 rebuild() 重建）')
       this.dirty = false
+      this.dirtyProjects.clear()
       return
     }
-    assertStoreWritable(!this.corrupt, this.file)
     /* 条目上限：按 at 淘汰最旧的。索引是派生数据，淘汰只影响「这次没列出」。 */
     if (this.store.entries.length > MAX_ENTRIES) {
       const sorted = [...this.store.entries].sort((a, b) => a.at - b.at)
       const drop = sorted.slice(0, this.store.entries.length - MAX_ENTRIES)
-      for (const e of drop) this.unadopt(e)
+      for (const e of drop) { this.dirtyProjects.add(e.project); this.unadopt(e) }
     }
-    await mkdir(dirname(this.file), { recursive: true })
-    await this.ctx.storage.writeText(this.file, JSON.stringify({ version: STORE_VERSION, entries: this.store.entries }))
+    await mkdir(this.shardDir, { recursive: true })
+    /* 按项目分组待写条目：只写脏项目，其它分片一字节不碰。 */
+    const projects = this.dirtyProjects.size > 0
+      ? [...this.dirtyProjects]
+      : [...new Set(this.store.entries.map((e) => e.project))]
+    const byProject = new Map<string, FileEntry[]>()
+    for (const e of this.store.entries) {
+      const arr = byProject.get(e.project)
+      if (arr) arr.push(e)
+      else byProject.set(e.project, [e])
+    }
+    const jobs: Array<Promise<void>> = []
+    for (const project of projects) {
+      jobs.push(this.writeShard(project, byProject.get(project) ?? []))
+    }
+    await Promise.all(jobs)
     this.dirty = false
+    this.dirtyProjects.clear()
+  }
+
+  /** 写一个项目的分片；条目为空时删除分片文件（项目被改名/清空的收尾）。 */
+  private async writeShard(project: string, entries: FileEntry[]): Promise<void> {
+    const abs = this.shardPathOf.get(project) ?? join(this.shardDir, shardFileName(project))
+    this.shardPathOf.set(project, abs)
+    try {
+      if (entries.length === 0) {
+        /* 空分片不落盘：项目已无条目（整体改名后旧名残留），删掉旧分片即可。 */
+        if (existsSync(abs)) await unlink(abs).catch(() => { /* 删不掉下次再试 */ })
+        this.loadedShards.delete(project)
+        this.shardPathOf.delete(project)
+        return
+      }
+      assertStoreWritable(!this.shardCorrupt, abs)
+      const payload: ProjectShard = { version: SHARD_VERSION, project, entries }
+      await this.ctx.storage.writeText(abs, JSON.stringify(payload))
+      this.loadedShards.add(project)
+    } catch (e) {
+      /* 单分片写失败不牵连其它项目：标记并留痕，下次 flush 重试。 */
+      console.error('[fileindex] 分片落盘失败（项目 ' + project + '）：' + msgOf(e))
+      this.dirtyProjects.add(project)
+      throw e
+    }
   }
 
   /* ================= 查询（读路径，全部 O(1)/O(k)） ================= */
@@ -380,7 +617,7 @@ export class FileIndexService extends Service {
     if (volumeId === null) delete e.volumeId
     else e.volumeId = volumeId
     e.at = Date.now()
-    this.markDirty()
+    this.markDirty(e.project)
     return true
   }
 
@@ -572,6 +809,8 @@ export class FileIndexService extends Service {
     size?: number
     mtime?: number
     sha256?: string
+    /** 内容哈希（SHA-256，十六进制）。与 sha256 同值；新口径写这一列。 */
+    contentHash?: string
     source?: 'pool' | 'legacy'
     legacyPath?: string
     aliases?: string[]
@@ -601,9 +840,10 @@ export class FileIndexService extends Service {
       createdAt: now,
       at: now,
       ...(opts.sha256 ? { sha256: opts.sha256 } : {}),
+      ...(opts.contentHash ? { contentHash: opts.contentHash } : {}),
     }
     this.adopt(e)
-    this.markDirty()
+    this.markDirty(e.project)
     return e
   }
 
@@ -633,7 +873,7 @@ export class FileIndexService extends Service {
       at: now,
     }
     this.adopt(e)
-    this.markDirty()
+    this.markDirty(e.project)
     return e
   }
 
@@ -752,7 +992,7 @@ export class FileIndexService extends Service {
         n++
       }
     }
-    this.markDirty()
+    this.markDirty(e.project)
     return n
   }
 
@@ -801,7 +1041,7 @@ export class FileIndexService extends Service {
         n++
       }
     }
-    this.markDirty()
+    this.markDirty(e.project)
     return n
   }
 
@@ -824,6 +1064,9 @@ export class FileIndexService extends Service {
     /* 必须**先快照**再改：`unadopt` 会 splice、`adopt` 会 push，直接遍历
      * `store.entries` 会被这两个操作把迭代器搅乱（只处理到一部分条目）。 */
     const targets = this.store.entries.filter((e) => e.project === a)
+    /* 旧项目的分片要落成空（进而被删）：reindex 只标新项目脏，旧项目必须显式标。 */
+    this.dirtyProjects.add(a)
+    this.markDirty(a)
     let n = 0
     for (const e of targets) {
       this.reindex(e, () => { e.project = b })
@@ -849,8 +1092,9 @@ export class FileIndexService extends Service {
         if (x.project === e.project && x.virtualPath.startsWith(prefix)) collected.push(x)
       }
     }
+    const proj = e.project
     for (const x of collected) this.unadopt(x)
-    this.markDirty()
+    this.markDirty(proj)
     return true
   }
 
@@ -903,7 +1147,7 @@ export class FileIndexService extends Service {
     try { await unlink(target); return true } catch { return false }
   }
 
-  /* ================= 查重 ================= */
+  /* ================= 查重 / 哈希倒排表 ================= */
 
   /**
    * 在同一项目里找**内容相同**的条目（不同于同名）。
@@ -912,13 +1156,82 @@ export class FileIndexService extends Service {
    * 跨项目命中等于是告诉用户「B 项目里有一模一样的文件」，那是信息泄漏。
    */
   findByContent(project: string, sha256: string): FileEntry[] {
-    const ids = this.bySha.get(kSha(project, sha256)) ?? []
+    const h = String(sha256 ?? '').trim().toLowerCase()
+    const ids = [...new Set([
+      ...(this.bySha.get(kSha(project, h)) ?? []),
+      ...(this.byContentHash.get(h) ?? []),
+    ])]
     const out: FileEntry[] = []
     for (const id of ids) {
+      const e = this.byId.get(id)
+      if (e && e.project === project && !e.trashed) out.push(e)
+    }
+    return out
+  }
+
+  /* ---------------- 哈希倒排表（蓝图 3-D §3.2） ----------------
+   *
+   * 哈希 → 雪花编号倒排表：从内容哈希反查持有该内容的索引条目 id（跨项目）。
+   * 内存态是 `byContentHash`（全局 Map，无项目前缀）；落盘由 `HashIndex` 侧车
+   * 维护（见 hash-index.ts），写入时机与主索引条目增删/搬移同步（adopt/unadopt）。
+   *
+   * 为什么把「哈希 → id」放在主索引里而不是另起一套：条目增删/改名/搬移都要
+   * 同步维护倒排表；放在同一处 adopt/unadopt 是最不容易漏的口径（与 bySha 同理）。 */
+
+  /** 按内容哈希查全部持有该内容的条目（跨项目，排除回收站）。 */
+  findByContentHash(hash: string): FileEntry[] {
+    const h = String(hash ?? '').trim().toLowerCase()
+    if (!/^[0-9a-f]{64}$/.test(h)) return []
+    const out: FileEntry[] = []
+    for (const id of this.byContentHash.get(h) ?? []) {
       const e = this.byId.get(id)
       if (e && !e.trashed) out.push(e)
     }
     return out
+  }
+
+  /** 倒排表诊断：哈希桶数与已带哈希的条目数（建表状态 API 用）。 */
+  hashTableStats(): { totalHashes: number; entries: number } {
+    let entries = 0
+    for (const e of this.store.entries) if (contentHashOf(e)) entries++
+    return { totalHashes: this.byContentHash.size, entries }
+  }
+
+  /** 导出倒排表快照（哈希 → 条目 id 列表），供侧车落盘与建表收尾。 */
+  exportHashSnapshot(): Record<string, string[]> {
+    const out: Record<string, string[]> = {}
+    for (const [h, ids] of this.byContentHash) out[h] = [...ids]
+    return out
+  }
+
+  /** 把算出的内容哈希写进条目（幂等；只改这一列，走 reindex 同步倒排表）。 */
+  setContentHash(id: string, hash: string): boolean {
+    const e = this.byId.get(id)
+    if (!e || e.isDir) return false
+    const h = String(hash ?? '').trim().toLowerCase()
+    if (!/^[0-9a-f]{64}$/.test(h)) return false
+    if (contentHashOf(e) === h) return true
+    this.reindex(e, () => {
+      e.contentHash = h
+      e.sha256 = h
+    })
+    return true
+  }
+
+  /**
+   * 把当前内存里**所有带哈希的条目**重建进倒排表（`byContentHash`）。
+   * 用于 reload 后的自愈与倒排表侧车重建（不改条目字段，只重挂内存索引）。
+   */
+  rebuildHashTable(): { totalHashes: number; entries: number } {
+    this.byContentHash.clear()
+    let entries = 0
+    for (const e of this.store.entries) {
+      const h = contentHashOf(e)
+      if (!h) continue
+      entries++
+      this.indexAdd(this.byContentHash, h, e.id)
+    }
+    return { totalHashes: this.byContentHash.size, entries }
   }
 
   /**
@@ -1095,8 +1408,8 @@ export class FileIndexService extends Service {
              * 只存相对路径不足以定位物理字节。 */
             existing.legacyRoot = root
           }
-          if (sha) existing.sha256 = sha
-          this.markDirty()
+          if (sha) { existing.sha256 = sha; existing.contentHash = sha }
+          this.markDirty(project)
           updated++
           entry = existing
           kind = 'updated'
@@ -1121,7 +1434,7 @@ export class FileIndexService extends Service {
             /* createFile 不接受 legacyRoot（它是「物理字节在哪」的临时线索，
              * 不是文件身份的一部分），这里补上。 */
             const fresh = this.getByPath(project, vp)
-            if (fresh) { fresh.legacyRoot = root; this.markDirty() }
+            if (fresh) { fresh.legacyRoot = root; this.markDirty(project) }
           }
           created++
           kind = 'created'
@@ -1255,6 +1568,7 @@ export class FileIndexService extends Service {
     this.byParent.clear()
     this.byPhysical.clear()
     this.bySha.clear()
+    this.byContentHash.clear()
     for (const e of legacyKept) this.adopt(e)
 
     let projects: string[] = []
@@ -1329,6 +1643,15 @@ function kSha(project: string, sha: string): string {
   return project + '\u0000' + sha
 }
 
+/**
+ * 条目的内容哈希（蓝图 3-D §3.1）：优先新列 `contentHash`，老索引回退历史列
+ * `sha256`（老扫描写的是它，两者语义相同）。都没有返回空串（未算）。
+ */
+function contentHashOf(e: FileEntry): string {
+  const h = String(e.contentHash ?? e.sha256 ?? '').trim().toLowerCase()
+  return /^[0-9a-f]{64}$/.test(h) ? h : ''
+}
+
 /** 流式算 sha256（大文件不进内存）。 */
 async function hashFile(abs: string): Promise<string> {
   const { createReadStream } = await import('node:fs')
@@ -1349,6 +1672,9 @@ export function apply(ctx: Context, config: Config): void {
    * 明文直发 / 密文降级由端点每次自适应（见该文件头）。
    * 一行接入 —— 端点逻辑全部在 auth.ts，不动本文件已有的导出签名。 */
   registerFileRoutes(ctx, svc)
+  /* 索引管理路由：哈希倒排表建表/状态/反查 + 项目清单层（蓝图 3-D §3.2 / §4.2）。
+   * 与读路径分开成文件：建表是超管后台任务，读路径是每请求热路径。 */
+  registerIndexAdminRoutes(ctx, svc)
   /* 降级分支的 MIME 映射与 core 扩展名集合自检（只告警，不影响直读路径）。 */
   checkMimeCoverage()
   /* 注意用 console 而非 ctx.logger：本仓没有 logger exporter，

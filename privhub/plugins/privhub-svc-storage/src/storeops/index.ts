@@ -212,12 +212,18 @@ export function registerRoutes(ctx: Context, _svc: StoreOpsService, _hooks?: unk
     const ids = url.searchParams.getAll('ids').flatMap((s) => s.split(',')).map((s) => s.trim()).filter((s) => s !== '')
     const project = url.searchParams.get('project') ?? undefined
     try {
+      const migrationMode: 'incremental' | 'full' = url.searchParams.get('migrationMode') === 'full' ? 'full' : 'incremental'
       const r = await orch.preview(deps, {
         ids, project, targetVolumeId: null, mode: 'keep',
         includePersonal: url.searchParams.get('includePersonal') === '1',
-        gapMs: 0, actor: u.username,
+        gapMs: 0, actor: u.username, migrationMode,
       })
-      json(res, 200, { ok: true, candidates: r.candidates, excludedCounts: r.excludedCounts, candidateCount: r.candidateCount })
+      json(res, 200, {
+        ok: true, candidates: r.candidates, excludedCounts: r.excludedCounts,
+        candidateCount: r.candidateCount,
+        /* 查重预检（蓝图 §4.5）：将跳过 N 个已存在文件。 */
+        dedupSkip: r.dedupSkip,
+      })
     } catch (e) {
       json(res, 500, { ok: false, error: e instanceof Error ? e.message : String(e) })
     }
@@ -233,6 +239,7 @@ export function registerRoutes(ctx: Context, _svc: StoreOpsService, _hooks?: unk
       targetVolumeId?: string | null; mode?: string; project?: string
       includePersonal?: boolean; deleteSource?: boolean; setDefault?: boolean; gapMs?: number
       ids?: string[]
+      migrationMode?: string
     }>(req, res)
     if (body === null) return
     /* I3：显式候选 ids（前端始终传）；不传 ids 完全走旧语义（兼容直调方零回归）。 */
@@ -264,13 +271,15 @@ export function registerRoutes(ctx: Context, _svc: StoreOpsService, _hooks?: unk
     }
     const mode: TransformMode = body.mode === 'encrypt' ? 'encrypt' : body.mode === 'keep' ? 'keep' : 'decrypt'
     const gapMs = Number.isFinite(Number(body.gapMs)) ? Math.max(0, Math.min(1000, Math.floor(Number(body.gapMs)))) : 20
+    /* 迁移方式（蓝图 3-D §2.5）：full = 忽略记录与查重全部重搬；其余一律增量（默认）。 */
+    const migrationMode: 'incremental' | 'full' = body.migrationMode === 'full' ? 'full' : 'incremental'
     const r = await orch.startMove({
       targetVolumeId, mode,
       project: typeof body.project === 'string' && body.project.trim() !== '' ? body.project.trim() : undefined,
       includePersonal: body.includePersonal === true,
       deleteSource: body.deleteSource === true,
       setDefault: body.setDefault === true,
-      gapMs, actor: u.username,
+      gapMs, actor: u.username, migrationMode,
       ...(ids ? { ids } : {}),
     })
     if (r === null) { json(res, 503, { ok: false, error: 'G7 编排依赖未就绪' }); return }
@@ -284,7 +293,7 @@ export function registerRoutes(ctx: Context, _svc: StoreOpsService, _hooks?: unk
     const requestedAt = Date.now()
     json(res, 202, {
       ok: true, started: true, queued: r.queued, jobId: r.jobId,
-      mode, targetVolumeId,
+      mode, targetVolumeId, migrationMode,
       targetLabel: desc.label, targetRoot: desc.root, requestedAt,
       ...(targetVolumeId === null
         ? { warning: '未选择目标卷：就地搬移不换盘，文件仍落在默认库根' }
@@ -322,6 +331,8 @@ export function registerRoutes(ctx: Context, _svc: StoreOpsService, _hooks?: unk
     const r = await orch.startMove({
       targetVolumeId: entry.volumeId ?? null, mode, includePersonal: true,
       actor: String(body.actor || u.username), gapMs: 0, onlyIds: [id],
+      /* 就地换形态不做查重跳过（换形态就是要改字节形态，跳过就违背意图）。 */
+      migrationMode: 'full',
       /* ARCH-20261204-02 §2.1：job:closed 的 action 显式标为换形态。 */
       action: 'g7:transform',
     })
@@ -353,6 +364,8 @@ export function registerRoutes(ctx: Context, _svc: StoreOpsService, _hooks?: unk
       indexReady: !!fi,
       running: st.running, phase: st.phase, jobId: st.jobId,
       target: st.target, done: st.done, moved: st.moved, skipped: st.skipped,
+      /* 查重命中跳过数（蓝图 3-D §3.2：增量模式下"已存在，跳过搬运并改指向"）。 */
+      dedupSkipped: st.dedupSkipped,
       failed: st.failedCount, cancelRequested: st.cancelRequested,
       lastPath: st.lastPath, lastError: st.lastError || null,
       targetVolumeId: st.targetVolumeId, mode: st.mode,

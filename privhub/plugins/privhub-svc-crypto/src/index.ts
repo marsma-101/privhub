@@ -30,6 +30,7 @@ import { dirname, join } from 'node:path'
 import type { Dirent } from 'node:fs'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
+import { getCryptoWorkerPool, closeCryptoWorkerPool } from './worker-pool'
 
 /** 密文文件头：magic 8 字节 + IV 12 字节 = 20；tag 16 字节在末尾（与 storage 旧实现一致）。 */
 export const MAGIC = Buffer.from([0x50, 0x48, 0x45, 0x4e, 0x43, 0x31, 0x00, 0x01])
@@ -179,6 +180,85 @@ export class CryptoService extends Service {
   async decryptAsync(bytes: Buffer, key?: Buffer | string): Promise<Buffer> {
     if (key === undefined) await this.ensureKey()
     return this.decrypt(bytes, key)
+  }
+
+  /* ================= 线程池版（issue #7：批量搬移路径专用） =================
+   *
+   * 与上面的同步 encrypt/decrypt 输出**逐字节一致**（同一 MAGIC/IV/tag 布局、
+   * 同一把 key），区别只是把 CPU 密集的 GCM 运算交给工作线程，主线程只等 Promise。
+   * 仅 storeops 批量路径（P-RESOLVE 预检、六原子链 ②）调用；普通用户 API 的
+   * 小体量加解密仍走同步版（不阻塞、零额外开销）。
+   *
+   * 池关闭（PRIVHUB_CRYPTO_WORKERS=0）或线程异常时**回退同步实现** —— 语义不变，
+   * 只是重新变成阻塞（可接受的降级，而不是报错）。
+   */
+
+  /** 线程池加密（批量路径用）。密钥语义与 encrypt 完全一致；`hash` 时同程返回 MD5。 */
+  async encryptPooled(bytes: Buffer, key?: Buffer | string, hash = false): Promise<{ data: Buffer; md5?: string }> {
+    const k = key !== undefined ? normalizeKey(key) : this.key
+    if (!k) { await this.ensureKey(); return this.encryptPooled(bytes, key, hash) }
+    const pool = getCryptoWorkerPool()
+    if (!pool.enabled) {
+      const data = this.encrypt(bytes, k)
+      return { data, md5: hash ? this.md5(data) : undefined }
+    }
+    try { return await pool.encrypt(bytes, k, hash) }
+    catch {
+      const data = this.encrypt(bytes, k)
+      return { data, md5: hash ? this.md5(data) : undefined }
+    }
+  }
+
+  /** 线程池解密（批量路径用）。明文透传口径与 decrypt 一致；`hash` 时同程返回 MD5。 */
+  async decryptPooled(bytes: Buffer, key?: Buffer | string, hash = false): Promise<{ data: Buffer; md5?: string }> {
+    if (!isCipherHead(bytes) || bytes.length < HEADER_LEN + TAG_LEN) {
+      /* 明文透传：字节原样；要 MD5 也走池，别在主线程同步 createHash。 */
+      return { data: bytes, md5: hash ? await this.md5Pooled(bytes) : undefined }
+    }
+    const k = key !== undefined ? normalizeKey(key) : this.key
+    if (!k) { await this.ensureKey(); return this.decryptPooled(bytes, key, hash) }
+    const pool = getCryptoWorkerPool()
+    if (!pool.enabled) {
+      const data = this.decrypt(bytes, k)
+      return { data, md5: hash ? this.md5(data) : undefined }
+    }
+    try { return await pool.decrypt(bytes, k, hash) }
+    catch {
+      /* 线程池失败（含密钥不匹配）→ 用同步实现复算一次，得到与旧路径一致的错误语义
+       * （PrivHubKeyMismatchError 等）；若同步也失败，抛出同步的规范化错误。 */
+      const data = this.decrypt(bytes, k)
+      return { data, md5: hash ? this.md5(data) : undefined }
+    }
+  }
+
+  /** 线程池 MD5（批量路径明文形态分支用）。失败/关闭时回落同步 md5。 */
+  async md5Pooled(bytes: Buffer): Promise<string> {
+    const pool = getCryptoWorkerPool()
+    if (!pool.enabled) return this.md5(bytes)
+    try { const r = await pool.md5(bytes); return r.md5 ?? this.md5(bytes) }
+    catch { return this.md5(bytes) }
+  }
+
+  /**
+   * 线程池 SHA-256（内容哈希建表用，蓝图 3-D §3.1）。
+   * 批量算存量文件哈希时主线程不被同步 createHash 按住；失败/关闭时回落同步。
+   */
+  async sha256Pooled(bytes: Buffer): Promise<string> {
+    const pool = getCryptoWorkerPool()
+    if (!pool.enabled) return this.sha256(bytes)
+    try { const r = await pool.sha256(bytes); return r.sha256 ?? this.sha256(bytes) }
+    catch { return this.sha256(bytes) }
+  }
+
+  /** SHA-256（hex）—— 内容哈希（查重口径）。 */
+  sha256(bytes: Buffer): string {
+    return createHash('sha256').update(bytes).digest('hex')
+  }
+
+  /** 线程池诊断（不含密钥）。 */
+  workerPoolInfo(): { enabled: boolean; capacity: number; pending: number } {
+    const pool = getCryptoWorkerPool()
+    return { enabled: pool.enabled, capacity: pool.capacity, pending: pool.pending }
   }
 
   /** MD5（hex）—— 供 J1 写入原子链的双保险校验。 */
@@ -496,5 +576,7 @@ export function apply(ctx: Context, config: Config): void {
     setTimeout(() => registerDeferred(tries - 1), 100).unref?.()
   }
   void registerDeferred()
+  /* 优雅停机：进程退出时关闭线程池（幂等；池懒建，未用时无副作用）。 */
+  try { ctx.effect(() => () => { void closeCryptoWorkerPool() }) } catch { /* 精简装配无 effect：退出钩子仍在池内 */ }
   console.log('[crypto] I6 加解密机就绪（PHENC1 原子 API + 项目级密钥管理）')
 }

@@ -76,6 +76,10 @@ const StoreOpsPanel = {
       mvProject: '',
       mvIncludePersonal: false,
       mvMode: 'keep',
+      /* 迁移方式（蓝图 3-D §2.5 / §4.5）：默认增量（跳过已完成 + 查重命中跳过）。 */
+      mvMigrationMode: 'incremental',
+      /* 预检：将因查重命中而跳过的条数（蓝图 §4.5「将跳过 N 个已存在文件」）。 */
+      pvDedupSkip: 0,
       mvDeleteSource: false,
       mvSetDefault: false,
       mvBusy: false,
@@ -114,6 +118,12 @@ const StoreOpsPanel = {
       return this.scanVolumeId === SO_DEFAULT ? '默认库根' : (v ? (v.label || v.root) : this.scanVolumeId)
     },
     modeHint() { return MODE_HINT[this.mvMode] || '' },
+    /* 迁移方式差异说明（一行）。 */
+    migrationModeHint() {
+      return this.mvMigrationMode === 'full'
+        ? '全量＝忽略已完成记录与查重，候选里的文件全部重搬一遍'
+        : '增量＝跳过已完成条目，已存在同内容文件也跳过搬运并改指向'
+    },
     mvRunning() { return !!(this.mvStatus && this.mvStatus.running) },
     mvPhase() {
       const s = this.mvStatus
@@ -305,7 +315,7 @@ const StoreOpsPanel = {
       if (ids.length) qs += 'ids=' + encodeURIComponent(ids.join(','))
       if (this.mvProject) qs += (qs ? '&' : '') + 'project=' + encodeURIComponent(this.mvProject)
       if (this.mvIncludePersonal) qs += (qs ? '&' : '') + 'includePersonal=1'
-      if (!qs) qs = 'ids='
+      qs += (qs ? '&' : '') + 'migrationMode=' + encodeURIComponent(this.mvMigrationMode)
       const r = await vget('/privhub/api/storeops/move-preview?' + qs)
       this.pvBusy = false
       if (!r.ok) { this.pvMsg = r.error || '读取候选失败'; soToast(this.pvMsg, 'error'); return }
@@ -313,7 +323,10 @@ const StoreOpsPanel = {
       this.pvCandidates = Array.isArray(d.candidates) ? d.candidates : []
       this.pvExcluded = d.excludedCounts && typeof d.excludedCounts === 'object' ? d.excludedCounts : null
       this.pvCount = Number(d.candidateCount) || this.pvCandidates.length
+      /* 查重预检（蓝图 §4.5）：服务端在预览阶段即给出"将跳过 N 个已存在文件"。 */
+      this.pvDedupSkip = Number(d.dedupSkip) || 0
       this.pvMsg = '候选 ' + this.pvCount + ' 条'
+        + (this.pvDedupSkip > 0 ? '（将跳过 ' + this.pvDedupSkip + ' 个已存在文件）' : '')
         + (ids.length ? '（按已勾选 ' + ids.length + ' 条预览）' : '（按项目预览全部；请勾选要搬的条目）')
         + '——下面表格就是候选明细，勾选后「开始搬移」只搬勾选的'
     },
@@ -399,7 +412,7 @@ const StoreOpsPanel = {
       const r = await vsend('/privhub/api/storeops/move', {
         ids,                       // 前端始终传 ids：只搬勾选条目
         targetVolumeId: this.mvTargetId === SO_DEFAULT ? null : apiTarget, // B-03 哨兵映射（apiTarget 已通过 toApiVolumeId 预检冻结）
-
+        migrationMode: this.mvMigrationMode,
         mode: this.mvMode,
         project: this.mvProject || undefined,
         includePersonal: this.mvIncludePersonal,
@@ -674,6 +687,19 @@ const StoreOpsPanel = {
               </select>
             </div>
 
+            <div class="ad-field" data-role="migration-mode">
+              <label class="ad-label">迁移方式（全量 / 增量）</label>
+              <div class="so-modes">
+                <label class="so-mode" :class="{ on: mvMigrationMode === 'incremental' }">
+                  <input type="radio" value="incremental" v-model="mvMigrationMode" data-role="mode-incremental" /> 增量迁移（默认）
+                </label>
+                <label class="so-mode" :class="{ on: mvMigrationMode === 'full' }">
+                  <input type="radio" value="full" v-model="mvMigrationMode" data-role="mode-full" /> 全量迁移
+                </label>
+              </div>
+              <div class="ad-dim" style="margin-top:6px;line-height:1.6">{{ migrationModeHint }}</div>
+            </div>
+
             <div class="ad-field">
               <label class="ad-label">加密形态</label>
               <div class="so-modes">
@@ -712,6 +738,9 @@ const StoreOpsPanel = {
                 <span class="ad-dim">已勾选 <strong>{{ mvIds.length }}</strong> 条</span>
               </div>
               <div v-if="pvMsg" class="ad-dim" style="margin-top:6px" data-role="preview-msg">{{ pvMsg }}</div>
+              <div v-if="pvDedupSkip > 0" class="ad-dim" style="margin-top:4px;color:var(--ad-primary)" data-role="dedup-precheck">
+                🔍 查重预检：将跳过 <strong>{{ pvDedupSkip }}</strong> 个已存在文件（内容相同，不重复搬运）
+              </div>
               <div v-if="pvExcluded" class="ad-dim" style="margin-top:4px">
                 排除项：悬空 {{ pvExcluded.dangling || 0 }} · 孤儿失败 {{ pvExcluded.orphanFailure || 0 }} · 未归属 {{ pvExcluded.unattributed || 0 }}
               </div>
@@ -764,7 +793,7 @@ const StoreOpsPanel = {
               <div class="ad-dim" style="margin-bottom:4px">
                 {{ mvRunning
                   ? (mvPhase + '：' + mvStatus.done + ' / ' + mvStatus.target + '（成功 ' + mvStatus.moved + '，跳过 ' + mvStatus.skipped + '，失败 ' + mvStatus.failed + '）')
-                  : '上次搬移：成功 ' + mvStatus.moved + '，跳过 ' + mvStatus.skipped + '，失败 ' + mvStatus.failed + (mvStatus.target ? '（共 ' + mvStatus.target + '）' : '')
+                  : '上次搬移：成功 ' + mvStatus.moved + '，跳过 ' + mvStatus.skipped + (mvStatus.dedupSkipped ? '（查重 ' + mvStatus.dedupSkipped + '）' : '') + '，失败 ' + mvStatus.failed + (mvStatus.target ? '（共 ' + mvStatus.target + '）' : '')
                     + (cipherNote ? '（' + cipherNote + '）' : '') }}
               </div>
               <div class="ad-progress"><div class="ad-progress-bar" :style="{ width: mvPct + '%' }"></div></div>

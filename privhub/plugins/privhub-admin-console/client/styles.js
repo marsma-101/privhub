@@ -258,6 +258,21 @@ const CSS = `
 
 .ad-panel { padding: 14px 16px 18px; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
 
+/* 页面级一句通俗说明（2026-12-08 UI 重排 v1 第 5 点）。
+ * 放在 .ad-view 顶部、页面内容之前：先解释「这一页是干什么的」，再给操作。
+ * 浅色底 + 左侧主色条，与 ad-hint-block 区分开（后者是页内提示，可带操作）。 */
+.ad-page-hint {
+  flex: 0 0 auto;
+  margin: 12px 16px 0;
+  padding: 9px 12px;
+  font-size: 12.5px; line-height: 1.7;
+  color: var(--admin-text-muted, var(--muted));
+  background: var(--admin-bg, var(--bg));
+  border: 1px solid var(--admin-border, var(--line));
+  border-left: 3px solid var(--admin-primary, var(--accent));
+  border-radius: var(--admin-radius, 8px);
+}
+
 /* 既有视图（回收站等）自带「整页三段式」外壳：在外壳内容区里改为占满卡片。
  * 只调整容器高度与内边距，不动它们内部任何业务结构与样式。 */
 .ad-view .main-head { flex: 0 0 auto; border-bottom: 1px solid var(--admin-border); padding: 10px 14px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }

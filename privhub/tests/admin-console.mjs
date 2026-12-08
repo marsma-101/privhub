@@ -416,10 +416,20 @@ ok(routes.ROUTES.length === 21, `管理路由 21 条（实际 ${routes.ROUTES.le
 for (const key of ['ops/storage', 'ops/doctor', 'ops/migrate', 'ops/backup', 'ops/settings', 'ops/storeops', 'ops/status']) {
   ok(routes.ROUTES.some((r) => r.key === key), `路由表含 ${key}`)
 }
-ok(routes.ROUTES.find((r) => r.key === 'ops/storage')?.builtin === 'storage',
-  '存储卷路由声明 builtin=storage（由本插件自渲染）')
-ok(routes.ROUTES.find((r) => r.key === 'ops/doctor')?.builtin === 'doctor',
-  '系统自检路由声明 builtin=doctor（由本插件自渲染）')
+/* 2026-12-08 系统运维 UI 重排 v1（主人拍板）：原「存储 / 存储运维（超管）/ 存储迁移 /
+ * 自检」四页合并为一个「存储中心」主页面 + 4 标签（卷与水位 / 迁移 / 索引运维 / 自检）。
+ * 因此这四个旧 key 现在都由同一个 builtin（storagecenter）承载，靠 `tab` 落到对应标签；
+ * 路由 key 本身一个不删（旧书签不 404）。这里钉住「合并后仍各有落点」。 */
+ok(routes.ROUTES.find((r) => r.key === 'ops/storage')?.builtin === 'storagecenter'
+  && routes.ROUTES.find((r) => r.key === 'ops/storage')?.tab === 'volumes',
+  '存储中心路由声明 builtin=storagecenter / tab=volumes（四页合并后的主页面）')
+ok(routes.ROUTES.find((r) => r.key === 'ops/doctor')?.builtin === 'storagecenter'
+  && routes.ROUTES.find((r) => r.key === 'ops/doctor')?.tab === 'doctor',
+  '系统自检旧 key 落到存储中心「自检」标签（不 404）')
+ok(routes.ROUTES.find((r) => r.key === 'ops/migrate')?.tab === 'migrate',
+  '存储迁移旧 key 落到存储中心「迁移」标签（不 404）')
+ok(routes.ROUTES.find((r) => r.key === 'ops/storeops')?.hidden === true,
+  '存储运维（超管）不再单列侧栏（面板内嵌进「迁移」标签）')
 ok(routes.hashToKey('#/admin/access/acl') === 'access/acl', '#/admin/access/acl 解析为 access/acl')
 ok(routes.hashToKey('#/admin/overview') === 'overview', '#/admin/overview 解析为 overview')
 ok(routes.hashToKey('#/admin') === '', '#/admin 归一为空键（落到上次位置/概览）')
@@ -434,8 +444,18 @@ ok(itemOf('access/users').available === true, '声明了 admin 视图 → 用户
 ok(itemOf('access/acl').available === true, '声明了 acl 视图 → ACL 条目可用')
 ok(itemOf('ops/audit').available === true, '声明了 audit 视图 → 审计条目可用')
 ok(itemOf('overview').available === true, '概览由外壳自渲染 → 恒可用')
-ok(itemOf('ops/watermark').available === true && itemOf('ops/watermark').pending === false,
-  '水印配置由外壳自渲染（只读面板）→ 可用')
+/* 2026-12-08 系统运维 UI 重排 v1 第 4 点：水印配置已 deprecated 停用，**从菜单移除**。
+ * 口径随之改钉两件事（原断言是「侧栏在册且可用」，已不适用于「菜单里不再出现」）：
+ *   ① 路由仍在册且面板仍可用 → 旧链接/旧书签打开不 404（兼容保留）；
+ *   ② 它不再出现在侧栏（hidden），且仍标记 deprecated（点进去给「已停用」空态）。 */
+{
+  const wm = routes.ROUTES.find((r) => r.key === 'ops/watermark')
+  ok(!!wm && routes.isAvailable(wm) === true,
+    '水印配置面板仍可用（旧链接兼容，不 404）')
+  ok(wm && wm.hidden === true && wm.deprecated === true,
+    '水印入口已从侧栏移除（hidden）且仍标记已停用')
+  ok(itemOf('ops/watermark') === undefined, '侧栏不含「水印配置」（入口已移除）')
+}
 
 /* 状态看板 = 🔴系统级（三级权限映射表）：项目管理员（测试桩 AUTH.role=admin）看不到，
  * 系统管理员才看得到。这是「后端门槛收紧到 sys_admin」在前端导航上的对齐。 */
@@ -483,6 +503,9 @@ const slotComps = vueGlobal.reactive({
   admin: [stubView], acl: [stubView], audit: [stubView], agent: [stubView],
   'admin-tags': [stubView], 'admin-template': [stubView], 'admin-trash': [stubView],
   settings: [stubView],
+  /* 存储中心内嵌这两个插件的面板（迁移标签 / 系统更新折叠区）。 */
+  'admin-storeops': [{ name: 'stub-storeops', template: '<div class="stub-storeops">STOREOPS</div>' }],
+  'admin-update': [{ name: 'stub-update', template: '<div class="stub-update">UPDATE</div>' }],
 })
 
 const mountHost = makeEl('div')
@@ -929,39 +952,79 @@ await Promise.resolve(); await vueGlobal.nextTick()
 const startBox = findByClass(mountHost, 'ad-ov-start')
 ok(!!startBox && textOf(startBox).includes('用户管理'), '概览有「新手第一步」建议（指向用户管理）')
 
-/* ══════════ 7.7 存储页重设计 + 库搬迁面板 ══════════
- * 2026-11-17：存储页从「6 张平铺卡片」重设计为「摘要 + 三段标签页」，
- * 库搬迁在「搬迁与整理」标签下。测试要先验证结构，再切标签验证功能。 */
-console.log('\n── 存储页结构与库搬迁 ──')
+/* ══════════ 7.7 存储中心（四页合并 + 4 标签） ══════════
+ * 2026-12-08 系统运维 UI 重排 v1（主人拍板）：原「存储 / 存储运维（超管）/
+ * 存储迁移 / 自检」四页合并为**一个存储中心主页面 + 4 个标签**
+ * （卷与水位 | 迁移 | 索引运维 | 自检），系统更新也并入本页折叠区。
+ * 旧断言（3 段页内标签 + 「搬迁与整理」引导卡）已随结构退役而改写 ——
+ * 这里钉的是新结构：4 个一级标签、每个标签一句通俗说明、默认落在「卷与水位」、
+ * 旧路由 key 落到对应标签。 */
+console.log('\n── 存储中心结构与 4 标签 ──')
 mod.panelbus.openAdminRoute('ops/storage')
 await vueGlobal.nextTick()
 /* 存储页 load（volumes→settings 两段 await）+ 子面板各自 load，多 flush 几轮。 */
 for (let i = 0; i < 8; i++) { await Promise.resolve(); await vueGlobal.nextTick() }
 
-/* 新结构契约：顶部摘要 + 三段标签（2026-11-24 双轨合一：镜像面板随旧
- * relocate/mirror 路由退役，总览标签下不再有「按原文件名查看」卡）。 */
-ok(!!findByClass(mountHost, 'st-hero'), '存储页顶部有现状摘要（先给结论）')
+ok(!!findByClass(mountHost, 'st-hero'), '「卷与水位」标签顶部有现状摘要（先给结论）')
 const stTabs = [...(findByClass(mountHost, 'st-tabs')?.children || [])].filter((c) => String(c.className || '').split(/\s+/).includes('st-tab'))
-ok(stTabs.length === 3, '存储页分三段标签（实际 ' + stTabs.length + '）')
-ok(stTabs.some((t) => textOf(t).includes('总览')) && stTabs.some((t) => textOf(t).includes('搬迁')),
-  '标签含总览与搬迁')
+ok(stTabs.length === 4, '存储中心分 4 个标签（实际 ' + stTabs.length + '）')
+for (const name of ['卷与水位', '迁移', '索引运维', '自检']) {
+  ok(stTabs.some((t) => textOf(t).includes(name)), `标签含「${name}」`)
+}
+/* 第 5 点：每个标签配一句通俗说明（渲染在标签下方，随标签切换）。 */
+const tabHintBox = findByClass(mountHost, 'ad-hint-block')
+ok(!!tabHintBox && textOf(tabHintBox).length > 10,
+  '标签下方渲染出一句通俗说明（第 5 点）')
 
-/* 切到「搬迁与整理」标签，验证「统一入口」引导卡（旧库搬迁面板已退役） */
-const tabRelocate = stTabs.find((t) => textOf(t).includes('搬迁'))
-ok(!!tabRelocate, '找到「搬迁与整理」标签')
-tabRelocate.dispatch('click')
+/* 切到「自检」标签：原 ops/doctor 面板（.ad-pnl[data-state] 四态外壳）应出现 */
+const tabDoctor = stTabs.find((t) => textOf(t).includes('自检'))
+ok(!!tabDoctor, '找到「自检」标签')
+tabDoctor.dispatch('click')
 await vueGlobal.nextTick()
 for (let i = 0; i < 6; i++) { await Promise.resolve(); await vueGlobal.nextTick() }
+ok(!!findByClass(mountHost, 'ad-pnl'), '「自检」标签渲染出原系统自检面板（四态外壳 .ad-pnl）')
 
-const rlCard = (() => {
-  const cards = []
-  const walk = (e) => { for (const c of (e.children || [])) { if (String(c.className || '').split(/\s+/).includes('ad-section-card') && textOf(c).includes('存储搬迁已统一入口')) cards.push(c); walk(c) } }
-  walk(mountHost)
-  return cards[0] || null
-})()
-ok(!!rlCard, '「搬迁与整理」下渲染出「存储搬迁已统一入口」引导卡')
-ok(rlCard && textOf(rlCard).includes('存储运维（超管）'), '引导卡指向『存储运维（超管）』页')
-ok(!findByClass(mountHost, 'mp-path'), '旧镜像面板已退役（总览标签下不再有「按原文件名查看」卡）')
+/* 切到「索引运维」：只接既有接口，不新增后端 */
+const tabIndex = stTabs.find((t) => textOf(t).includes('索引'))
+ok(!!tabIndex, '找到「索引运维」标签')
+tabIndex.dispatch('click')
+await vueGlobal.nextTick()
+for (let i = 0; i < 6; i++) { await Promise.resolve(); await vueGlobal.nextTick() }
+{
+  const src = readFileSync(join(CLIENT, 'index-maint-panel.js'), 'utf8')
+  ok(/\/privhub\/api\/index\/hash\/build/.test(src) && /\/privhub\/api\/index\/hash\/status/.test(src),
+    '索引运维接既有 index/hash 接口（不新增后端）')
+  ok(/\/privhub\/api\/index\/summary/.test(src), '索引运维接既有 index/summary（项目清单层）')
+}
+
+/* 切到「迁移」：内嵌原『存储运维（超管）』面板（slot=admin-storeops），不重写业务 */
+const tabMigrate = stTabs.find((t) => textOf(t).includes('迁移'))
+ok(!!tabMigrate, '找到「迁移」标签')
+tabMigrate.dispatch('click')
+await vueGlobal.nextTick()
+for (let i = 0; i < 6; i++) { await Promise.resolve(); await vueGlobal.nextTick() }
+ok(!!findByClass(mountHost, 'stub-storeops'),
+  '「迁移」标签内嵌原存储运维面板（admin-storeops slot 组件，业务未重写）')
+
+/* 第 3 点：系统更新并入「卷与水位」（折叠区），不再单列菜单 */
+{
+  const wm = routes.ROUTES.find((r) => r.key === 'ops/update')
+  ok(wm && wm.hidden === true, '「系统更新」不再单列侧栏（hidden）')
+  ok(wm && wm.slot === 'admin-update' && wm.entryOf === 'admin-update',
+    '「系统更新」路由 key / slot / entryOf 全保留（旧链接与接线契约不变）')
+  const centerSrc = readFileSync(join(CLIENT, 'storage-center.js'), 'utf8')
+  ok(/admin-update/.test(centerSrc), '存储中心内嵌系统更新面板（并入系统运维分区）')
+}
+
+/* 旧路由 key 落到对应标签（旧书签不 404） */
+mod.panelbus.openAdminRoute('ops/doctor')
+await vueGlobal.nextTick()
+{
+  const tabsNow = [...(findByClass(mountHost, 'st-tabs')?.children || [])].filter((c) => String(c.className || '').split(/\s+/).includes('st-tab'))
+  const on = tabsNow.find((t) => String(t.className).split(/\s+/).includes('on'))
+  ok(!!on && textOf(on).includes('自检'), '旧链接 ops/doctor 落到「自检」标签（不 404）')
+}
+ok(!findByClass(mountHost, 'mp-path'), '旧镜像面板已退役（不再有「按原文件名查看」卡）')
 /* 诚实反馈契约：legacy 迁移不再无条件假报「已启动」（源码层面钉住 started 分支）
  * 2026-11-24 双轨合一：MigratePanel 退役，这条契约由 storeops（/storeops/move
  * 202 受理 + move-status 轮询）承接；panels.js 里的 started 分支断言随之摘除。 */

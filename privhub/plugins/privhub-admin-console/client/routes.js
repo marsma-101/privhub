@@ -34,43 +34,79 @@ const SECTIONS = [
  * view     切到骨架的哪个 activeView（'' = 本插件自渲染，不切换视图）
  * slot     承载该视图的 slot 名（view === '' 时忽略）
  * builtin  由本插件自渲染的面板（'overview' 等；view === '' 时忽略）
+ * tab      自渲染面板内的初始标签（存储中心用；旧链接别名靠它落到对应标签）
  * entryOf  对应的 admin-nav barItem 的 view（用于反查插件标题/图标/可用性）
+ * hint     **一句通俗说明**（2026-12-08 系统运维 UI 重排 v1 第 5 点）：
+ *          渲染在内容区顶部，告诉不懂技术的同事「这一页是干什么的」。
+ *          措辞照「自动备份」那条的样板写：说人话，不说实现。
  */
 const ROUTES = [
-  { key: 'overview', label: '管理概览', short: '管理概览', section: 'overview', icon: '📊', view: '', builtin: 'overview', primary: true },
+  { key: 'overview', label: '管理概览', short: '管理概览', section: 'overview', icon: '📊', view: '', builtin: 'overview', primary: true,
+    hint: '一屏看清整个系统：有多少账号、多少项目、多少待处理，以及最近谁改了什么。' },
 
-  { key: 'access/users', label: '用户管理', short: '用户管理', section: 'access', icon: '👥', view: 'admin', slot: 'admin', entryOf: 'admin', implemented: true, primary: true },
-  { key: 'access/projects', label: '项目权限', short: '项目权限', section: 'access', icon: '📁', view: '', builtin: 'projects', adminOnly: true, primary: true },
-  { key: 'access/acl', label: 'ACL 规则', short: 'ACL 规则', section: 'access', icon: '🔒', view: 'acl', slot: 'acl', entryOf: 'acl', implemented: true },
+  { key: 'access/users', label: '用户管理', short: '用户管理', section: 'access', icon: '👥', view: 'admin', slot: 'admin', entryOf: 'admin', implemented: true, primary: true,
+    hint: '给同事开账号、停用账号、改密码、分角色。账号是进系统的唯一钥匙。' },
+  { key: 'access/projects', label: '项目权限', short: '项目权限', section: 'access', icon: '📁', view: '', builtin: 'projects', adminOnly: true, primary: true,
+    hint: '决定谁能看、谁能改哪个项目里的文件。只管「项目 × 人」这一层关系。' },
+  { key: 'access/acl', label: 'ACL 规则', short: 'ACL 规则', section: 'access', icon: '🔒', view: 'acl', slot: 'acl', entryOf: 'acl', implemented: true,
+    hint: '细到单个文件夹/文件的访问规则：谁可以读、谁可以写，按路径生效。' },
   /* 功能权限开关：视图与 slot 由 privhub-admin-cap 声明（本文件只认 slot 名）。 */
-  { key: 'access/features', label: '功能权限', short: '功能权限', section: 'access', icon: '🔐', view: 'admin-cap', slot: 'admin-cap', entryOf: 'admin-cap', implemented: true, deprecated: true, deprecatedReason: '功能权限开关已停用，后续开放时间以系统内公告为准。' },
-  { key: 'access/agents', label: '智能体密钥', short: '智能体密钥', section: 'access', icon: '🔌', view: 'agent', slot: 'agent-view', entryOf: 'agent', implemented: true },
+  { key: 'access/features', label: '功能权限', short: '功能权限', section: 'access', icon: '🔐', view: 'admin-cap', slot: 'admin-cap', entryOf: 'admin-cap', implemented: true, deprecated: true, deprecatedReason: '功能权限开关已停用，后续开放时间以系统内公告为准。',
+    hint: '按功能给不同人开不同开关（当前已停用，保留入口仅作兼容）。' },
+  { key: 'access/agents', label: '智能体密钥', short: '智能体密钥', section: 'access', icon: '🔌', view: 'agent', slot: 'agent-view', entryOf: 'agent', implemented: true,
+    hint: '给外部程序或 AI 签发「钥匙」，让它不用账号密码也能读文件；可随时作废。' },
 
   /* G16 槽位裁剪：标签 / 模板 / 水印属废弃功能入口（蓝图修订批次1：水印挂点不实现、
    * 模板由知识域承载），第一期从概览卡「直达按钮」里撤下并标记 deprecated；
    * 侧栏路由保留（tests/admin-console 断言 nav 主项数 >=8 且水印项在册），
    * 旧书签/旧 hash 仍可打开（面板组件保留），不 404，不删代码。 */
-  { key: 'content/tags', label: '标签管理', short: '标签管理', section: 'content', icon: '🏷️', view: 'tags', slot: 'admin-tags', entryOf: 'tags', implemented: true, primary: true, deprecated: true, deprecatedReason: '标签管理已停用，相关能力由知识域承载。后续开放时间以系统内公告为准。' },
-  { key: 'content/templates', label: '模板管理', short: '模板管理', section: 'content', icon: '📄', view: 'template', slot: 'admin-template', entryOf: 'template', implemented: true, deprecated: true, deprecatedReason: '模板管理已停用，相关能力由知识域承载。后续开放时间以系统内公告为准。' },
-  { key: 'content/publish', label: '发布链接', short: '发布链接', section: 'content', icon: '🔗', view: '', builtin: 'publish', adminOnly: true },
-  { key: 'content/trash', label: '回收站', short: '回收站', section: 'content', icon: '🗑️', view: 'trash', slot: 'admin-trash', entryOf: 'trash', implemented: true, primary: true },
+  { key: 'content/tags', label: '标签管理', short: '标签管理', section: 'content', icon: '🏷️', view: 'tags', slot: 'admin-tags', entryOf: 'tags', implemented: true, primary: true, deprecated: true, deprecatedReason: '标签管理已停用，相关能力由知识域承载。后续开放时间以系统内公告为准。',
+    hint: '给文件打标签、按标签归类（当前已停用，保留入口仅作兼容）。' },
+  { key: 'content/templates', label: '模板管理', short: '模板管理', section: 'content', icon: '📄', view: 'template', slot: 'admin-template', entryOf: 'template', implemented: true, deprecated: true, deprecatedReason: '模板管理已停用，相关能力由知识域承载。后续开放时间以系统内公告为准。',
+    hint: '维护新建文档时可选的内容模板（当前已停用，保留入口仅作兼容）。' },
+  { key: 'content/publish', label: '发布链接', short: '发布链接', section: 'content', icon: '🔗', view: '', builtin: 'publish', adminOnly: true,
+    hint: '把某个文件生成一条对外链接，不用登录也能看；可随时撤销。' },
+  { key: 'content/trash', label: '回收站', short: '回收站', section: 'content', icon: '🗑️', view: 'trash', slot: 'admin-trash', entryOf: 'trash', implemented: true, primary: true,
+    hint: '删掉的文件先落在这里，到期自动清理；误删可以恢复，也可以提前彻底删除。' },
 
-  { key: 'ops/storage', label: '存储', short: '存储', section: 'ops', icon: '🗄️', view: '', builtin: 'storage', adminOnly: true, primary: true },
-  { key: 'ops/settings', label: '系统设置', short: '系统设置', section: 'ops', icon: '⚙️', view: 'settings', slot: 'settings', entryOf: 'settings', implemented: true, primary: true },
-  { key: 'ops/audit', label: '审计日志', short: '审计日志', section: 'ops', icon: '🧾', view: 'audit', slot: 'audit', entryOf: 'audit', implemented: true, primary: true },
+  /* 存储中心（2026-12-08 系统运维 UI 重排 v1 第 1 点）：把原「存储 / 存储运维（超管）/
+   * 存储迁移 / 自检」四页合并成一个主页面 + 4 个页内标签。
+   *   · 卷与水位   ← 原 ops/storage（卷列表 / 容量水位 / 加密形态）
+   *   · 迁移       ← 原 ops/storeops（全库扫描登记 + 物理搬移；插件 slot 直接内嵌）
+   *                 + 原 ops/migrate（旧链接别名，落到本标签）
+   *   · 索引运维   ← 哈希倒排表建表/进度（本插件自渲染，接口早已存在但此前无 UI）
+   *   · 自检       ← 原 ops/doctor（索引与磁盘一致性检查）
+   * 旧路由 key 全部保留为 hidden 别名（旧书签不 404），tab 字段决定落到哪个标签。 */
+  { key: 'ops/storage', label: '存储中心', short: '存储中心', section: 'ops', icon: '🗄️', view: '', builtin: 'storagecenter', tab: 'volumes', adminOnly: true, primary: true,
+    hint: '看数据存在哪块盘、还剩多少空间，搬文件、建索引、查一致性 —— 跟「文件存在哪里」有关的事都在这一页。' },
+  /* 设置入口收编（第 2 点）：管理台内重复的「系统设置」入口砍掉（hidden），
+   * 设置统一走骨架「设置」弹窗（外部管理控制台按钮下的入口）。路由保留不删，
+   * 旧 hash / 旧书签仍可打开同一面板。 */
+  { key: 'ops/settings', label: '系统设置', short: '系统设置', section: 'ops', icon: '⚙️', view: 'settings', slot: 'settings', entryOf: 'settings', implemented: true, hidden: true,
+    hint: '整台机器共用的开关（回收站保留天数、备份份数与频率等），只有系统管理员能改。' },
+  { key: 'ops/audit', label: '审计日志', short: '审计日志', section: 'ops', icon: '🧾', view: 'audit', slot: 'audit', entryOf: 'audit', implemented: true, primary: true,
+    hint: '谁在什么时候做了什么，一条条记下来，只能追加不能改 —— 出了问题靠它追溯。' },
   /* G13 状态看板：系统级任务进度/失败重试界面，本插件自渲染（builtin: status）。
    * 数据源 = I4（ctx.ledger.progress/listIncomplete/replayPlan），job_id 仅作关联键。
    *
    * `systemOnly`：三级权限映射表把「状态看板」列为 🔴系统级（仅超管）。后端
    * privhub-status-board 已把门槛收紧到 sys_admin；这里同步在**前端导航**上隐藏，
    * 否则项目管理员会看到一个点进去必然 403 的入口。`adminOnly` 保留以兼容旧判据。 */
-  { key: 'ops/status', label: '状态看板', short: '状态看板', section: 'ops', icon: '📶', view: '', builtin: 'status', adminOnly: true, systemOnly: true },
+  { key: 'ops/status', label: '状态看板', short: '状态看板', section: 'ops', icon: '📶', view: '', builtin: 'status', adminOnly: true, systemOnly: true,
+    hint: '看后台长任务跑到哪了、失败了几条，必要时重试 —— 搬移/扫描/建索引这类慢活都在这里排队。' },
   /* Webhook 订阅：视图与 slot 都由 privhub-webhook 插件声明（本文件不认识插件 id，
    * 只认这个名字；插件没装载时该条目自动显示「未安装」而不是点开空白）。 */
-  { key: 'webhook', label: 'Webhook 订阅', short: 'Webhook', section: 'ops', icon: '🪝', view: 'admin-webhook', slot: 'admin-webhook', entryOf: 'admin-webhook', implemented: true },
-  /* 系统更新：视图与 slot 由 privhub-update 声明；蓝绿部署下可用，直连模式显示说明。 */
-  { key: 'ops/update', label: '系统更新', short: '系统更新', section: 'ops', icon: '⬆️', view: 'admin-update', slot: 'admin-update', entryOf: 'admin-update', implemented: true },
-  { key: 'ops/backup', label: '自动备份', short: '自动备份', section: 'ops', icon: '💾', view: '', builtin: 'backup', adminOnly: true },
+  { key: 'webhook', label: 'Webhook 订阅', short: 'Webhook', section: 'ops', icon: '🪝', view: 'admin-webhook', slot: 'admin-webhook', entryOf: 'admin-webhook', implemented: true,
+    hint: '系统里发生事情（上传、删除、改设置）时自动通知你自己的其它程序，不用轮询。' },
+  /* 系统更新（2026-12-08 UI 重排 v1 第 3 点）：原独立「系统更新」页并入系统运维分区，
+   * 侧栏不再单列（hidden），入口从「存储中心 → 卷与水位」顶部的更新摘要卡进入。
+   * 路由 key / slot 全部保留，旧 hash 仍可打开同一面板（不 404）。 */
+  { key: 'ops/update', label: '系统更新', short: '系统更新', section: 'ops', icon: '⬆️', view: 'admin-update', slot: 'admin-update', entryOf: 'admin-update', implemented: true, hidden: true,
+    hint: '检查有没有新版本、一键热更新（更新失败会自动退回旧版本），也可以手动回滚。' },
+  /* 自动备份：原为低频项（「更多」里）。「系统设置」撤出侧栏后，运维组常用项少了一个，
+   * 这里把它提为常用项 —— 它正是第 5 点样板的那个功能，管理员进来常要看。 */
+  { key: 'ops/backup', label: '自动备份', short: '自动备份', section: 'ops', icon: '💾', view: '', builtin: 'backup', adminOnly: true, primary: true,
+    hint: '定时把整个文件库做成版本快照，默认每小时一次，保留最近 30 份，误删可恢复。' },
   /* 存储卷管理：多盘挂载 / 容量水位 / 热冷分层搬移。
    *
    * 为什么单独一页而不是塞进「存储迁移」：两者解决的问题不同 ——
@@ -85,20 +121,26 @@ const ROUTES = [
    *   ③ 数据怎么搬：老库迁移 + 冷热搬移
    * 这样用户在一页里就能回答「我的数据在哪、是不是加密的、要不要搬」，
    * 而不是在两个页面之间来回对照（原先正是最容易配错的地方）。 */
-  /* 存储迁移已并入 ops/storage（第 ③ 段）。保留这个 key 作为跳转别名，
-   * 避免旧书签/旧链接 404；它指向同一页。 */
-  { key: 'ops/migrate', label: '存储迁移', short: '存储迁移', section: 'ops', icon: '📦', view: '', builtin: 'storage', adminOnly: true, hidden: true },
+  /* 存储迁移已并入存储中心「迁移」标签（原 ops/storeops 面板内嵌）。
+   * 保留这个 key 作为跳转别名，避免旧书签/旧链接 404；tab 让它落到「迁移」标签。 */
+  { key: 'ops/migrate', label: '存储迁移', short: '存储迁移', section: 'ops', icon: '📦', view: '', builtin: 'storagecenter', tab: 'migrate', adminOnly: true, hidden: true,
+    hint: '把老库里的文件搬进新的存储布局，换盘、转明文/密文都在这里做。' },
   /* 系统自检（v6 改造）：扁平存储把「文件在哪」搬进了主索引，索引与磁盘
    * 可能不一致而两边单独看都正常。这一页主动扫出这类不一致并能一键修复，
    * 让问题在程序内被发现，而不是等用户点到那个具体文件才报错。 */
   /* 存储运维（超管）：全库扫描登记与物理搬移（含个人空间）。
    * 视图与 slot 由 privhub-store-ops 声明（client-only 插件，v2 存储重构阶段 3）；
-   * 入口 capFeature=admin.storage（minRole=system_admin）过滤，插件未装载显示「未安装」。 */
-  { key: 'ops/storeops', label: '存储运维（超管）', short: '存储运维', section: 'ops', icon: '🧬', view: 'admin-storeops', slot: 'admin-storeops', entryOf: 'admin-storeops', implemented: true },
-  { key: 'ops/doctor', label: '系统自检', short: '自检', section: 'ops', icon: '🩺', view: '', builtin: 'doctor', adminOnly: true },
-  /* G16 槽位裁剪：水印入口废弃——概览卡直达按钮已撤下，侧栏仍保留但标记 deprecated
-   * （tests/admin-console.mjs 断言该条必须在册且 available，故不能用 hidden）。 */
-  { key: 'ops/watermark', label: '水印配置', short: '水印配置', section: 'ops', icon: '💧', view: '', builtin: 'watermark', adminOnly: true, deprecated: true, deprecatedReason: '水印功能已停用，旧链接保留仅作兼容；当前没有可用的水印配置。' },
+   * 入口 capFeature=admin.storage（minRole=system_admin）过滤，插件未装载显示「未安装」。
+   * 2026-12-08 UI 重排 v1：侧栏不再单列（hidden），面板内嵌进存储中心「迁移」标签；
+   * 路由 key / slot / entryOf 全部保留（storeops-panel-verify 静态契约仍成立）。 */
+  { key: 'ops/storeops', label: '存储运维（超管）', short: '存储运维', section: 'ops', icon: '🧬', view: 'admin-storeops', slot: 'admin-storeops', entryOf: 'admin-storeops', implemented: true, hidden: true,
+    hint: '全库扫描登记与物理搬移（含个人空间），只有系统管理员能用。' },
+  { key: 'ops/doctor', label: '系统自检', short: '自检', section: 'ops', icon: '🩺', view: '', builtin: 'storagecenter', tab: 'doctor', adminOnly: true, hidden: true,
+    hint: '主动扫一遍「索引说有的文件，磁盘上还在不在」，能修的给一键修复。' },
+  /* G16 槽位裁剪：水印入口废弃 —— 2026-12-08 UI 重排 v1 第 4 点：直接从菜单移除。
+   * 面板组件与路由全部保留（旧链接兼容，不 404），只是不再出现在侧栏。 */
+  { key: 'ops/watermark', label: '水印配置', short: '水印配置', section: 'ops', icon: '💧', view: '', builtin: 'watermark', adminOnly: true, hidden: true, deprecated: true, deprecatedReason: '水印功能已停用，旧链接保留仅作兼容；当前没有可用的水印配置。',
+    hint: '截图溯源水印（当前已停用，保留入口仅作兼容）。' },
 ]
 
 /** key → 条目。 */
@@ -122,7 +164,7 @@ const SEARCH_ALIASES = {
   'content/templates': '模板 模版 template muban mb',
   'content/publish': '发布 链接 分享 外链 publish fabu fb',
   'content/trash': '回收站 删除 恢复 清理 trash huishouzhan hsz',
-  'ops/storage': '存储 卷 磁盘 迁移 加密 明文 库 storage cunchu cc',
+  'ops/storage': '存储 存储中心 卷 水位 磁盘 迁移 索引 索引运维 建表 哈希 加密 明文 库 storage cunchu cc suoyin sy',
   'ops/settings': '设置 配置 系统 settings shezhi sz',
   'ops/audit': '审计 日志 记录 追溯 audit shenji sj',
   'ops/status': '状态看板 任务进度 失败 重试 运行中 job status zhuangtai',

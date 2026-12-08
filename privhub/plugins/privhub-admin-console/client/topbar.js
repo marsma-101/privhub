@@ -88,6 +88,20 @@ const AdminTopbar = {
     backToFiles() { this.$emit('back') },
     refresh() { this.$emit('refresh') },
     showHelp() { this.$emit('help') },
+    /**
+     * 「设置」入口（2026-12-08 系统运维 UI 重排 v1 第 2 点）。
+     *
+     * 管理台内原来有一个重复的「系统设置」侧栏项，它挂的其实就是骨架的 settings
+     * 面板（与全局 ⚙ 设置同一个组件）—— 同一个界面在菜单里出现两次。现在侧栏项
+     * 撤掉（routes.js 里 hidden），设置统一从**管理台外面的全局设置**进：
+     * 这里放一个常驻按钮，点它直接打开那个外部设置面板（管理员页签里有系统设置）。
+     * 骨架未提供 openSettings 时（旧骨架）退化为顶栏提示，不白点。
+     */
+    openExternalSettings() {
+      const P = window.PrivHub
+      if (P && typeof P.openSettings === 'function') { P.openSettings(); return }
+      P && P.toast && P.toast('当前骨架未提供设置入口，请在左侧「设置」中打开', 'warn')
+    },
 
     /* ---- 搜索：实体取数（防抖 + 竞态保护 + 失败静默降级） ---- */
     scheduleEntities() {
@@ -200,6 +214,14 @@ const AdminTopbar = {
       </form>
 
       <div class="ad-topbar-right">
+        <!-- 设置入口（第 2 点）：管理台内不再重复一个「系统设置」菜单项，
+             设置统一走这个按钮 → 外部（全局）设置面板。 -->
+        <button
+          class="ad-iconbtn ad-settings-btn"
+          title="系统设置（在外部设置面板里，管理员可改全局策略）"
+          aria-label="打开系统设置"
+          @click="openExternalSettings"
+        >⚙</button>
         <button class="ad-iconbtn ad-help-btn" title="怎么用管理控制台（30 秒上手）" aria-label="使用帮助" @click="showHelp">?</button>
         <button class="ad-iconbtn" title="重新加载当前页数据" aria-label="刷新当前页" @click="refresh">↻</button>
         <button class="ad-btn ad-btn-sm ad-back-btn" title="返回文件浏览（下次进入会回到当前位置）" @click="backToFiles">← 返回文件</button>

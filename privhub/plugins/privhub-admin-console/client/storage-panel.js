@@ -1,5 +1,5 @@
 /**
- * 存储卷面板（管理控制台「系统运维 → 存储卷」）
+ * 存储卷面板 —— 存储中心「卷与水位」标签的内容（2026-12-08 重排后）
  *
  * ## 这个页面解决什么
  *
@@ -8,11 +8,20 @@
  *
  * > 一块物理硬盘做主盘存数据，一块 SSD 做快速下载，空闲时把内容移到主盘。
  *
- * 所以这个页面做四件事：
+ * 所以这个标签回答三件事：
  *   1. **挂载**：加号 + 输入框，填本地盘符路径或网络路径（UNC），可挂多个。
  *   2. **容量**：每块盘显示总/已用/剩余，低于水位标红。
  *   3. **分工**：给每个卷标「热卷 / 冷卷 / 通用卷」，决定写入优先与搬移方向。
- *   4. **搬移**：显示热卷上还有多少待搬，可手动触发一轮。
+ *
+ * ## 与旧版的关系（2026-12-08 系统运维 UI 重排 v1）
+ *
+ * 旧版这里是独立一页，页内还有 3 个二级标签（总览 / 加密形态 / 搬迁与整理），
+ * 与「存储运维（超管）」「存储迁移」「系统自检」三页并列 —— 一个系统运维分区
+ * 摊了 5 个入口，主人说「乱」。现在它们合并成**一个存储中心主页面 + 4 个标签**
+ * （卷与水位 / 迁移 / 索引运维 / 自检），本文件只剩「卷与水位」这一段：
+ *   · 二级标签去掉（不再有页内页）；
+ *   · 「搬迁与整理」整段移到「迁移」标签（storage-center.js）；
+ *   · 热/冷分层搬移也随之下移（它属于「搬」，不属于「看水位」）。
  *
  * ## 前端不做任何策略判断
  *
@@ -68,6 +77,11 @@ export function fmtBytes(n) {
 export const StoragePanel = {
   name: 'admin-storage-panel',
   components: { AdminSkeleton, AdminErrorState, AdminEmptyState },
+  emits: ['go-tab'],
+  props: {
+    /** 外壳的刷新令牌（顶栏 ↻）：变化即重新拉取。 */
+    reloadToken: { type: Number, default: 0 },
+  },
   data() {
     return {
       loading: true,
@@ -89,7 +103,8 @@ export const StoragePanel = {
       plainSaving: false,
       /* 2026-11-17 重设计：三段式标签页。默认停在「总览」，
        * 因为大多数人进来只想看「我的数据在哪、多大、有没有问题」。 */
-      tab: 'overview',
+      /* 2026-12-08 UI 重排：页内二级标签已取消（改为存储中心主页面下的 4 个一级标签），
+       * 本组件只负责「卷与水位」这一段。 */
       /* 缺陷 2.3：系统数据明文清单（GET /storage/plaintext）。
        * null = 尚未取到；接口失败也保持 null（不猜）。 */
       plainFiles: null,
@@ -102,14 +117,6 @@ export const StoragePanel = {
   },
   computed: {
     volumes() { return (this.data && this.data.volumes) || [] },
-    /** 三段式标签（2026-11-17 重设计）。 */
-    tabs() {
-      return [
-        { id: 'overview', icon: '💾', label: '总览' },
-        { id: 'form', icon: '🔐', label: '加密形态' },
-        { id: 'relocate', icon: '🚚', label: '搬迁与整理' },
-      ]
-    },
     /** 全部卷的文件数与字节数合计（顶部摘要用）。 */
     totalFiles() {
       return this.volumes.reduce((a, v) => a + (Number(v.files) || 0), 0)
@@ -183,6 +190,11 @@ export const StoragePanel = {
     },
   },
   mounted() { void this.load(); void this.loadPlain() },
+  watch: {
+    /* 顶栏 ↻：外壳把 reloadToken +1 并重挂本组件；这里再兜一道，
+     * 组件被复用时也能真的重拉（不靠「重挂」这一条路径）。 */
+    reloadToken() { void this.load(); void this.loadPlain() },
+  },
   methods: {
     fmt: fmtBytes,
     /** 缺陷 2.3：拉取系统数据明文清单（GET /storage/plaintext）。失败保持 null，不猜。
@@ -378,7 +390,7 @@ export const StoragePanel = {
     },
   },
   template: `
-    <div class="ad-page st-page">
+    <div class="st-page">
       <AdminSkeleton v-if="loading" :rows="4"></AdminSkeleton>
       <AdminErrorState v-else-if="error" :message="error" @retry="load"></AdminErrorState>
       <template v-else>
@@ -404,7 +416,7 @@ export const StoragePanel = {
             </div>
           </div>
           <div class="st-hero-acts">
-            <button v-if="!separated" class="ad-btn ad-btn-sm" @click="tab = 'relocate'">去分离 →</button>
+            <button v-if="!separated" class="ad-btn ad-btn-sm" @click="$emit('go-tab', 'migrate')">去分离 →</button>
           </div>
         </div>
 
@@ -419,30 +431,16 @@ export const StoragePanel = {
           <div class="ad-dim" style="margin-top:4px">{{ defaultLooksWrong }}</div>
         </div>
 
-        <!-- 三段式标签页 -->
-        <div class="st-tabs" role="tablist">
-          <button
-            v-for="t in tabs" :key="t.id"
-            class="st-tab" :class="{ on: tab === t.id }"
-            role="tab" :aria-selected="tab === t.id ? 'true' : 'false'"
-            @click="tab = t.id"
-          >
-            <span class="st-tab-ic">{{ t.icon }}</span>
-            <span class="st-tab-tx">{{ t.label }}</span>
-          </button>
-        </div>
-
-        <!-- ① 总览 -->
-        <template v-if="tab === 'overview'">
-          <div class="ad-section-card">
-            <div class="ad-section-card-head">
-              <span class="ad-section-card-title">💾 存储卷</span>
-              <div class="ad-actions">
-                <button class="ad-btn ad-btn-primary ad-btn-sm" @click="showForm = !showForm">
-                  {{ showForm ? '取消' : '＋ 挂载新卷' }}
-                </button>
-              </div>
+        <!-- 卷与水位：卷列表 + 容量水位（原「总览」标签） -->
+        <div class="ad-section-card">
+          <div class="ad-section-card-head">
+            <span class="ad-section-card-title">💾 存储卷</span>
+            <div class="ad-actions">
+              <button class="ad-btn ad-btn-primary ad-btn-sm" @click="showForm = !showForm">
+                {{ showForm ? '取消' : '＋ 挂载新卷' }}
+              </button>
             </div>
+          </div>
 
             <div v-if="showForm" class="st-form">
               <div style="display:flex;gap:8px;align-items:flex-start">
@@ -527,53 +525,38 @@ export const StoragePanel = {
 
             <AdminEmptyState v-if="!volumes.length"
               message="还没有挂载任何存储卷 —— 当前所有文件都在默认库根里。"></AdminEmptyState>
+        </div>
+
+        <!-- 加密形态（原二级标签「加密形态」并入本标签：它回答的是「这些字节长什么样」，
+             与「在哪块盘上」是同一层问题，不该再分一页） -->
+        <div class="ad-section-card" style="margin-top:14px">
+          <div class="ad-section-card-head">
+            <span class="ad-section-card-title">🔐 加密形态</span>
+            <span class="ad-chip" :class="plainLib ? 'ad-chip-warn' : ''">
+              {{ plainLib === null ? '未知' : (plainLib ? '明文落盘' : '加密落盘') }}
+            </span>
           </div>
 
-          <details class="st-details">
-            <summary>库根位置与布局原理（技术细节）</summary>
-            <div class="st-details-body">
-              <div><strong>库根：</strong><code>{{ (def && def.path) || '—' }}</code></div>
-              <div style="margin-top:6px">
-                由系统自动解析（<code>PRIVHUB_DATA_FILES</code> → <code>config/store.json</code> → 默认），无需手工挂载。
-              </div>
-              <div style="margin-top:6px">
-                <strong>物理布局：</strong>程序把字节平铺存在 <code>&lt;卷根&gt;/.pool/&lt;内部ID&gt;</code>（磁盘上不会有用户可控路径，安全）；
-                <code>&lt;卷根&gt;/.library-view/&lt;项目&gt;/&lt;原文件名&gt;</code> 是给你按原名查看的硬链接（不占额外空间）。
-              </div>
-            </div>
-          </details>
-        </template>
-
-        <!-- ② 加密形态 -->
-        <template v-else-if="tab === 'form'">
-          <div class="ad-section-card">
-            <div class="ad-section-card-head">
-              <span class="ad-section-card-title">🔐 加密形态</span>
-              <span class="ad-chip" :class="plainLib ? 'ad-chip-warn' : ''">
-                {{ plainLib === null ? '未知' : (plainLib ? '明文落盘' : '加密落盘') }}
+          <div v-if="plainLib === null" class="ad-dim">读取设置失败，无法判断当前形态。</div>
+          <template v-else>
+            <div style="margin-bottom:10px">
+              <strong>{{ plainLib ? '当前是「明文」模式' : '当前是「加密」模式' }}</strong>
+              <span class="ad-dim">
+                —— {{ plainLib
+                  ? '用户文件以原样存在磁盘上（可直读，性能最好）；系统数据仍加密。'
+                  : '用户文件以密文存在磁盘上（每个字节都要服务端解密，无法直读）。' }}
               </span>
             </div>
 
-            <div v-if="plainLib === null" class="ad-dim">读取设置失败，无法判断当前形态。</div>
-            <template v-else>
-              <div style="margin-bottom:10px">
-                <strong>{{ plainLib ? '当前是「明文」模式' : '当前是「加密」模式' }}</strong>
-                <span class="ad-dim">
-                  —— {{ plainLib
-                    ? '用户文件以原样存在磁盘上（可直读，性能最好）；系统数据仍加密。'
-                    : '用户文件以密文存在磁盘上（每个字节都要服务端解密，无法直读）。' }}
-                </span>
-              </div>
-
-              <label class="st-switch">
-                <input type="checkbox" :checked="plainLib" :disabled="plainBusy" @change="togglePlain($event)" />
-                <span>用户文件以明文保存（关闭 = 加密）</span>
-              </label>
-              <div class="ad-dim" style="margin-top:8px;line-height:1.7">
-                ⚠ 改动<strong>需要重启服务</strong>才生效，且<strong>只影响新写入</strong>的文件；
-                已有文件形态不变，仍可正常读取。
-              </div>
-              <div v-if="plainSaving" class="ad-dim" style="margin-top:6px;color:var(--admin-warn, var(--warn))">已保存，重启后生效</div>
+            <label class="st-switch">
+              <input type="checkbox" :checked="plainLib" :disabled="plainBusy" @change="togglePlain($event)" />
+              <span>用户文件以明文保存（关闭 = 加密）</span>
+            </label>
+            <div class="ad-dim" style="margin-top:8px;line-height:1.7">
+              ⚠ 改动<strong>需要重启服务</strong>才生效，且<strong>只影响新写入</strong>的文件；
+              已有文件形态不变，仍可正常读取。
+            </div>
+            <div v-if="plainSaving" class="ad-dim" style="margin-top:6px;color:var(--admin-warn, var(--warn))">已保存，重启后生效</div>
 
               <details class="st-details" style="margin-top:12px">
                 <summary>三类数据分别是什么形态？</summary>
@@ -641,54 +624,50 @@ export const StoragePanel = {
               </div>
             </template>
           </div>
-        </template>
 
-        <!-- ③ 搬迁与整理（2026-11-24 双轨合一：库搬迁/老库迁移已并入
-             『存储运维（超管）』页 —— 扫描建库 + 全库搬移同一处） -->
-        <template v-else-if="tab === 'relocate'">
-          <div class="ad-section-card">
-            <div class="ad-section-card-head">
-              <span class="ad-section-card-title">🧬 存储搬迁已统一入口</span>
-              <span class="ad-chip">已合并</span>
-            </div>
-            <div class="ad-dim" style="line-height:1.8">
-              全量扫描建库与全库搬移（换盘 / 转明文 / 转密文 / 收敛进池）已统一到
-              控制台侧栏的<strong>『存储运维（超管）』</strong>页。
-              外部老库目录里的旧文件也在那里：扫描登记后搬移会自动收敛进池。
-            </div>
-            <div class="ad-hint-block" style="margin-top:10px">
-              入口：管理控制台 → 系统运维 → <strong>存储运维（超管）</strong>。
-              分层搬移（热卷 → 冷卷）仍在本页下方（它是自动任务，与全库搬移职责不同）。
-            </div>
-          </div>
-
+          <!-- 库根位置与布局原理（技术细节）：收在折叠区，默认不占视线 -->
           <details class="st-details">
-            <summary>分层搬移（热卷 → 冷卷）—— 已{{ tieringEnabled ? '开启' : '关闭' }}</summary>
+            <summary>库根位置与布局原理（技术细节）</summary>
             <div class="st-details-body">
-              <div class="ad-dim" style="line-height:1.8">
-                上传先落<strong>热卷</strong>，立刻可用；空闲时自动搬到<strong>冷卷</strong>，
-                并更新索引位置 —— 路径和链接都不变。<br />
-                搬移是「复制 → 校验 → 改索引 → 删源」，中断不丢数据。
+              <div><strong>库根：</strong><code>{{ (def && def.path) || '—' }}</code></div>
+              <div style="margin-top:6px">
+                由系统自动解析（<code>PRIVHUB_DATA_FILES</code> → <code>config/store.json</code> → 默认），无需手工挂载。
               </div>
-              <div style="margin-top:8px" class="ad-dim">
-                <template v-if="hotPending.files > 0">
-                  热卷上还有 <strong>{{ hotPending.files }}</strong> 个文件（{{ fmt(hotPending.bytes) }}）待搬移。
-                </template>
-                <template v-else>热卷目前是空的（正常状态）。</template>
-                <span v-if="!hasCold"> 但没有可写的冷卷，暂时搬不了。</span>
+              <div style="margin-top:6px">
+                <strong>物理布局：</strong>程序把字节平铺存在 <code>&lt;卷根&gt;/.pool/&lt;内部ID&gt;</code>（磁盘上不会有用户可控路径，安全）；
+                <code>&lt;卷根&gt;/.library-view/&lt;项目&gt;/&lt;原文件名&gt;</code> 是给你按原名查看的硬链接（不占额外空间）。
               </div>
-              <div class="ad-actions" style="margin-top:10px">
-                <button class="ad-btn ad-btn-sm" :disabled="busy === 'tier' || !canTier" @click="tieringNow">
-                  {{ busy === 'tier' ? '搬移中…' : '立即搬移一轮' }}
-                </button>
-                <button class="ad-btn ad-btn-sm" @click="toggleTiering">
-                  {{ tieringEnabled ? '关闭自动搬移' : '开启自动搬移' }}
-                </button>
-              </div>
-              <div v-if="busyServer" class="ad-dim" style="margin-top:6px">⏳ 正在搬移中…</div>
             </div>
           </details>
-        </template>
+
+        <!-- 分层搬移（热卷 → 冷卷）：它是「卷角色」的自动行为，留在本标签；
+             全库扫描/物理搬移（换盘、转明文/密文）在「迁移」标签。 -->
+        <details class="st-details">
+          <summary>分层搬移（热卷 → 冷卷）—— 已{{ tieringEnabled ? '开启' : '关闭' }}</summary>
+          <div class="st-details-body">
+            <div class="ad-dim" style="line-height:1.8">
+              上传先落<strong>热卷</strong>，立刻可用；空闲时自动搬到<strong>冷卷</strong>，
+              并更新索引位置 —— 路径和链接都不变。<br />
+              搬移是「复制 → 校验 → 改索引 → 删源」，中断不丢数据。
+            </div>
+            <div style="margin-top:8px" class="ad-dim">
+              <template v-if="hotPending.files > 0">
+                热卷上还有 <strong>{{ hotPending.files }}</strong> 个文件（{{ fmt(hotPending.bytes) }}）待搬移。
+              </template>
+              <template v-else>热卷目前是空的（正常状态）。</template>
+              <span v-if="!hasCold"> 但没有可写的冷卷，暂时搬不了。</span>
+            </div>
+            <div class="ad-actions" style="margin-top:10px">
+              <button class="ad-btn ad-btn-sm" :disabled="busy === 'tier' || !canTier" @click="tieringNow">
+                {{ busy === 'tier' ? '搬移中…' : '立即搬移一轮' }}
+              </button>
+              <button class="ad-btn ad-btn-sm" @click="toggleTiering">
+                {{ tieringEnabled ? '关闭自动搬移' : '开启自动搬移' }}
+              </button>
+            </div>
+            <div v-if="busyServer" class="ad-dim" style="margin-top:6px">⏳ 正在搬移中…</div>
+          </div>
+        </details>
       </template>
     </div>
   `,

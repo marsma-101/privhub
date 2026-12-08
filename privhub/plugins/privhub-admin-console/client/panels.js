@@ -193,10 +193,11 @@ const OverviewPanel = {
         {
           key: 'ops', target: 'ops/storage', icon: '⚙️', label: '系统运维',
           count: volList ? volList.length : null, unit: '个存储卷',
-          desc: '存储 · 迁移 · 更新 · 自检',
+          desc: '存储中心 · 备份 · 状态 · 审计',
           volFiles,
-          /* G16 槽位裁剪：水印入口已废弃，从概览直达按钮撤下。 */
-          also: [['ops/storage', '存储'], ['ops/doctor', '系统自检']],
+          /* 2026-12-08 系统运维 UI 重排 v1：水印入口已移除（不再给直达按钮）；
+           * 存储四页合并为「存储中心」主页面，直达按钮指向它（卡内也保留自检）。 */
+          also: [['ops/storage', '存储中心'], ['ops/backup', '自动备份']],
         },
         {
           key: 'audit', target: 'ops/audit', icon: '🧾', label: '审计日志',
@@ -898,6 +899,11 @@ const WatermarkPanel = {
 const DoctorPanel = {
   name: 'admin-doctor-panel',
   components: { AdminSkeleton, AdminErrorState, AdminEmptyState },
+  props: {
+    /* 2026-12-08：本面板现在内嵌在「存储中心 → 自检」标签里，
+     * 顶栏 ↻ 的刷新令牌要能真的触发重扫（而不是只重挂）。 */
+    reloadToken: { type: Number, default: 0 },
+  },
   data() {
     return {
       loading: true,
@@ -978,6 +984,10 @@ const DoctorPanel = {
     },
   },
   mounted() { void this.run() },
+  watch: {
+    /* 顶栏 ↻：内嵌在存储中心标签里时组件不会重挂，靠令牌触发重扫。 */
+    reloadToken() { void this.run() },
+  },
   template: `
     <div class="ad-panel">
       <div class="ad-section-card">

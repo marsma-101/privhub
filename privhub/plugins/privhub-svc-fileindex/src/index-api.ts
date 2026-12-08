@@ -335,7 +335,11 @@ export class I3IndexApi {
     if (taken) return fail('E_NAME_TAKEN', '新物理名已被占用，请换名重试')
     const before = { volume_id: e.volumeId, physical_name: e.physical_name ?? e.physicalId }
     this.bridge.bridgeMutate(e.id, (x) => {
-      x.volumeId = input.volume_id
+      /* 空串 = 默认卷（与 createFile「默认卷留空」口径一致）：写空串会让
+       * `(e.volumeId ?? null) === null` 的默认卷判据失效（storeinfo/entries 按卷
+       * 过滤时该条目会凭空消失，实测）。默认卷一律 delete 该列。 */
+      if (input.volume_id === '') delete x.volumeId
+      else x.volumeId = input.volume_id
       x.physical_name = input.physical_name
       x.physical_path = input.physical_name
       x.physicalId = input.physical_name.replace(/\.enc$/, '').replace(/\.[^.]+$/, '')
