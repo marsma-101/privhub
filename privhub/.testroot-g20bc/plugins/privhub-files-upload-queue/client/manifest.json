@@ -1,8 +1,0 @@
-{
-  "id": "privhub-files-upload-queue",
-  "title": "上传队列",
-  "icon": "📥",
-  "description": "上传进度队列（B12）：底部抽屉，逐条进度/失败重试",
-  "_g1_note": "批次4：upload-queue slot 已并入 privhub-files-explorer-v3/client/g1upload.js，本插件不再挂载",
-  "slots": []
-}

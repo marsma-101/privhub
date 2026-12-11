@@ -1,9 +1,0 @@
-cc 插件研究完了，技能已写成并生效（渐进式披露，三层结构）：
-
-· 入口 SKILL.md：三条铁律（权限只能改 provider 配置、工具传参没用 / 一次性不可续接 / cwd 圈范围）+ 何时用 cc 的决策表 + 用法模板 + 五种权限模式 + 排障索引。
-· references/config-and-mechanism.md：配置字段全表、模型/环境（凭据怎么给）、的一次性机制、失败诊断、与 codex/fork/命令行 claude 的区别——全部基于源码，不是记忆。
-· references/troubleshooting.md：按症状查——只读锁死、不可续接、工具不出现、失败诊断怎么读、放着不返回、放权了还写不了。
-
-这次踩的坑（权限在配置、工具传参无效、一次性、要重启才生效）都写进去了，以后直接查这个技能就能解决，不用再摸索。技能目录：C:\Users\Administrator\.agents\skills\dsh-cc-subagent。
-
-审计 cc 还在跑，等它停了我提醒你重启。

@@ -1,8 +1,0 @@
-{
-  "name": "privhub-g20-migration",
-  "version": "1.1.0",
-  "private": true,
-  "type": "module",
-  "description": "G20 闲时渐进迁移：A 只读扫描（老命名未入库/PHENC1 加密/非平层路径三类候选）+ B 单文件收编原子（幂等/持久化 state/失败重试）+ C 闲时调度与三重背压（受控回调，不自建僵死循环）",
-  "main": "src/index.ts"
-}

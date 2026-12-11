@@ -1,5 +1,0 @@
-# privhub-breadcrumb bundle patch：G19 路径导航由 L3 自动发现装配（src/index.ts 存在即被发现）
-# 该文件保留给 bundle 场景；本插件只读展示+导航，不改数据，无数据路径配置。
-- insert:
-    - id: privhub-breadcrumb
-      name: privhub-breadcrumb

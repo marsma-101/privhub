@@ -1,3 +1,0 @@
-[storage] 文件库明文模式已开启：G:\program\dsh-SQL\privhub\tests\.lead-g20att-verify\data-files 下的用户文件**不再加密**（系统 JSON 与审计块仍加密）。确认这是预期配置。
-[fileindex] 降级分支的 MIME 映射与 core 扩展名集合不一致：缺 []；多 [md, markdown, txt, log, csv, gz]（只有降级分支受影响，直读不受影响）
-[store-check] 警告：库根内未抽样到密文文件（可能是明文旧库，或库为空）

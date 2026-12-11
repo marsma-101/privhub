@@ -1,5 +1,0 @@
-回归修复那份 cc 结果回来了，如实汇报：它被会话的只读权限锁死了——Bash/PowerShell 跑 node、Edit/Write 全被拒，所以跑基线、改测试、写报告三件都没执行。不是它干得不行，是没给写权限。这部分我可以用我自己的工具（不受那个限制）来落地。
-
-但它只读静态诊断挖出两个有价值的东西：①确认了一批静态测试崩在引用已归档插件路径（frontend-templates/integrity/model-parsing 等），还额外找到 rag-resilience、layer-nav 两处真实测试脚本 bug；②发现一个疑似产品真 bug：privhub-files-office 插件 inject 了 office 服务，但提供该服务的 svc-office 已被归档（蓝图砍掉 Office），main.ts 也没有兼容 shim——这可能导致整个 Office 插件不激活。这条我已核实源码属实，但会不会真的导致插件不激活，要实际跑起来验证才算数，我会让阿测去测。
-
-第一期审计那份 cc 还在跑。等它回来一起给你汇总。你要是希望回归修复也交给 cc 干，我可以把它放进有写权限的会话重派；否则我直接用我的工具修。
