@@ -6,8 +6,9 @@
 
 import { Context } from '@deepseek-ai/cordis'
 import { readdir, readFile, realpath } from 'node:fs/promises'
-import { join, sep } from 'node:path'
-import { existsSync } from 'node:fs'
+import { join, sep, dirname } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tokenOf } from '../../privhub-core/src/index'
 /* ── 2026-11-24 C 项家族合并：shell 子插件（favorites / recent / settings）并入骨架 ──
@@ -48,6 +49,38 @@ const dataRootDir = process.env.PRIVHUB_DATA_ROOT?.trim() || rootDir
 /** 文件库根可独立配置（GitHub issue #2 / REQ-1）。 */
 const dataFilesDir = process.env.PRIVHUB_DATA_FILES?.trim() || join(dataRootDir, 'data-files')
 
+/**
+ * 2026-12-09 提速（A4）：插件静态 URL 带**发布版本段**。
+ *
+ * 为什么：旧 URL `/privhub-plugins/<dir>/index.js` 与版本无关，nginx 只能写
+ * `Cache-Control: no-cache`（每次打开都重新问 71 个文件，实测 71.7% 是 304）。
+ * 把版本编进路径后，同一版本的 URL 是稳定的，nginx 可以对它设
+ * `immutable` 长期缓存 → 重复打开 71 个请求 → 0；换版本 URL 自动变 → 一定取新。
+ *
+ * 相对 import（`./panel.js`）会**自动继承**版本段，所以插件模块内部无需改动。
+ * 取不到版本号时退回不带段的老形态（行为与改造前一致，不会断链）。
+ */
+function readReleaseVersion(): string {
+  /* 两个来源，与 core 的 JT-09 同口径：先看代码根（蓝绿部署下每个 release 自带
+   * package.json），取不到再回退到本模块所在的应用目录 —— 测试根 / 自定义
+   * PRIVHUB_ROOT 通常没有 package.json，只认代码根会让版本段在这两类环境里消失，
+   * 于是 A4 的缓存收益在 dev/3190 上永远验证不到。 */
+  const candidates = [
+    join(rootDir, 'package.json'),
+    join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'package.json'),
+  ]
+  for (const p of candidates) {
+    try {
+      const raw = JSON.parse(readFileSync(p, 'utf8')) as { version?: unknown }
+      const v = typeof raw.version === 'string' ? raw.version.trim() : ''
+      // 版本段只允许 [0-9A-Za-z._-]，与 nginx 的 location 正则、PLUGIN_NAME_RE 同口径
+      if (/^[0-9][0-9A-Za-z._-]*$/.test(v)) return v
+    } catch { /* 取不到就试下一个 */ }
+  }
+  return ''
+}
+const releaseVersion = readReleaseVersion()
+
 function json(res: ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body)
   res.writeHead(status, {
@@ -75,6 +108,11 @@ async function collectManifests(): Promise<ShellManifest[]> {
     try {
       const raw = JSON.parse(await readFile(mf, 'utf8')) as Partial<ShellManifest>
       if (!raw.id || !Array.isArray(raw.slots)) continue
+      /* 2026-12-09 提速（A3）：slots 为空的插件不返回给骨架。
+       * 骨架拿到 entry 就会 import 它，而空壳插件（如 upload / upload-queue，功能已并入
+       * files-explorer-v3）导入后一个槽都不注册 —— 白付 2 个请求 + 模块解析。
+       * 加这一行，以后所有空壳插件自动免疫；插件文件本身保留（integrity 仍按源码断言）。 */
+      if (raw.slots.length === 0) continue
       // A19：barItems view 冲突检测（view 决定图标栏点击分发，重复会被后者覆盖）
       for (const bi of raw.barItems ?? []) {
         const view = (bi as { view?: string }).view ?? bi.slot
@@ -88,7 +126,7 @@ async function collectManifests(): Promise<ShellManifest[]> {
         icon: raw.icon ?? '📦',
         description: raw.description,
         slots: raw.slots,
-        entry: `/privhub-plugins/${ent.name}/index.js`,
+        entry: `/privhub-plugins/${releaseVersion ? releaseVersion + '/' : ''}${ent.name}/index.js`,
         barItems: raw.barItems,
       })
     } catch { /* skip broken manifest */ }

@@ -47,7 +47,7 @@ import { join, resolve, sep } from 'node:path'
 import {
   emptyVolumeStore, normalizeVolumeStore, newVolumeId, defaultLabelFor,
   validateVolumeRoot, isWritable, pickWriteVolume, pickColdVolume,
-  selectTieringCandidates, worthTiering, layoutOf, tieredPathOf,
+  selectTieringCandidates, worthTiering, layoutOf, tieredPathOf, isBackupVolume,
   VOLUME_STORE_VERSION, VOLUME_ID_RE,
   type VolumeRecord, type VolumeStore, type VolumeStat, type VolumeView, type VolumeLayout,
 } from './volumes-core'
@@ -303,6 +303,10 @@ export class VolumeService extends Service {
 
   get tieringEnabled(): boolean { return this.store.tieringEnabled }
   get defaultVolumeId(): string | null { return this.store.defaultVolumeId }
+  /** 归属卷 id（热盘文件下沉目标 / 备份源）；null = 未配，沿用自选目标旧行为。 */
+  get homeVolumeId(): string | null { return this.store.homeVolumeId }
+  /** 分层最小字节门槛（缺省 0：小文件也搬）。 */
+  get minTieringBytes(): number { return this.store.minTieringBytes }
 
   /**
    * 全部物理根目录（默认库根 + 各卷根）。
@@ -623,6 +627,8 @@ export class VolumeService extends Service {
     note?: string
     /** 物理布局（规格书 v2）：flat（缺省）| tiered。 */
     layout?: 'flat' | 'tiered'
+    /** 用途标记（2026-12-10）：'backup' = 备份专用，不参与分层写入。 */
+    purpose?: 'backup'
   }): Promise<{ ok: true; volume: VolumeRecord } | { ok: false; error: string }> {
     await this.ready
     const root = String(input.root ?? '').trim()
@@ -649,6 +655,7 @@ export class VolumeService extends Service {
       highWatermark: Number.isFinite(hw) ? Math.max(1, Math.min(99, Math.round(hw))) : 10,
       enabled: true,
       ...(input.layout === 'tiered' || input.layout === 'flat' ? { layout: input.layout } : {}),
+      ...(input.purpose === 'backup' ? { purpose: 'backup' as const } : {}),
       createdAt: Date.now(),
       ...(input.note ? { note: String(input.note).slice(0, 200) } : {}),
     }
@@ -675,6 +682,8 @@ export class VolumeService extends Service {
      * 各自落盘时的布局解析（见 resolveEntryPhysical 的两段式判定），
      * 切换只影响**之后**落盘的新字节。 */
     layout?: 'flat' | 'tiered'
+    /** 用途标记（2026-12-10）：'backup' = 备份专用；null = 清除标记（普通卷）。 */
+    purpose?: 'backup' | null
   }): Promise<{ ok: true; volume: VolumeRecord } | { ok: false; error: string }> {
     await this.ready
     const v = this.store.volumes.find((x) => x.id === id)
@@ -689,6 +698,8 @@ export class VolumeService extends Service {
     }
     if (typeof patch.enabled === 'boolean') v.enabled = patch.enabled
     if (patch.layout === 'tiered' || patch.layout === 'flat') v.layout = patch.layout
+    if (patch.purpose === 'backup') v.purpose = 'backup'
+    else if (patch.purpose === null) delete v.purpose
     if (typeof patch.note === 'string') {
       const n = patch.note.trim().slice(0, 200)
       if (n === '') delete v.note
@@ -724,6 +735,7 @@ export class VolumeService extends Service {
     }
     const [removed] = this.store.volumes.splice(idx, 1)
     if (removed && this.store.defaultVolumeId === removed.id) this.store.defaultVolumeId = null
+    if (removed && this.store.homeVolumeId === removed.id) this.store.homeVolumeId = null
     await this.save()
     return { ok: true }
   }
@@ -774,6 +786,30 @@ export class VolumeService extends Service {
     this.store.defaultVolumeId = id
     await this.save()
     return { ok: true }
+  }
+
+  /**
+   * 设归属卷（热盘文件下沉目标 / 备份源）。`null` = 未配，回退自选目标。
+   * 备份专用卷不能当归属卷（它平时不读写）。
+   */
+  async setHome(id: string | null): Promise<{ ok: true } | { ok: false; error: string }> {
+    await this.ready
+    if (id !== null) {
+      const v = this.store.volumes.find((x) => x.id === id)
+      if (!v) return { ok: false, error: '卷不存在' }
+      if (isBackupVolume(v)) return { ok: false, error: '备份专用卷不能设为归属卷' }
+    }
+    this.store.homeVolumeId = id
+    await this.save()
+    return { ok: true }
+  }
+
+  /** 设分层最小字节门槛（>=0；缺省 0）。 */
+  async setMinTieringBytes(bytes: number): Promise<void> {
+    await this.ready
+    const n = Number(bytes)
+    this.store.minTieringBytes = Number.isFinite(n) && n > 0 ? Math.floor(n) : 0
+    await this.save()
   }
 
   /** 开/关分层搬移。 */
@@ -863,7 +899,7 @@ export class VolumeService extends Service {
     try {
       await this.ready
       for (const c of candidates) {
-        if (!worthTiering(c.size)) { out.skipped++; continue }
+        if (!worthTiering(c.size, this.store.minTieringBytes)) { out.skipped++; continue }
         const src = resolveSrc(c)
         if (!src) { out.skipped++; continue }
         if (!existsSync(src)) { out.skipped++; continue }

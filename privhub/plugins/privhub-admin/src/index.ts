@@ -361,6 +361,11 @@ export function apply(ctx: Context): void {
     if (!u) return
     if (!ctx.cap.can(u, 'admin.storage', 'write')) return json(res, 403, { ok: false, error: '仅管理员' })
     if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'method not allowed' })
+    /* 2026-12-10 P0 暗门 D3：全明文模式下后端一律拒绝"迁为密文"，防止把已迁明的
+     * 系统 JSON 又加密回去。410 Gone 表示这个操作在当前部署形态下不存在。 */
+    if ((ctx.storage as unknown as { plaintextAll?: boolean }).plaintextAll === true) {
+      return json(res, 410, { ok: false, error: '全明文模式已开启，不能迁移为密文（请关闭 PRIVHUB_PLAIN_ALL 后重启）' })
+    }
     if (!ctx.storage.active) return json(res, 400, { ok: false, error: '加密未启用（storage.enabled=false），迁移无意义' })
     /* 缺陷 3.1 之后扫描结果含 .bak/.tmp：迁移只针对真正的系统数据（kind=json）。
      * 给备份套一层加密只会造出 `*.bak.plain-*.bak` 套娃备份，tmp 该被清理而不是被加密

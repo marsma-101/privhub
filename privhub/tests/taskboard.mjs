@@ -31,7 +31,6 @@ export function build() {
   let admin = ''
   let user1 = ''
   let cardId = ''
-  let colB = ''
 
   s.test('未登录读看板 → 401', async () => {
     const r = await GET('/privhub/api/taskboard?project=' + encodeURIComponent(PROJECT))
@@ -186,44 +185,53 @@ export function build() {
     eq(r.status, 404, '不存在应 404')
   })
 
-  s.test('新建列成功', async () => {
+  /* 2026-12-11 蓝图对齐（前端显示篇 §3.7）：看板列 = 任务状态，固定四列
+   * （待办/进行中/待审核/已完成），不可增删；列只可改显示名与 WIP 上限。
+   * 旧版这里测的是「自定义列」（建/改/删列、卡片迁移、删到只剩一列）——
+   * 产品已明确返回「自定义列已废弃」，那 5 条断言测的是已删除的契约。
+   * 下面改为钉住本期真实行为：自定义列被拒 + 固定四列仍在 + WIP 仍生效。 */
+  s.test('自定义列已废弃：新建自定义列被拒（固定四列）', async () => {
     const r = await POST('/privhub/api/taskboard/columns', { token: admin, body: { project: PROJECT, title: '待验证' } })
-    ok(r.json && r.json.ok, '建列失败：' + r.text.slice(0, 120))
-    colB = r.json.column.id
+    eq(r.status, 400, '新建自定义列应 400（蓝图 §3.7 固定四列，看板列=任务状态）')
+    includes(r.text, '自定义列已废弃', '错误应说明自定义列已废弃')
   })
 
-  s.test('改列：重命名 + WIP 上限', async () => {
+  s.test('内置四列可改显示名 + WIP 上限（本期真实可改的列配置）', async () => {
     const r = await PATCH('/privhub/api/taskboard/columns', {
-      token: admin, body: { project: PROJECT, id: colB, title: '待验证-改', wipLimit: 1 },
+      token: admin, body: { project: PROJECT, id: 'col_doing', title: '进行中-改', wipLimit: 1 },
     })
     ok(r.json && r.json.ok, '改列失败：' + r.text.slice(0, 120))
     const g = await GET('/privhub/api/taskboard?project=' + encodeURIComponent(PROJECT), { token: admin })
-    const col = g.json.board.columns.find((c) => c.id === colB)
-    eq(col.title, '待验证-改', '列名已改')
+    eq(g.json.board.columns.length, 4, '改名/WIP 不增加列（固定四列）')
+    const col = g.json.board.columns.find((c) => c.id === 'col_doing')
+    eq(col.title, '进行中-改', '列名已改')
     eq(col.wipLimit, 1, 'WIP 上限已设')
   })
 
-  s.test('WIP 上限生效：超限建卡被拒', async () => {
-    const a = await POST('/privhub/api/taskboard/cards', { token: admin, body: { project: PROJECT, title: 'wip-1', columnId: colB } })
-    ok(a.json && a.json.ok, '第一张应成功')
-    const b = await POST('/privhub/api/taskboard/cards', { token: admin, body: { project: PROJECT, title: 'wip-2', columnId: colB } })
+  s.test('WIP 上限生效：超限建卡被拒（固定在建卡行校验）', async () => {
+    // col_doing 的 WIP=1；第一张进 col_doing 成功，第二张仍进 col_doing → 被 WIP 挡下。
+    // （测试主卡当前在 col_done，不占 col_doing 名额。）
+    const a = await POST('/privhub/api/taskboard/cards', { token: admin, body: { project: PROJECT, title: 'wip-1', columnId: 'col_doing' } })
+    ok(a.json && a.json.ok, '第一张应成功：' + a.text.slice(0, 120))
+    const b = await POST('/privhub/api/taskboard/cards', { token: admin, body: { project: PROJECT, title: 'wip-2', columnId: 'col_doing' } })
     eq(b.status, 400, '超过 WIP 上限应 400')
     includes(b.text, 'WIP', '错误应说明 WIP 上限')
   })
 
   s.test('非法 WIP 值被拒', async () => {
     const { req } = await import('./lib.mjs')
-    const r = await req('PATCH', '/privhub/api/taskboard/columns', { token: admin, body: { project: PROJECT, id: colB, wipLimit: 0 } })
+    const r = await req('PATCH', '/privhub/api/taskboard/columns', { token: admin, body: { project: PROJECT, id: 'col_doing', wipLimit: 0 } })
     eq(r.status, 400, 'WIP=0 应 400')
   })
 
-  s.test('删列：卡片迁移到首列（不丢卡）', async () => {
-    const r = await DEL('/privhub/api/taskboard/columns?project=' + encodeURIComponent(PROJECT) + '&id=' + encodeURIComponent(colB), { token: admin })
-    ok(r.json && r.json.ok, '删列失败：' + r.text.slice(0, 120))
+  s.test('固定四列不可删除：自定义列删除一律 400', async () => {
+    for (const id of ['col_todo', 'col_doing', 'col_review', 'col_done']) {
+      const r = await DEL('/privhub/api/taskboard/columns?project=' + encodeURIComponent(PROJECT) + '&id=' + encodeURIComponent(id), { token: admin })
+      eq(r.status, 400, '内置状态列 ' + id + ' 不可删')
+    }
     const g = await GET('/privhub/api/taskboard?project=' + encodeURIComponent(PROJECT), { token: admin })
-    eq(g.json.board.columns.length, 4, '删回内置四列')
-    ok(!g.json.board.cards.some((c) => c.columnId === colB), '无卡片残留在已删列')
-    eq(g.json.board.cards.length, 2, '卡片总数不变（迁移而非删除）')
+    eq(g.json.board.columns.length, 4, '固定四列仍在（删列不改变列数）')
+    eq(g.json.board.cards.length, 2, '建卡数不变（wip-1 成功、wip-2 被拒）')
   })
 
   s.test('内置「待审核」列不可删除 → 400', async () => {
@@ -232,18 +240,13 @@ export function build() {
     includes(r.text, '内置列', '错误应说明是内置列')
   })
 
-  s.test('删列删到只剩内置列 → 再删仍 400（至少保留一列）', async () => {
+  s.test('列名/WIP 复位：不影响固定四列结构', async () => {
+    await PATCH('/privhub/api/taskboard/columns', {
+      token: admin, body: { project: PROJECT, id: 'col_doing', title: '进行中', wipLimit: null },
+    })
     const g = await GET('/privhub/api/taskboard?project=' + encodeURIComponent(PROJECT), { token: admin })
-    const deletable = g.json.board.columns.map((c) => c.id).filter((id) => id !== 'col_review')
-    for (const id of deletable) {
-      await DEL('/privhub/api/taskboard/columns?project=' + encodeURIComponent(PROJECT) + '&id=' + encodeURIComponent(id), { token: admin })
-    }
-    const g2 = await GET('/privhub/api/taskboard?project=' + encodeURIComponent(PROJECT), { token: admin })
-    eq(g2.json.board.columns.length, 1, '只剩内置列')
-    eq(g2.json.board.columns[0].id, 'col_review', '剩下的正是内置「待审核」列')
-    const r = await DEL('/privhub/api/taskboard/columns?project=' + encodeURIComponent(PROJECT) + '&id=col_review', { token: admin })
-    eq(r.status, 400, '最后一列不可删')
-    includes(r.text, '至少保留一列', '错误应说明原因')
+    eq(g.json.board.columns.length, 4, '固定四列')
+    eq(g.json.board.columns.map((c) => c.id).join(','), 'col_todo,col_doing,col_review,col_done', '列序不变')
   })
 
   s.test('删卡成功', async () => {

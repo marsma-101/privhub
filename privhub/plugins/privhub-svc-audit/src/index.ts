@@ -43,7 +43,7 @@
  * @module privhub-svc-audit
  */
 
-import { appendFile, readFile, writeFile, mkdir, rename, open, copyFile, rm } from 'node:fs/promises'
+import { appendFile, readFile, writeFile, mkdir, rename, open, copyFile, rm, stat } from 'node:fs/promises'
 import { join, resolve, dirname } from 'node:path'
 import { existsSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
@@ -137,6 +137,15 @@ interface LedgerStorageLike {
     trailingBytes: number
     encrypted: boolean
   }>
+  /** 只读块头统计（不解密；可选——旧底座没有这个方法时调用方自动回退到 auditScan）。 */
+  auditBlockStats?(file: string): Promise<{
+    totalBlocks: number
+    okBlocks: number
+    badBlocks: number
+    trailingBytes: number
+    encrypted: boolean
+    size: number
+  }>
 }
 
 /** I1 核身（ctx.privhubAuth）最小面。 */
@@ -197,6 +206,48 @@ function newId(prefix: string): string {
   return prefix + Date.now().toString(36) + '_' + randomBytes(4).toString('hex')
 }
 
+/* ============ B1（2026-12-09 提速）：账本内存索引 ============ */
+
+/**
+ * 单个任务的折叠状态（jobs 事件流 + atoms 聚合）。
+ *
+ * 设计要点（决定内存占用）：
+ *   - **只为「未完成任务」保留 atoms 明细**；已完成任务只留聚合计数（ok/failed/total）。
+ *     实测生产账本 265,452 条原子里 98.8% 属于 backup:run 且已收口 —— 若全量留明细
+ *     会占上百 MB，而它们永远不会再被看板读到。
+ *   - `atoms` 为 undefined 表示「明细未保留」，此时 total/ok/failed 仍是准的
+ *     （增量维护时累加），只是拿不到逐条步骤。
+ */
+interface LedgerJobEntry {
+  jobId: string
+  status: 'running' | 'done' | 'failed' | 'cancelled'
+  open: JobOpenEvent
+  close?: JobCloseEvent
+  total: number
+  ok: number
+  failed: number
+  /** 仅未完成任务保留（收口后丢弃明细，只留计数） */
+  atoms?: AtomEvent[]
+}
+
+/**
+ * 账本内存索引。
+ *
+ * 为什么需要：旧实现 `progress()` / `listIncomplete()` / `stats()` 每次都把
+ * 68 MB 的 atoms.jsonl **整本解密 + JSON.parse**（实测 7,467 ms），而状态看板
+ * 一次要调 20 次 progress（20 × 7.5 s ≈ 150 s），这就是「状态看板卡两分钟」。
+ * 更隐蔽的是 `jobAtom()` 每次都先 `jobState()` → 整本解 jobs.jsonl（257 ms），
+ * 于是每一次上传/保存都在交这笔隐形税（备份一轮约 49 个原子 ≈ 12.6 秒）。
+ *
+ * 一致性纪律（B1 验收的核心）：
+ *   ① **写失败不更新索引**：所有增量更新都放在 appendLine 成功之后；
+ *   ② **归档/重写后失效重建**：pruneNow 改写文件后调 invalidate()；
+ *   ③ **切版本丢弃重建**：reload() 清空，待命槽不带旧索引切流（main.ts 已接）。
+ */
+interface LedgerIndex {
+  jobs: Map<string, LedgerJobEntry>
+}
+
 /* ============ I4 日志账本 Service ============ */
 
 export class LedgerService extends Service {
@@ -218,6 +269,13 @@ export class LedgerService extends Service {
   private readonly pruneEvery: number
   /** 损坏告警每个文件只报一次，避免刷屏。 */
   private readonly integrityWarned = new Set<string>()
+  /** B1：内存索引（null = 尚未建/已失效，下次读取时重建）。 */
+  private index: LedgerIndex | null = null
+  /** B1：索引构建的单飞 Promise（并发首读只扫一次盘）。 */
+  private indexBuilding: Promise<LedgerIndex> | null = null
+  /** B1：stats() 中「需解密才能确认的统计」按文件 size+mtime 缓存（默认 5 分钟）。 */
+  private badBlockCache = new Map<string, { key: string; at: number; records: number; bad: number; unreadable: boolean }>()
+  private static readonly BADBLOCK_TTL_MS = 5 * 60 * 1000
 
   constructor(ctx: Context, private readonly config: Config) {
     super(ctx, 'audit')
@@ -309,6 +367,11 @@ export class LedgerService extends Service {
   }
 
   private async doMigrate(file: string): Promise<void> {
+    /* 2026-12-10 P0 暗门 D1：全明文模式下禁止把明文账本整本重新加密成 PHAUD1。
+     * 账本迁成明文后，appendLine 每次都调 ensureBlockFormat；旧逻辑见无魔数就把
+     * 整本 JSONL 重新加密，第二天账本又变回密文。plainAll 下直接 return，
+     * 让 append 继续走 auditEncryptBlock 的明文分支（一行 JSONL）。 */
+    if ((this.st as unknown as { plaintextAll?: boolean }).plaintextAll === true) return
     if (!existsSync(file)) return
     if (await this.hasMagic(file)) return // 已是加密格式
 
@@ -375,12 +438,19 @@ export class LedgerService extends Service {
     return { records, badBlocks, unreadable: false, totalBlocks: scan.totalBlocks, trailingBytes: scan.trailingBytes }
   }
 
-  /** 追加一行（JSON → 加密块 → appendFile）。调用方须已在 writeChain 内。 */
+  /** 追加一行（JSON → 加密块 → appendFile）。调用方须已在 writeChain 内。
+   *
+   * B1：写入成功后**增量更新内存索引**（不读盘）。更新发生在 appendFile 之后 ——
+   * 写失败时异常向上抛，索引保持原样（纪律①：写失败不更新索引）。 */
   private async appendLine(file: string, obj: unknown): Promise<void> {
     await mkdir(dirname(file), { recursive: true })
     await this.ensureBlockFormat(file)
     const block = await this.st.auditEncryptBlock(JSON.stringify(obj))
     await appendFile(file, block)
+    /* B1：落盘成功后才动索引。索引尚未建立时不在这里触发全量扫描 ——
+     * 那会把「一次写入」变成「一次 7.5 秒扫描」，反而更慢；索引会在下一次读取时建，
+     * 而建索引时是从盘上读的全量数据（已包含本条），所以不会漏。 */
+    this.indexAppend(file, obj)
     // D2：按写入计数触发清理（原实现用墙钟取模，命中率 0.5%，实际从未生效）
     if (++this.sincePrune >= this.pruneEvery) {
       this.sincePrune = 0
@@ -394,6 +464,138 @@ export class LedgerService extends Service {
     const p = this.writeChain.then(task, task)
     this.writeChain = p.catch((e) => { this.warn('账本写入失败', e) })
     return p
+  }
+
+  /* ---------------- B1：内存索引（构建 / 增量 / 失效） ---------------- */
+
+  /** 丢弃索引，下次读取时从盘上重建。归档/重写后、蓝绿 reload 时调用。 */
+  invalidate(): void {
+    this.index = null
+    this.indexBuilding = null
+    this.badBlockCache.clear()
+  }
+
+  /**
+   * 后台预热（**不阻塞调用方**）：建索引 + 预热「需解密才能确认的坏块」缓存。
+   *
+   * 为什么单独有它：`buildIndex()` 在 68 MB 账本上要 7.5 秒，`decryptStatsCached()`
+   * 首次也要解一遍。如果这些都压在第一个用户请求上（打开状态看板 / 管理台概览），
+   * 首屏又会被按住几秒。放在进程启动后与解除待命时各跑一次，用户就永远碰不到冷启动。
+   * 失败只记日志 —— 预热失败不影响任何业务（下次读取仍会自己重建）。
+   */
+  async warm(): Promise<void> {
+    try {
+      await this.getIndex()
+      await Promise.all([
+        this.decryptStatsCached(this.entriesFile),
+        this.decryptStatsCached(this.jobsFile),
+        this.decryptStatsCached(this.atomsFile),
+      ])
+    } catch (e) {
+      this.warn('账本索引预热失败（不影响读取：下次读取会自行重建）', e, false)
+    }
+  }
+
+  /**
+   * 蓝绿契约：待命槽切流前丢弃索引（reload 由 main.ts 的 reload 清单调用）。
+   * 待命期间本进程不写盘，但盘上可能已被在线槽写过 —— 旧索引必须作废，
+   * 否则新槽会带着陈旧任务状态切流（CLAUDE.md 的 reload 硬约定）。
+   */
+  async reload(): Promise<void> {
+    this.invalidate()
+    // 立刻重建一次：切流后第一个请求就不必再等一次 7.5 秒扫描。
+    await this.getIndex()
+  }
+
+  /** 取索引；未建立时做一次全量扫描（单飞，并发首读只扫一次）。 */
+  private async getIndex(): Promise<LedgerIndex> {
+    if (this.index) return this.index
+    if (!this.indexBuilding) {
+      this.indexBuilding = this.buildIndex().then((idx) => {
+        this.index = idx
+        this.indexBuilding = null
+        return idx
+      }, (e) => {
+        this.indexBuilding = null
+        throw e
+      })
+    }
+    return this.indexBuilding
+  }
+
+  /**
+   * 全量扫描 jobs.jsonl + atoms.jsonl 建索引（只付一次）。
+   *
+   * 内存纪律：已收口任务只留计数、丢 atoms 明细；未完成任务留明细（实测生产仅
+   * 100 个任务 / 239 条原子，可忽略）。这与 `progress()` 的返回契约一致 ——
+   * 已收口任务的 progress() 只需要 total/ok/failed，不需要逐条步骤。
+   */
+  private async buildIndex(): Promise<LedgerIndex> {
+    const idx: LedgerIndex = { jobs: new Map() }
+    const j = await this.readStore<JobOpenEvent | JobCloseEvent>(this.jobsFile)
+    for (const r of j.records) {
+      if (!r || typeof r !== 'object' || !('kind' in r)) continue
+      if (r.kind === 'job-open') {
+        idx.jobs.set(r.jobId, { jobId: r.jobId, status: 'running', open: r, total: 0, ok: 0, failed: 0, atoms: [] })
+      } else if (r.kind === 'job-close') {
+        const e = idx.jobs.get(r.jobId)
+        // 无对应 open 的 close 是孤儿事件：忽略（与旧 readJobs() 的折叠语义一致）
+        if (e) { e.status = r.status; e.close = r }
+      }
+    }
+    const a = await this.readStore<AtomEvent>(this.atomsFile)
+    for (const r of a.records) {
+      if (!r || r.kind !== 'atom') continue
+      const e = idx.jobs.get(r.jobId)
+      if (!e) continue // 孤儿原子（任务不在 jobs 里）：与旧 progress() 的 filter 语义一致，不计数
+      e.total++
+      if (r.status === 'ok') e.ok++; else if (r.status === 'fail') e.failed++
+      if (e.atoms) e.atoms.push(r)
+    }
+    /* 收口任务丢明细：只为「还需要明细」的任务保留 atoms。
+     * 判据是 **status === 'done'** 才丢 —— failed 要留（replayPlan 靠 atoms 推导续跑点），
+     * cancelled 也留（重放计划里要如实展示它跑过哪些步骤）。生产上 98.8% 的原子属于
+     * backup:run 且 status=done，丢这些就够把内存压到可忽略。 */
+    for (const e of idx.jobs.values()) {
+      if (!e.atoms) continue
+      e.atoms.sort((x, y) => x.at - y.at)
+      if (e.status === 'done') e.atoms = undefined
+    }
+    return idx
+  }
+
+  /**
+   * 增量：把刚落盘的一条事件并入索引。
+   * 索引未建立时什么都不做（下次 getIndex 从盘上全量重建，本条已包含在内）。
+   */
+  private indexAppend(file: string, obj: unknown): void {
+    const idx = this.index
+    if (!idx) return
+    if (!obj || typeof obj !== 'object' || !('kind' in obj)) return
+    const rec = obj as { kind?: string }
+    if (file === this.jobsFile) {
+      if (rec.kind === 'job-open') {
+        const r = obj as JobOpenEvent
+        idx.jobs.set(r.jobId, { jobId: r.jobId, status: 'running', open: r, total: 0, ok: 0, failed: 0, atoms: [] })
+      } else if (rec.kind === 'job-close') {
+        const r = obj as JobCloseEvent
+        const e = idx.jobs.get(r.jobId)
+        if (e) {
+          e.status = r.status
+          e.close = r
+          // done 才丢明细（failed/cancelled 要留给 replayPlan 展示步骤，见 buildIndex 注释）
+          if (r.status === 'done') e.atoms = undefined
+        }
+      }
+    } else if (file === this.atomsFile) {
+      const r = obj as AtomEvent
+      if (r.kind !== 'atom') return
+      const e = idx.jobs.get(r.jobId)
+      if (!e) return // 孤儿原子不计数（与 buildIndex 同口径）
+      e.total++
+      if (r.status === 'ok') e.ok++; else if (r.status === 'fail') e.failed++
+      if (e.atoms) e.atoms.push(r)
+    }
   }
 
   /* ---------------- 公开 API ①：ledger.entry（请求级/动作级流水） ---------------- */
@@ -488,29 +690,33 @@ export class LedgerService extends Service {
 
   /* ---------------- 公开 API ⑤⑥⑦：progress / listIncomplete / replayPlan ---------------- */
 
-  /** 折叠 jobs 事件流 → 每个 jobId 的开/终态。 */
+  /** 折叠 jobs 事件流 → 每个 jobId 的开/终态。
+   *  B1：改走内存索引（旧实现每次整本解 jobs.jsonl，257 ms）。 */
   private async readJobs(): Promise<{ open: Map<string, JobOpenEvent>; close: Map<string, JobCloseEvent> }> {
-    const { records } = await this.readStore<JobOpenEvent | JobCloseEvent>(this.jobsFile)
+    const idx = await this.getIndex()
     const open = new Map<string, JobOpenEvent>()
     const close = new Map<string, JobCloseEvent>()
-    for (const r of records) {
-      if (!r || typeof r !== 'object' || !('kind' in r)) continue
-      if (r.kind === 'job-open') open.set(r.jobId, r)
-      else if (r.kind === 'job-close') close.set(r.jobId, r)
+    for (const e of idx.jobs.values()) {
+      open.set(e.jobId, e.open)
+      if (e.close) close.set(e.jobId, e.close)
     }
     return { open, close }
   }
 
-  /** 单个任务的折叠状态。 */
+  /** 单个任务的折叠状态（B1：查索引，O(1)；旧实现每次整本解 jobs.jsonl）。 */
   private async jobState(jobId: string): Promise<{ status: 'running' | 'done' | 'failed' | 'cancelled'; open?: JobOpenEvent; close?: JobCloseEvent } | null> {
-    const { open, close } = await this.readJobs()
-    const o = open.get(jobId)
-    const c = close.get(jobId)
-    if (!o) return null
-    return { status: c ? c.status : 'running', open: o, close: c }
+    const idx = await this.getIndex()
+    const e = idx.jobs.get(jobId)
+    if (!e) return null
+    return { status: e.status, open: e.open, ...(e.close ? { close: e.close } : {}) }
   }
 
-  /** 任务进度/原子状态（G13 状态看板消费）。 */
+  /** 任务进度/原子状态（G13 状态看板消费）。
+   *  B1：查索引 O(1)；旧实现每个任务整本解 68 MB 的 atoms.jsonl（7,467 ms × 20 = 卡两分钟）。
+   *
+   *  契约细节：已 done 的任务索引里不保留 atoms 明细（内存纪律），此时 `atoms` 返回空数组，
+   *  但 `total/ok/failed` 仍然准（增量/建索引时累加）。看板只读计数，不读明细；
+   *  需要明细的是 replayPlan，而它只对 failed/running 有意义 —— 那两类明细都保留着。 */
   async progress(jobId: string): Promise<{
     jobId: string
     status: 'running' | 'done' | 'failed' | 'cancelled'
@@ -525,29 +731,34 @@ export class LedgerService extends Service {
     failed: number
     atoms: Array<{ id: string; at: number; action: string; target?: string; detail?: string; status: 'ok' | 'fail'; error?: string }>
   } | null> {
-    const state = await this.jobState(jobId)
-    if (!state) return null
-    const { records } = await this.readStore<AtomEvent>(this.atomsFile)
-    const atoms = records.filter((a) => a && a.kind === 'atom' && a.jobId === jobId).sort((a, b) => a.at - b.at)
+    const idx = await this.getIndex()
+    const e = idx.jobs.get(jobId)
+    if (!e) return null
+    const atoms = e.atoms ?? []
     return {
       jobId,
-      status: state.status,
-      ...(state.open ? { action: state.open.action, target: state.open.target, actor: state.open.actor, openedAt: state.open.at } : {}),
-      ...(state.close ? { closedAt: state.close.at, error: state.close.error } : {}),
-      total: atoms.length,
-      ok: atoms.filter((a) => a.status === 'ok').length,
-      failed: atoms.filter((a) => a.status === 'fail').length,
+      status: e.status,
+      action: e.open.action,
+      ...(e.open.target !== undefined ? { target: e.open.target } : {}),
+      actor: e.open.actor,
+      openedAt: e.open.at,
+      ...(e.close ? { closedAt: e.close.at, ...(e.close.error !== undefined ? { error: e.close.error } : {}) } : {}),
+      total: e.total,
+      ok: e.ok,
+      failed: e.failed,
       atoms,
     }
   }
 
-  /** 未完成任务清单（G13「重试」入口 / 归档豁免依据）。未完成任务永不归档。 */
+  /** 未完成任务清单（G13「重试」入口 / 归档豁免依据）。未完成任务永不归档。
+   *  B1：查索引 O(n)，不读盘。 */
   async listIncomplete(): Promise<Array<{ jobId: string; openedAt: number; actor: string; action: string; target?: string; detail?: string }>> {
-    const { open, close } = await this.readJobs()
+    const idx = await this.getIndex()
     const out: Array<{ jobId: string; openedAt: number; actor: string; action: string; target?: string; detail?: string }> = []
-    for (const [jobId, o] of open) {
-      if (close.has(jobId)) continue
-      out.push({ jobId, openedAt: o.at, actor: o.actor, action: o.action, ...(o.target !== undefined ? { target: o.target } : {}), ...(o.detail !== undefined ? { detail: o.detail } : {}) })
+    for (const e of idx.jobs.values()) {
+      if (e.status !== 'running') continue
+      const o = e.open
+      out.push({ jobId: e.jobId, openedAt: o.at, actor: o.actor, action: o.action, ...(o.target !== undefined ? { target: o.target } : {}), ...(o.detail !== undefined ? { detail: o.detail } : {}) })
     }
     return out.sort((a, b) => a.openedAt - b.openedAt)
   }
@@ -614,31 +825,122 @@ export class LedgerService extends Service {
     return '\uFEFF' + head + '\n' + lines.join('\n')
   }
 
-  /** 当前账本各库状态（供健康检查 / 管理面板诊断）。 */
+  /**
+   * B1：需要解密才能确认的统计（可解析条数 / 坏块 / 不可读），**按 TTL 缓存**。
+   *
+   * 为什么单独缓存：`auditBlockStats` 只读块头，看不出两类问题 ——
+   *   ① tag 校验失败的坏块（必须真的解密才知道）；
+   *   ② 能解密但内容不是合法 JSON 的块（`readStore` 会把它计入 badBlocks）。
+   * 为了既保持「损坏可见」（446MB 事故的教训）与「entries = 可解析条数」的旧语义，
+   * 又不让 `/audit/stats` 每次解三本账（≈8 秒），这里复用 `readStore`（精确口径）
+   * 并把结果缓存。
+   *
+   * ⚠ 缓存门槛是 **TTL（5 分钟）**，不是「size+mtime 一变就重算」：
+   *   账本是 append-only，**每写一条 mtime 就变**。若以指纹为门槛，生产上备份/上传
+   *   一直在写 → 每次 `/audit/stats` 都会重解 68 MB，缓存形同虚设（这正是要修的毛病）。
+   *   所以指纹只作为诊断记录（写进缓存条目，便于排障），真正的门槛是 TTL：
+   *   「最多每 5 分钟重算一次」，中间返回缓存值。代价是坏块最多晚 5 分钟被发现 ——
+   *   这是为「管理台概览秒开」付的确定性代价，已在交付说明的「我判不了的」里标注。
+   */
+  private async decryptStatsCached(file: string, ttlMs = LedgerService.BADBLOCK_TTL_MS): Promise<{ records: number; bad: number; unreadable: boolean }> {
+    let fingerprint = ''
+    try {
+      const s = await stat(file)
+      fingerprint = s.size + ':' + s.mtimeMs
+    } catch {
+      return { records: 0, bad: 0, unreadable: false } // 文件不存在 = 无记录无坏块
+    }
+    const hit = this.badBlockCache.get(file)
+    if (hit && Date.now() - hit.at < ttlMs) {
+      return { records: hit.records, bad: hit.bad, unreadable: hit.unreadable }
+    }
+    const r = await this.readStore<unknown>(file)
+    const out = { records: r.records.length, bad: r.badBlocks + r.trailingBytes, unreadable: r.unreadable }
+    this.badBlockCache.set(file, { key: fingerprint, at: Date.now(), ...out })
+    return out
+  }
+
+  /**
+   * atoms 的「坏块 / 不可读」诊断值：**永远从缓存取，不在请求路径上解密**。
+   *
+   * atoms.jsonl 是三本账里最贵的（68 MB / 7,467 ms），而它的条数与坏块只用于诊断，
+   * 没有任何界面消费（管理台概览只读 `entries`，状态页只读 `jobs`）。所以：
+   *   · 缓存有值就用；没有就先回「0 坏块」并**后台补算**，绝不把 7.5 秒压在用户请求上；
+   *   · 补算由 warm()（启动/激活）与 prune 后的 invalidate() 驱动，通常一直是热的。
+   * 这样 `/audit/stats` 的请求路径成本恒为「块头 ~30 ms + entries/jobs 缓存」。
+   */
+  private atomsDamageFromCache(): { bad: number; unreadable: boolean } {
+    const hit = this.badBlockCache.get(this.atomsFile)
+    if (hit) return { bad: hit.bad, unreadable: hit.unreadable }
+    // 缓存未就绪：后台补一次（不 await），本次按「暂无可确认坏块」应答
+    setImmediate(() => { void this.decryptStatsCached(this.atomsFile).catch(() => { /* 诊断值，失败不影响 */ }) })
+    return { bad: 0, unreadable: false }
+  }
+
+  /** 只读块头统计；旧底座没有 auditBlockStats 时回退到全量 auditScan（不改变正确性）。 */
+  private async blockStats(file: string): Promise<{ totalBlocks: number; trailingBytes: number; encrypted: boolean; okBlocks: number }> {
+    if (typeof this.st.auditBlockStats === 'function') {
+      const b = await this.st.auditBlockStats(file)
+      return { totalBlocks: b.totalBlocks, trailingBytes: b.trailingBytes, encrypted: b.encrypted, okBlocks: b.okBlocks }
+    }
+    // 兼容旧底座：没有块头统计就退回全量扫描（慢，但结果一致）
+    try {
+      const scan = await this.st.auditScan(file)
+      return { totalBlocks: scan.totalBlocks, trailingBytes: scan.trailingBytes, encrypted: scan.encrypted, okBlocks: scan.okBlocks }
+    } catch {
+      return { totalBlocks: 0, trailingBytes: 0, encrypted: false, okBlocks: 0 }
+    }
+  }
+
+  /** 当前账本各库状态（供健康检查 / 管理面板诊断）。
+   *
+   * B1（2026-12-09 提速）：旧实现每次解三本账（entries 126 ms + jobs 257 ms +
+   * atoms 7,467 ms ≈ 8 秒），管理台概览每打开一次就付一次。现在：
+   *   - 块数 / 尾部残留 → 只读块头（约 30 ms，不解密）；
+   *   - 坏块 / 不可读 → 按 size+mtime 缓存（最多每 5 分钟重算一次）；
+   *   - 任务计数 → 内存索引（O(1)）。
+   */
   async stats(): Promise<{
     entries: number; badBlocks: number; unreadable: boolean; file: string
     totalBlocks: number; trailingBytes: number; healthy: boolean
     jobs: { open: number; closed: number; incomplete: number; badBlocks: number }
     atoms: { total: number; badBlocks: number }
   }> {
-    const e = await this.readStore<AuditEntry>(this.entriesFile)
-    const j = await this.readStore<JobOpenEvent | JobCloseEvent>(this.jobsFile)
-    const a = await this.readStore<AtomEvent>(this.atomsFile)
-    const { open, close } = await this.readJobs()
+    /* 块头统计只对 entries 需要（对外展示 totalBlocks / trailingBytes 两个诊断字段）；
+     * jobs 的条数/坏块走缓存（257 ms 可接受，且它在状态页上要用）；
+     * atoms 的诊断值**只从缓存取**（见 atomsDamageFromCache：7.5 秒绝不上请求路径）。 */
+    const [eBlocks, eDec, jDec] = await Promise.all([
+      this.blockStats(this.entriesFile),
+      this.decryptStatsCached(this.entriesFile),
+      this.decryptStatsCached(this.jobsFile),
+    ])
+    const aBlocks = await this.blockStats(this.atomsFile)
+    const aDec = this.atomsDamageFromCache()
+    const idx = await this.getIndex()
+    let openJobs = 0
+    let closedJobs = 0
     let incomplete = 0
-    for (const jobId of open.keys()) if (!close.has(jobId)) incomplete++
-    const bad = e.badBlocks + e.trailingBytes + j.badBlocks + j.trailingBytes + a.badBlocks + a.trailingBytes
-    const unreadable = e.unreadable || j.unreadable || a.unreadable
+    for (const e of idx.jobs.values()) {
+      openJobs++
+      if (e.status === 'running') incomplete++
+      else closedJobs++
+    }
+    /* 坏块口径：解密统计（含坏 tag、非 JSON 块与尾部断裂）。 */
+    const bad = eDec.bad + jDec.bad + aDec.bad
+    const unreadable = eDec.unreadable || jDec.unreadable || aDec.unreadable
     return {
-      entries: e.records.length,
-      badBlocks: e.badBlocks,
-      unreadable: e.unreadable,
+      /* entries 沿用旧语义：**可解析条数**（不是块数）—— 管理台概览把它当「日志条数」显示。 */
+      entries: eDec.records,
+      badBlocks: eDec.bad,
+      unreadable: eDec.unreadable,
       file: this.entriesFile,
-      totalBlocks: e.totalBlocks,
-      trailingBytes: e.trailingBytes,
+      totalBlocks: eBlocks.totalBlocks,
+      trailingBytes: eBlocks.trailingBytes,
       healthy: !unreadable && bad === 0,
-      jobs: { open: open.size, closed: close.size, incomplete, badBlocks: j.badBlocks + j.trailingBytes },
-      atoms: { total: a.records.length, badBlocks: a.badBlocks + a.trailingBytes },
+      jobs: { open: openJobs, closed: closedJobs, incomplete, badBlocks: jDec.bad },
+      /* atoms 的条数用块头（块数 = 原子条数：atoms 是纯事件流，一块一条），
+       * 坏块用缓存诊断值（请求路径不解密）。 */
+      atoms: { total: aBlocks.totalBlocks, badBlocks: aDec.bad },
     }
   }
 
@@ -718,6 +1020,9 @@ export class LedgerService extends Service {
       const keptAtoms = a.records.filter((r) => !deadJobIds.has(r.jobId))
       const blocksA = await Promise.all(keptAtoms.map((r) => this.st.auditEncryptBlock(JSON.stringify(r))))
       await this.atomicReplace(this.atomsFile, Buffer.concat(blocksA))
+      /* B1 一致性纪律②：jobs/atoms 被整本重写后，内存索引与盘上不再同源 —— 必须作废，
+       * 下次读取从盘上重建。不这样做会出现「已归档任务仍在看板上」的幽灵行。 */
+      this.invalidate()
     }
   }
 }
@@ -753,6 +1058,16 @@ export function apply(ctx: Context, config: Config): void {
   ctx.effect(() => () => { clearInterval(timer); offActivate() })
   /* 卸载清理走 ctx.effect（cordis 不派发 'dispose' 事件） */
   ctx.effect(() => () => { if (!standby) void svc.pruneNow().catch(() => { /* 忽略 */ }) })
+
+  /* 2026-12-09 B1：账本索引预热。
+   *   · 在线槽：启动后立刻在后台建索引（不阻塞启动、不压首个用户请求）；
+   *   · 待命槽：预热期间不碰盘（旧槽仍在服务），等 runtime:activated 再建，
+   *     那时 reload 已把索引重建过一次，这里是幂等的兜底。
+   * 用 setImmediate 让出事件循环，避免和启动阶段的其它同步工作抢同一帧。 */
+  const warmLater = () => { setImmediate(() => { void svc.warm() }) }
+  if (!standby) warmLater()
+  const offWarm = ctx.on('runtime:activated', () => { warmLater() })
+  ctx.effect(() => () => offWarm())
 
   /* ============ HTTP 查询面（原 privhub-admin-audit 并入，一个 I4 出全 API） ============ */
 

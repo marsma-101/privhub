@@ -164,6 +164,10 @@ const gates = [
   ['plugins/privhub-git-backup/src/index.ts', /svc\.onActivate\(/, 'git 备份定时器'],
   ['plugins/privhub-files-agent/src/m2.ts', /standby\(\)/, '文件 Agent 配额/限速落盘'],
   ['plugins/privhub-svc-audit/src/index.ts', /runtime:activated/, '审计清理定时器'],
+  /* ARCH-20261204-02 §1.1：tiering 三层闸门缺一即回退到双槽并发搬移。
+   * 这条钉「启动层」——定时器必须包在 onActivate 里；编排层与路由层的闸门
+   * 由下一段的三条源码断言守着。 */
+  ['plugins/privhub-svc-fileindex/src/index.ts', /onActivate\(/, '分层搬移定时器'],
 ]
 for (const [rel, re, label] of gates) {
   /* 2026-12-03：svc-rag / files-fulltext / files-agent 已移入 plugins/_deprecated-review/
@@ -176,11 +180,39 @@ for (const [rel, re, label] of gates) {
   ok(re.test(read(rel)), `${label}在待命期间不运行（${rel}）`)
 }
 
+/* ---- tiering 三层闸门（ARCH-20261204-02 §1.1 / 蓝图 A16） ----
+ * 双槽互斥是分层搬移的唯一防线：两个进程的单飞保护互相不可见，缺任一层
+ * 就回到「两个槽同时搬同一批文件」的原始风险。三层各自钉一条源码契约。 */
+console.log('\n── tiering 三层待命闸门（ARCH-20261204-02 §1） ──')
+const tieringSrc = read('plugins/privhub-svc-fileindex/src/tiering.ts')
+const fileindexSrc = read('plugins/privhub-svc-fileindex/src/index.ts')
+const volRoutesSrc = read('plugins/privhub-svc-storage/src/volumes/routes.ts')
+ok(/getStandby\?: \(\) => boolean/.test(tieringSrc), '编排层：createTieringRunner 接受 getStandby 闭包')
+ok(/if \(getStandby\)[\s\S]{0,200}?standby: true/.test(tieringSrc), '编排层：runOnce 开头短路并回 standby:true')
+ok(/standby\?: boolean/.test(tieringSrc), 'TieringStats 增可选 standby 字段（附加，不破坏既有消费方）')
+ok(/reflect\?\.get\?\.\('privhub', false\)[\s\S]{0,200}?ph\.standby !== false/.test(fileindexSrc),
+  '启动层：待命闭包现读 ctx.privhub.standby（未就绪 return true = 视为待命）')
+ok(/createTieringRunner\([\s\S]{0,900}?ph\.standby !== false/.test(fileindexSrc),
+  '启动层：该闭包作为 createTieringRunner 的第三参传入（不是只定义不用）')
+ok(/onActivate\(/.test(fileindexSrc) && !/runner\.start\(5 \* 60 \* 1000\)\s*\n\s*\}\)\.catch/.test(fileindexSrc),
+  '启动层：定时器改由 onActivate 包裹启动')
+ok(/core\.standby[\s\S]{0,200}?503/.test(volRoutesSrc), '路由层：/volumes/tiering-run 待命槽回 503')
+ok(/当前进程处于蓝绿待命槽，分层搬移不可用；请在在线槽执行/.test(volRoutesSrc),
+  '路由层 503 文案与 storeinfo/storeops 既有闸门逐字对齐')
+
 console.log('\n── 状态重读清单（src/main.ts） ──')
 const main = read('src/main.ts')
 for (const name of ['loadUsers', 'loadSessions', "ctx.acl.load", "ctx.cap.load", "ctx.meta.load", 'loadTemplates', 'ctx.links.reload', 'ctx.dup.reload', 'ctx.model.loadConfig']) {
   ok(main.includes(name), `reload 覆盖：${name}`)
 }
+/* 2026-12-09 B1：账本内存索引是可写内存态，必须进 reload 清单，否则预热槽会带着
+ * 旧任务状态切流（看板显示已收口任务 / 漏掉新任务）。 */
+ok(/ctx\.ledger\.reload\(\)/.test(main), 'reload 覆盖：账本内存索引（ctx.ledger.reload）')
+const auditSrcB1 = read('plugins/privhub-svc-audit/src/index.ts')
+ok(/async reload\(\)/.test(auditSrcB1) && /invalidate\(\)/.test(auditSrcB1),
+  '账本提供 reload()：丢弃索引并按盘上最新内容重建（待命槽不带旧索引切流）')
+ok(/runtime:activated/.test(auditSrcB1) && /svc\.warm\(\)/.test(auditSrcB1),
+  '账本索引预热走 runtime:activated（待命期间不碰盘，激活后再建）')
 
 console.log('\n── nginx：版本门 / 静态 / 会话校验 ──')
 const nginx = read('runtime/nginx.conf.template')
@@ -196,6 +228,23 @@ ok(/PRIVHUB_CLIENT_STALE/.test(nginx), '旧页面的写请求收到 409 版本�
 ok(/location = \/privhub\/api\/login/.test(nginx) && /location = \/privhub\/api\/register/.test(nginx) && /location \/privhub\/api\/agent\//.test(nginx),
   '登录/注册/Agent 写路径豁免版本门（避免旧页死锁）')
 ok(/proxy_pass http:\/\/127\.0\.0\.1:\{\{CONTROL_PORT\}\}/.test(nginx), '版本端点由常驻控制层应答（切换时不断连）')
+
+/* 2026-12-09 提速 A4：插件静态 URL 带版本段 + 长期缓存。
+ * 三条一起守：URL 形态（骨架 entry）、nginx location（只认当前版本段）、缓存头。 */
+ok(/privhub-plugins\/\$\{releaseVersion/.test(read('plugins/privhub-shell/server/index.ts')),
+  'A4：manifest entry 带发布版本段（/privhub-plugins/<version>/<dir>/index.js）')
+ok(/location ~ \^\/privhub-plugins\/\{\{ACTIVE_VERSION_ESC\}\}\//.test(nginx),
+  'A4：nginx 版本段 location 只匹配当前版本（换版本 URL 自动变）')
+ok(/public, max-age=31536000, immutable/.test(nginx),
+  'A4：版本段静态设 immutable 长期缓存（重复打开 0 请求）')
+ok(/ACTIVE_VERSION_ESC/.test(read('runtime/control.mjs')),
+  'A4：控制层渲染 ACTIVE_VERSION_ESC（版本段正则转义，3.8.2 → 3\\.8\\.2）')
+
+/* 2026-12-09 提速 A5：auth_request 会话校验短缓存（只缓存静态校验，业务接口不走它）。 */
+ok(/proxy_cache_path .*keys_zone=privhub_auth/.test(nginx), 'A5：http{} 声明 privhub_auth 缓存区')
+ok(/proxy_cache privhub_auth/.test(nginx) && /proxy_cache_valid 204 60s/.test(nginx),
+  'A5：会话校验 204 缓存 60 秒（57 次回源 → 0–2）')
+ok(/proxy_cache_valid 401 0s/.test(nginx), 'A5：401 不缓存（登录态失效立即生效）')
 
 console.log('\n── 前端：版本握手与阻断层 ──')
 const fe = read('frontend/index.html')

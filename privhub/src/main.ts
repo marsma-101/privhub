@@ -310,6 +310,9 @@ async function main(): Promise<void> {
     enabled: true,
     keyFile: storePaths.secretKey,
     auditMagic: 'PHAUD1\0',
+    /* 2026-12-10 全明文总开关：装配走现有 config 体系。默认 false（保持现状可回滚），
+     * env PRIVHUB_PLAIN_ALL=1 显式打开（svc-storage 构造函数已读 env 覆盖）。 */
+    plainAll: false,
     plainFileLib,
   })
   console.log('[storage] 文件库加密形态：' + (plainFileLib ? '明文落盘' : '加密落盘')
@@ -449,6 +452,10 @@ async function main(): Promise<void> {
     /* 主索引是可写内存态：待命槽预热期间可能已有别的进程写过盘，切流前必须重读，
      * 否则新槽会用陈旧索引供应列表（v6 §3.2 硬约定②）。 */
     await run('fileindex', () => ctx.fileindex.reload())
+    /* 2026-12-09 B1：账本内存索引同理 —— 待命槽预热期间在线槽仍会写 jobs/atoms，
+     * 切流前必须丢弃并按盘上最新内容重建，否则新槽带着旧任务状态服务（看板显示
+     * 已收口任务、或漏掉新任务）。reload() 内部会重建一次，避免切流后首个请求再等扫描。 */
+    await run('ledger', () => ctx.ledger.reload())
     if (ctx.model) await run('model', () => ctx.model.loadConfig(ctx))
     core.json(res, failed.length === 0 ? 200 : 500, {
       ok: failed.length === 0,

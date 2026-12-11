@@ -46,6 +46,18 @@
 export type VolumeRole = 'hot' | 'cold' | 'any'
 
 /**
+ * 卷的用途标记（2026-12-10 三层卷模型）。
+ *
+ * - `backup` 备份专用：平时不读写、不参与分层写入；备份链路（P6）后续接入。
+ * - 缺省 = 普通卷：按 role 参与写入与分层。
+ *
+ * 为什么不复用 `role='cold'`：cold 在现有代码里是「分层下沉目标」，会被搬入文件，
+ * 与「备份专用、平时不读写」直接冲突（卷模型精确版 §三）。故此用途独立成标记，
+ * 与 role 正交。
+ */
+export type VolumePurpose = 'backup'
+
+/**
  * 卷的物理布局（规格书 v2 §一.1）。
  *
  *   flat   —— 扁平池 `<卷根>/.pool/<物理ID>.<ext>`（存量卷默认，零迁移成本）
@@ -86,6 +98,12 @@ export interface VolumeRecord {
    * 多一堆 `layout:"flat"` 干净），分派逻辑用「非 tiered 即 flat」判定。
    */
   layout?: VolumeLayout
+  /**
+   * 用途标记（2026-12-10 三层卷）。`'backup'` = 备份专用：不接收分层写入。
+   * 缺省/其它值 = 普通卷（保持存量兼容：旧卷配置里没有这个字段）。
+   * 用 `isBackupVolume()` 读取，非 backup 一律按普通卷处理。
+   */
+  purpose?: VolumePurpose
   /** 创建时间（epoch 毫秒）。 */
   createdAt: number
   /** 备注（可选，便于运维记录这块盘是什么设备）。 */
@@ -101,6 +119,19 @@ export interface VolumeStore {
    * 显式指定用于「我就想全写这块盘」的场景。
    */
   defaultVolumeId: string | null
+  /**
+   * 归属卷 id（2026-12-10 三层卷）。热盘文件闲时归到它；它也是备份源。
+   *
+   * 与 `defaultVolumeId` 正交：后者只是「新文件第一站写哪块盘」的写入覆盖开关，
+   * 本字段才是「文件最终归宿」。不设（null）= 沿用旧行为（分层自选目标卷），
+   * 不强制主人指盘（Q6：系统数据根保持默认内部位置）。
+   */
+  homeVolumeId: string | null
+  /**
+   * 分层搬移的最小字节门槛。低于此值的文件不搬。
+   * 默认 0（小文件也搬，否则热盘腾不空）；可配置。存量配置缺省时按 0 处理。
+   */
+  minTieringBytes: number
   /** 是否启用分层搬移（hot → cold）。默认 true，但只有同时存在 hot 和 cold 才真正生效。 */
   tieringEnabled: boolean
 }
@@ -164,7 +195,10 @@ export interface VolumeView extends VolumeRecord {
  * 若用户只加了一个卷，它自然是唯一目标；加第二个（冷卷）后分层才会真正生效。
  */
 export function emptyVolumeStore(): VolumeStore {
-  return { version: VOLUME_STORE_VERSION, volumes: [], defaultVolumeId: null, tieringEnabled: true }
+  return {
+    version: VOLUME_STORE_VERSION, volumes: [], defaultVolumeId: null,
+    homeVolumeId: null, minTieringBytes: 0, tieringEnabled: true,
+  }
 }
 
 /**
@@ -192,6 +226,12 @@ export function normalizeVolumeStore(raw: unknown): VolumeStore {
    * 不这么做的话，删掉默认卷后会「有一个指向虚空的默认」，写入全部失败。 */
   const did = typeof o.defaultVolumeId === 'string' ? o.defaultVolumeId : ''
   out.defaultVolumeId = did !== '' && seen.has(did) ? did : null
+  /* 归属卷同样必须指向真实存在的卷，否则当作没配（沿用自选目标旧行为）。 */
+  const hid = typeof o.homeVolumeId === 'string' ? o.homeVolumeId : ''
+  out.homeVolumeId = hid !== '' && seen.has(hid) ? hid : null
+  /* 分层门槛：缺省 0（小文件也搬）；非法/负数按 0，容忍存量配置没这个字段。 */
+  const mtb = Number(o.minTieringBytes)
+  out.minTieringBytes = Number.isFinite(mtb) && mtb > 0 ? Math.floor(mtb) : 0
   return out
 }
 
@@ -225,6 +265,8 @@ export function normalizeVolume(raw: unknown): VolumeRecord | null {
     ...(o.layout === 'tiered' || o.layout === 'flat'
       ? { layout: o.layout as VolumeLayout }
       : {}),
+    /* 备份专用标记：只认 'backup'，其它值一律当普通卷（存量兼容）。 */
+    ...(o.purpose === 'backup' ? { purpose: 'backup' as VolumePurpose } : {}),
     createdAt: Number.isFinite(Number(o.createdAt)) ? Number(o.createdAt) : Date.now(),
     ...(typeof o.note === 'string' && o.note.trim() !== '' ? { note: o.note.trim().slice(0, 200) } : {}),
   }
@@ -238,6 +280,14 @@ export function normalizeVolume(raw: unknown): VolumeRecord | null {
  */
 export function layoutOf(v: { layout?: string } | null | undefined): VolumeLayout {
   return v && v.layout === 'tiered' ? 'tiered' : 'flat'
+}
+
+/**
+ * 卷是否「备份专用」。备份专用卷不参与分层写入（既不作下沉目标，也不接收写入）。
+ * 只认显式 `purpose === 'backup'`，缺省/非法值一律 false（存量卷照旧参与分层）。
+ */
+export function isBackupVolume(v: { purpose?: string } | null | undefined): boolean {
+  return !!v && v.purpose === 'backup'
 }
 
 /**
@@ -349,22 +399,38 @@ export function pickWriteVolume(
 }
 
 /**
- * 挑一个搬移目标卷（hot → cold 用）。
+ * 挑一个搬移目标卷（热盘 → 归属卷用）。
  *
- * 只考虑 `cold` 和 `any`：`hot` 是「中转站」，把文件搬回热卷没有意义
- * （热卷通常更小，搬回去只会挤掉新上传的空间）。
+ * 2026-12-10 三层卷模型：优先读 `homeVolumeId`（归属卷 = 热盘文件的最终归宿）。
+ * 归属卷不存在/不可写/是备份专用时，回退旧行为（cold 优先、any 次之），
+ * 这样「没配归属卷」的存量部署行为一字不变（Q6：不设就用默认）。
+ *
+ * 无论如何都排除：`hot`（中转站，搬回去没意义）、`purpose='backup'`（备份专用，
+ * 平时不读写，绝不能当分层下沉目标）。
  */
 export function pickColdVolume(
   store: VolumeStore,
   stats: ReadonlyMap<string, VolumeStat>,
   needBytes = 0,
 ): VolumeRecord | null {
-  const usable = store.volumes.filter((v) => {
-    if (v.role === 'hot') return false
+  const capacityOk = (v: VolumeRecord): boolean => {
     const st = stats.get(v.id)
     if (!st || !isWritable(v, st)) return false
     const reserve = (st.total * v.highWatermark) / 100
     return st.free - reserve >= needBytes
+  }
+
+  /* 归属卷优先：它存在、启用、在线、容量够、且不是备份专用 → 直接返回。 */
+  if (store.homeVolumeId) {
+    const home = store.volumes.find((v) => v.id === store.homeVolumeId)
+    if (home && home.role !== 'hot' && !isBackupVolume(home) && capacityOk(home)) return home
+    /* 归属卷不可用时**回退**自选，而不是停写 —— 与 defaultVolumeId 满时溢到别的卷同口径。 */
+  }
+
+  const usable = store.volumes.filter((v) => {
+    if (v.role === 'hot') return false
+    if (isBackupVolume(v)) return false
+    return capacityOk(v)
   })
   if (usable.length === 0) return null
   const rank: Record<VolumeRole, number> = { cold: 0, any: 1, hot: 2 }
@@ -471,17 +537,17 @@ export function validateVolumeRoot(root: string): string | null {
 }
 
 /**
- * 计算「这份文件该不该搬」的收益判断。
+ * 分层搬移的默认最小字节门槛（2026-12-10 起默认 0：小文件也搬，否则热盘腾不空）。
  *
- * 只搬「留在热卷上不划算」的文件：
- *   · 太小（< 1MB）的文件搬移开销（一次读+一次写+一次删）大于收益；
- *   · 正在被读的文件不搬（由调用方保证，这里只看静态属性）。
- *
- * 为什么设 1MB 门槛：热卷的价值是「快」，而小文件本来就已经很快，
- * 搬它们只会制造无谓的 IO 和索引写入。
+ * 门槛现在从 `store.minTieringBytes` 读取（可配置）；此常量仅作「历史上限/文档锚点」，
+ * 运行时判断走 `worthTiering(size, threshold)`。保留导出以兼容既有 import。
  */
 export const MIN_TIERING_BYTES = 1024 * 1024
 
-export function worthTiering(size: number): boolean {
-  return size >= MIN_TIERING_BYTES
+/**
+ * 这份文件该不该搬：大小 >= 门槛即搬。
+ * @param threshold 最小字节数（来自 store.minTieringBytes，缺省 0）。
+ */
+export function worthTiering(size: number, threshold = 0): boolean {
+  return size >= threshold
 }

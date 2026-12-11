@@ -342,7 +342,13 @@ export class I3IndexApi {
       else x.volumeId = input.volume_id
       x.physical_name = input.physical_name
       x.physical_path = input.physical_name
-      x.physicalId = input.physical_name.replace(/\.enc$/, '').replace(/\.[^.]+$/, '')
+      x.physicalId = physicalIdOf(input.physical_name)
+      /* 2026-12-10 P0 暗门 D2 配套：改指向时同步字节形态真值。
+       * 新物理名带 .enc = 盘上是 PHENC1 密文；否则明文。不清这个标记，
+       * 解密迁移后 repoint 完索引仍显示 encrypted=true（186 漂移文件误判 dangling），
+       * 且下次 files.save 又按旧标记把明文重新加密。 */
+      if (/\.enc$/i.test(input.physical_name)) x.encrypted = true
+      else delete x.encrypted
       x.at = Date.now()
     })
     void this.record('repoint', e.snowflake_id ?? e.id, { before, after: { volume_id: input.volume_id, physical_name: input.physical_name } }, input.actor)

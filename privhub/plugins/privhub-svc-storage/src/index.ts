@@ -74,6 +74,13 @@ function collectStream(stream: Readable): Promise<Buffer> {
 export interface Config {
   /** 总开关；false = 明文直通（读自动识别密文仍可解） */
   enabled: boolean
+  /**
+   * 2026-12-10 全明文总开关：**默认关**（本版不打开，可随时翻回）。
+   * 打开时所有写路径（用户文件 / 系统 JSON / 审计块）一律明文落盘；
+   * 读路径一行不改遇 PHENC1/PHAUD1 头照常解密，保证存量密文与回滚可读。
+   * env `PRIVHUB_PLAIN_ALL=1` 显式打开，跟随 plainFileLib 的 env 覆盖约定。
+   */
+  plainAll: boolean
   /** 密钥文件路径；空 = data/secret.key */
   keyFile: string
   /** 审计记录加密块 magic（区别于文件头） */
@@ -96,6 +103,7 @@ export interface Config {
 
 export const Config: z<Config> = z.object({
   enabled: z.boolean().default(true),
+  plainAll: z.boolean().default(false),
   keyFile: z.string().default(''),
   auditMagic: z.string().default('PHAUD1\0'),
   plainFileLib: z.boolean().default(true),
@@ -201,6 +209,8 @@ export class StorageService extends Service {
   /** 密钥加载单飞 Promise（并发首触发只执行一次，避免并发写同一密钥文件）。 */
   private keyPromise: Promise<Buffer> | null = null
   private readonly enabled: boolean
+  /** 全明文总开关（默认关；env PRIVHUB_PLAIN_ALL 覆盖）。 */
+  private readonly plainAll: boolean
   private readonly keyFile: string
   private readonly auditMagic: Buffer
   /** 文件库根（明文前缀的基准目录；绝对路径，无尾分隔符）。 */
@@ -211,6 +221,11 @@ export class StorageService extends Service {
   constructor(ctx: Context, private readonly config: Config) {
     super(ctx, 'storage')
     this.enabled = config.enabled
+    /* env 覆盖与 plainFileLib 同口径：1/true/yes 打开，0/false/no 关闭，不设听 Config（默认关）。 */
+    const plainAllEnv = (process.env.PRIVHUB_PLAIN_ALL || '').toLowerCase()
+    this.plainAll = ['1', 'true', 'yes'].includes(plainAllEnv) ? true
+      : ['0', 'false', 'no'].includes(plainAllEnv) ? false
+        : config.plainAll === true
     this.keyFile = config.keyFile.trim() === '' ? defaultKeyFile : config.keyFile
     // 审计块 magic 固定 8 字节（不足补 NUL，与文件头对齐）
     this.auditMagic = Buffer.from((config.auditMagic || 'PHAUD1\0').padEnd(8, '\0'), 'utf8')
@@ -229,6 +244,9 @@ export class StorageService extends Service {
 
   /** 文件库是否明文落盘（诊断与测试断言用）。 */
   get fileLibPlain(): boolean { return this.plainFileLib }
+
+  /** 全明文总开关是否生效（svc-audit/admin/settings 读取；默认关）。 */
+  get plaintextAll(): boolean { return this.plainAll }
 
   /**
    * 该绝对路径是否落在「文件库明文前缀」内 —— 决定「要不要为它加密」。
@@ -395,7 +413,7 @@ export class StorageService extends Service {
    * 改成必填会波及所有调用方；而不传时退回「加密」是安全方向的默认。
    */
   async encryptBuffer(plain: Buffer, file?: string): Promise<Buffer> {
-    if (!this.enabled) return plain
+    if (!this.enabled || this.plainAll) return plain
     if (file !== undefined && this.isPlainPath(file)) return plain
     const key = await this.ensureKey()
     /* I6 委托：PHENC1 格式/算法归 ctx.crypto，storage 只保留「是否加密」的路径策略。
@@ -655,7 +673,7 @@ export class StorageService extends Service {
   async createWriteStream(file: string): Promise<{ stream: Writable; done: Promise<void> }> {
     /* `enabled:false` 与「文件库明文模式」是两件事，但写出来的形态一样（裸 fs 流）。
      * 合并成一个裸流分支，避免两条几乎相同的代码各自漂移。 */
-    if (!this.enabled || this.isPlainPath(file)) {
+    if (!this.enabled || this.plainAll || this.isPlainPath(file)) {
       const s = fsCreateWriteStream(file)
       const done = new Promise<void>((ok, fail) => { s.on('close', ok); s.on('error', fail) })
       return { stream: s, done }
@@ -674,7 +692,8 @@ export class StorageService extends Service {
    * @param encrypt true=强制 PHENC1 密文；false=强制裸明文。调用方负责先建目录。
    */
   async createForcedWriteStream(file: string, encrypt: boolean): Promise<{ stream: Writable; done: Promise<void> }> {
-    if (!encrypt) {
+    /* plainAll 开：总开关优先于调用方的强制加密意图（写路径一律明文）。 */
+    if (!encrypt || this.plainAll) {
       const s = fsCreateWriteStream(file)
       const done = new Promise<void>((ok, fail) => { s.on('close', ok); s.on('error', fail) })
       return { stream: s, done }
@@ -759,8 +778,11 @@ export class StorageService extends Service {
    * 读取：逐块解析解密。单条损坏跳过（与明文 JSONL 容错一致）。
    */
 
-  /** 加密追加一条审计记录（返回加密块 Buffer，调用方 append 到文件末尾）。 */
+  /** 加密追加一条审计记录（返回加密块 Buffer，调用方 append 到文件末尾）。
+   *  plainAll 开：返回明文行 + 换行（JSONL），账本 append/prune 三条路同时明文。
+   *  读侧 auditScan 本来就兼容旧明文 JSONL，存量 PHAUD1 块照常解（回滚可读）。 */
   async auditEncryptBlock(plain: string): Promise<Buffer> {
+    if (this.plainAll) return Buffer.from(plain + '\n', 'utf8')
     const key = await this.ensureKey()
     const iv = randomBytes(12)
     const cipher = createCipheriv('aes-256-gcm', key, iv)
@@ -838,6 +860,56 @@ export class StorageService extends Service {
   /** 解析审计加密块文件 → 明文行数组（兼容旧签名；需要统计信息请用 auditScan）。 */
   async auditDecryptAll(file: string): Promise<string[]> {
     return (await this.auditScan(file)).lines
+  }
+
+  /**
+   * 只读块头统计（**不解密**）：块数 / 结构完整性 / 尾部残留字节。
+   *
+   * 2026-12-09 提速：`auditScan` 的时间 99.6% 花在 AES-GCM 解密上（实测 68 MB /
+   * 265,452 块要 7,467 ms，而只读 12 字节块头只要 30 ms）。健康检查、完整性诊断
+   * 只需要「有几块、有没有结构断裂」，不需要明文，因此单开这条路径。
+   *
+   * 判据与 `auditScan` 保持一致：
+   *   - 无魔数头 = 旧明文 JSONL：行数即块数（按 `\n` 切，与 auditScan 同口径）；
+   *   - 有魔数：按 `magic(8) + len(4)` 逐块跳，**不**校验 tag（那需要解密）。
+   * 因此 `badBlocks` 恒为 0：坏 tag 只有解密才知道，这里报不出——调用方必须知道
+   * 这一点（见 privhub-svc-audit 的 stats()，它把「需要解密才能确认的坏块」单列缓存）。
+   */
+  async auditBlockStats(file: string): Promise<{
+    totalBlocks: number
+    okBlocks: number
+    badBlocks: number
+    trailingBytes: number
+    encrypted: boolean
+    /** 文件字节数（调用方按 size+mtime 缓存解密统计时用） */
+    size: number
+  }> {
+    const data = await readFile(file).catch(() => null)
+    if (!data) {
+      return { totalBlocks: 0, okBlocks: 0, badBlocks: 0, trailingBytes: 0, encrypted: false, size: 0 }
+    }
+    if (!(data.length >= 8 && data.subarray(0, 8).equals(this.auditMagic))) {
+      const lines = data.toString('utf8').split('\n').filter((l) => l.trim() !== '')
+      return { totalBlocks: lines.length, okBlocks: lines.length, badBlocks: 0, trailingBytes: 0, encrypted: false, size: data.length }
+    }
+    let off = 0
+    let total = 0
+    while (off + 12 <= data.length) {
+      if (!data.subarray(off, off + 8).equals(this.auditMagic)) break
+      const len = data.readUInt32BE(off + 8) // iv(12) + body + tag(16)
+      const payloadEnd = off + 12 + 12 + len
+      if (payloadEnd > data.length) break
+      total++
+      off = payloadEnd
+    }
+    return {
+      totalBlocks: total,
+      okBlocks: total,
+      badBlocks: 0,
+      trailingBytes: data.length - off,
+      encrypted: true,
+      size: data.length,
+    }
   }
 
   /* ---------- 迁移（明文 → 密文） ---------- */
@@ -1438,6 +1510,8 @@ export function apply(ctx: Context, config: Config): void {
       console.warn('[storage] 临时文件清理失败（不影响启动）：' + msgOf(e))
     }
     try {
+      /* 2026-12-10：全明文模式下明文是**目标形态**，不是待修缺陷 —— 不打印催促迁移日志。 */
+      if (svc.plaintextAll) return
       const files = await svc.scanPlaintextSystemFiles()
       if (files.length === 0) return
       console.warn('[storage] 有 ' + files.length + ' 个系统数据文件仍以明文落盘：'

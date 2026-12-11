@@ -7,8 +7,9 @@
  * @module tests/hardening
  */
 
-import { rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { rmSync, existsSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   createSuite, ok, eq, includes,
   loginOk, uploadFile, listDir, safeDelete, purgeTrashOfProject,
@@ -18,6 +19,9 @@ import {
 const PROJECT = process.env.PRIVHUB_TEST_PROJECT || '公共'
 const PFX = '_hard_'
 const TEST_ROOT = process.env.PRIVHUB_TEST_ROOT || ''
+/** 本期已归档插件的判据：产品树 plugins/ 下没有对应目录（_deprecated-review 下算归档）。 */
+const HERE = dirname(fileURLToPath(import.meta.url))
+const PLUGINS_DIR = join(HERE, '..', 'plugins')
 
 /**
  * 清理测试账号的个人空间目录。
@@ -102,8 +106,20 @@ export function build() {
       '密文状态下仍能正确读出设置')
   })
 
+  /* ---- S7/S8 邀请码、S6 Office AI ----
+   * 2026-12-11 蓝图对齐（总册 §四/§九）：9 册全文无「邀请码」「AI/模型配置」，
+   * privhub-files-invite / privhub-svc-office 已归档（见 plugins/_deprecated-review/），
+   * 对应 /invite/*、/ai/office/* 本期不存在。createSuite 无法表达"跳过"，
+   * 注册了就只能计假失败，故与 security 的 S3/S4 同口径：真源不在产品树时不注册，
+   * 打印可见跳过说明。功能复活时移回目录即自动恢复断言数。 */
+  const inviteArchived = !existsSync(join(PLUGINS_DIR, 'privhub-files-invite', 'src', 'index.ts'))
+  const officeArchived = !existsSync(join(PLUGINS_DIR, 'privhub-svc-office', 'src', 'index.ts'))
+
   /* ---- S7：邀请码/发布码随机性 ---- */
-  s.test('S7 邀请码长度与字符集', async () => {
+  if (inviteArchived) {
+    console.log('  ⏭️  跳过 S7 邀请码长度/字符集、随机性、S8 邀请探测限流：privhub-files-invite 已归档（本期无邀请码功能）')
+  } else {
+    s.test('S7 邀请码长度与字符集', async () => {
     const r = await POST('/privhub/api/invite/create?project=' + encodeURIComponent(PROJECT), { token: admin })
     ok(r.json && r.json.ok, '创建邀请失败：' + r.text.slice(0, 120))
     const code = r.json.code
@@ -143,8 +159,12 @@ export function build() {
     }
     ok(got429, '连续探测应触发 429 限流')
   })
+  } // inviteArchived
 
   /* ---- S6：Office AI Key 的项目白名单与 ACL ---- */
+  if (officeArchived) {
+    console.log('  ⏭️  跳过 S6 Office AI Key 白名单、无 Key 返回 401：privhub-svc-office 已归档（本期无 AI 接口）')
+  } else {
   s.test('S6 Office AI Key 受项目白名单约束', async () => {
     const all = await GET('/privhub/api/projects', { token: admin })
     const other = (all.json?.projects || []).find((p) => p !== PROJECT)
@@ -173,6 +193,7 @@ export function build() {
     const r = await GET('/privhub/api/ai/office/read?project=' + encodeURIComponent(PROJECT) + '&path=x.docx')
     eq(r.status, 401, '无 Key 应 401')
   })
+  } // officeArchived
 
   /* ---- S11：注册开关 ---- */
   s.test('S11 注册受 allowSelfRegister 开关控制', async () => {

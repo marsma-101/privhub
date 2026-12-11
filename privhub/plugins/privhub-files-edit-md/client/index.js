@@ -266,6 +266,10 @@ function buildFrontmatter(meta) {
  * `md` **必须留着**：本文件 `openEditor()` 第一句就是 `isEditableText(e.name)` 闸，
  * 界面上多处 `entry:open`（右键「编辑」、详情面板按钮）**不带** md 的额外放行条件。 */
 const EDITABLE_TEXT_EXTS = ['md', 'txt', 'json', 'csv', 'log', 'yaml', 'yml', 'ini', 'py', 'sh', 'bat', 'sql', 'xml', 'js', 'ts', 'css']
+
+/* 2026-12-09 首屏提速：EasyMDE 的样式是否已注入（模块级标记，不查 DOM）。
+ * 脚本/样式从 <head> 移出后，首次点开浮层编辑器才按需加载 —— 见 ensureEasyMde()。 */
+let mdeCssInjected = false
 function isEditableText(name) {
   const ext = (name.split('.').pop() || '').toLowerCase()
   return EDITABLE_TEXT_EXTS.includes(ext)
@@ -365,8 +369,57 @@ const MdEditor = {
     },
   },
   methods: {
+    /* 2026-12-09 首屏提速：EasyMDE 已从 <head> 移出（原约 110 KB gz 阻塞脚本 + 3 KB 样式）。
+     * 首次点开浮层编辑器时才加载，三条纪律：
+     *   ① **先判全局是否已存在**（测试沙箱就是注入 window.EasyMDE 的，见
+     *      tests/personal-ui.mjs 的 NS.K.EasyMDE）——已存在时**同步**构造，既有断言零改动、
+     *      也不引入异步时序；
+     *   ② 同一时刻只发一次加载（共享 Promise），失败后清掉句柄以便下次重试；
+     *   ③ 加载期间给出可见状态，不静默卡住（本项目最忌讳的静默毛病）。 */
+    ensureEasyMde() {
+      if (typeof EasyMDE !== 'undefined') return Promise.resolve(true)
+      if (this._mdeLoading) return this._mdeLoading
+      const self = this
+      this.status = '编辑器加载中…'
+      this._mdeLoading = new Promise((resolve, reject) => {
+        const done = () => { self._mdeLoading = null; resolve(true) }
+        const fail = (e) => { self._mdeLoading = null; reject(e) }
+        try {
+          /* 样式只注入一次：用模块级标记记，**不查 DOM**。
+           * （本插件的纪律：自己的节点一律 this.$el，别家的一律不问；见 personal-ui 的
+           * 「edit-md 不再从整个文档里查任何东西」断言。） */
+          if (!mdeCssInjected) {
+            mdeCssInjected = true
+            const link = document.createElement('link')
+            link.id = 'privhub-easymde-css'
+            link.rel = 'stylesheet'
+            link.href = '/vendor/easymde.min.css'
+            document.head.appendChild(link)
+          }
+          const s = document.createElement('script')
+          s.src = '/vendor/easymde.min.js'
+          s.onload = done
+          s.onerror = () => fail(new Error('EasyMDE 脚本加载失败'))
+          document.head.appendChild(s)
+        } catch (e) { fail(e) }
+      })
+      return this._mdeLoading
+    },
     /* G2：创建/销毁 EasyMDE 实例（无构建链，单文件 UMD） */
     initMde() {
+      if (this.mde) return
+      /* 已预置（测试沙箱 / 同一会话里已加载过）→ 同步构造，行为与改造前一致 */
+      if (typeof EasyMDE !== 'undefined') { this.buildMde(); return }
+      const self = this
+      this.ensureEasyMde().then(() => {
+        // 加载期间用户可能已关掉浮层/切到内嵌：只在仍然需要时构造
+        if (self.open && self.mode === 'float' && !self.mde) self.buildMde()
+      }).catch((e) => {
+        self.status = '编辑器加载失败：' + ((e && e.message) || e) + '（可重新打开重试）'
+      })
+    },
+    /** 真正构造 EasyMDE（只在脚本可用后调用）。 */
+    buildMde() {
       if (this.mde) return
       const self = this
       this.mde = new EasyMDE({

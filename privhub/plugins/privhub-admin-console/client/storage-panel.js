@@ -113,6 +113,8 @@ export const StoragePanel = {
       /* 缺陷 3.2：明文迁移备份清单（GET /storage/backups）。null = 未取到，不猜。 */
       plainBackups: null,
       plainBackupsBusy: false,
+      /* 2026-12-10：全明文总开关生效值，打开时隐藏"迁移为密文"入口。 */
+      plainAll: false,
     }
   },
   computed: {
@@ -287,6 +289,9 @@ export const StoragePanel = {
         ? s.data.settings.plainStorage
         : null
       this.plainLib = eff !== null ? eff : fromSettings
+      /* 2026-12-10：全明文总开关生效值（后端 effective.plainAll）。打开时隐藏
+       * 「一键迁移为密文」按钮与"待迁移"催促文案——后端也会 410 兜底拒绝。 */
+      this.plainAll = !!(s.ok && s.data && s.data.effective && s.data.effective.plainAll === true)
       this.loading = false
     },
     /** 切换「用户文件明文落盘」。如实提交、如实回读，失败就还原勾选。 */
@@ -487,7 +492,9 @@ export const StoragePanel = {
                 <span class="ad-chip" v-if="!v.stat || !v.stat.online">离线</span>
                 <span class="ad-chip" v-else-if="!v.writable">不可写</span>
                 <span class="st-vol-grow"></span>
-                <button v-if="v.isSystemRoot && data && data.defaultVolumeId !== v.id"
+                <!-- 2026-12-10 三层卷：「设为默认写入」对**所有**卷开放（此前 v-if 限 isSystemRoot，
+                 * 导致热盘/外挂卷永远设不成默认，写入路由形同虚设）。权限仍在后端 adminOnly。 -->
+                <button v-if="data && data.defaultVolumeId !== v.id"
                   class="ad-btn ad-btn-sm" @click="setDefault(v.id)">设为默认</button>
                 <button v-if="!v.isSystemRoot" class="ad-btn ad-btn-sm"
                   @click="editing === v.id ? cancelEdit() : startEdit(v)">
@@ -562,7 +569,8 @@ export const StoragePanel = {
                 <summary>三类数据分别是什么形态？</summary>
                 <div class="st-details-body">
                   <div>· <strong>用户文件</strong>（上传的文档/图片）：受上面开关控制。</div>
-                  <div>· <strong>系统数据</strong>（账号、审计、会话、密钥）：目标形态为加密，当前仍有 {{ (plainFiles && plainFiles.total) || 0 }} 个明文文件待迁移（见下方清单）。</div>
+                  <div v-if="!plainAll">· <strong>系统数据</strong>（账号、审计、会话、密钥）：目标形态为加密，当前仍有 {{ (plainFiles && plainFiles.total) || 0 }} 个明文文件待迁移（见下方清单）。</div>
+                  <div v-else>· <strong>系统数据</strong>（账号、审计、会话、密钥）：全明文模式已开启，不再迁移为密文。</div>
                   <div>· <strong>历史密文</strong>（老库遗留）：读取时自动解密；搬迁后按当前模式落盘。</div>
                 </div>
               </details>
@@ -575,7 +583,7 @@ export const StoragePanel = {
                   <div v-if="!plainFiles.encryptionEnabled" class="ad-dim">加密未启用，无需迁移。</div>
                   <template v-else>
                     <div v-if="plainFiles.total > 0" class="ad-dim" style="margin-bottom:8px">
-                      目标形态为加密，当前仍有 <strong>{{ plainFiles.total }}</strong> 个明文文件待迁移。
+                      目标形态为加密，当前仍有 <strong>{{ plainFiles.total }}</strong> 个明文文件待迁移。（全明文模式已忽略本提示）
                     </div>
                     <div v-else class="ad-dim">系统数据已全部加密 ✅</div>
                     <div v-if="plainFiles.files && plainFiles.files.length" style="margin:8px 0;line-height:1.8">
@@ -584,7 +592,7 @@ export const StoragePanel = {
                         <span class="ad-chip">{{ kindLabel(f.kind) }}</span>
                       </div>
                     </div>
-                    <div class="ad-actions" style="margin-top:8px" v-if="plainFiles.total > 0">
+                    <div class="ad-actions" style="margin-top:8px" v-if="!plainAll && plainFiles.total > 0">
                       <button class="ad-btn ad-btn-primary ad-btn-sm" :disabled="plainFilesBusy" @click="migratePlain">
                         {{ plainFilesBusy ? '迁移中…' : '一键迁移为密文' }}
                       </button>

@@ -262,6 +262,8 @@ function ensureBaseDirs() {
   ensureDir(join(HOME_DIR, 'tmp', 'nginx', 'fastcgi'))
   ensureDir(join(HOME_DIR, 'tmp', 'nginx', 'uwsgi'))
   ensureDir(join(HOME_DIR, 'tmp', 'nginx', 'scgi'))
+  /* A5：auth_request 短缓存目录。nginx 要求 proxy_cache_path 的目录已存在，否则 -t 失败。 */
+  ensureDir(join(HOME_DIR, 'tmp', 'nginx', 'auth-cache'))
 }
 
 function log(...args) {
@@ -1023,14 +1025,24 @@ function authPluginLocations(a) {
     return '        # （当前 release 未声明 auth slot 插件；登录框若缺失请检查插件目录）'
   }
   const names = dirs.map((d) => d.replace(/[.]/g, '\\.')).join('|')
+  /* 2026-12-09 提速（A4）：插件 URL 带版本段 `/privhub-plugins/<version>/<dir>/<file>`。
+   * 版本段必须**只匹配当前版本**：旧页面在切换后仍会懒加载自己的模块，它会请求旧版本段，
+   * 这里不匹配 → 落到下面那条通用 location（也带版本段、且 alias 指向当前 release），
+   * 于是拿到 404 而不是「新版本的旧文件名」—— 这正是我们要的：宁可明确失败，也不静默错版。
+   * （旧 release 目录若还在盘上，可由 ops 另行挂 alias；本批不引入跨版本读旧 release 的路径。） */
   return [
-    `        location ~ ^/privhub-plugins/(${names})/(.+)$ {`,
+    `        location ~ ^/privhub-plugins/${escapeRegex(a.version)}/(${names})/(.+)$ {`,
     `            alias "${configPathValue(a.releaseDir)}/plugins/$1/client/$2";`,
-    '            add_header Cache-Control "no-cache" always;',
+    '            add_header Cache-Control "public, max-age=31536000, immutable" always;',
     '            add_header X-Content-Type-Options "nosniff" always;',
     `            add_header X-PrivHub-Version "${a.version}" always;`,
     '        }',
   ].join('\n')
+}
+
+/** 把版本号里对 nginx location 正则有意义的字符转义（版本只允许 [0-9A-Za-z._-]，'.' 需转义）。 */
+function escapeRegex(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
 /**
@@ -1145,6 +1157,8 @@ function renderNginxConfig(a) {
     CONTROL_PORT: String(CONFIG.controlPort),
     ACTIVE_PORT: String(a.port),
     ACTIVE_VERSION: a.version,
+    /* 版本段在 nginx location 正则里用，'.' 等需转义（3.8.2 → 3\.8\.2）。 */
+    ACTIVE_VERSION_ESC: String(a.version).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
   }
   for (const [key, val] of Object.entries(map)) text = text.split(`{{${key}}}`).join(val)
   if (/\{\{[^}]*\}\}/.test(text)) throw httpError(500, 'nginx 配置模板仍有未替换的占位符', 'PRIVHUB_CONFIG_TEMPLATE')

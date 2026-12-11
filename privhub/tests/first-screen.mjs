@@ -23,8 +23,34 @@
  * @module tests/first-screen
  */
 
+import { readdirSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createSuite, ok, eq, GET, POST, loginOkWithCookie, BASE } from './lib.mjs'
 import { report } from './lib.mjs'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+
+/**
+ * 本期「已装配插件」的权威清单：遍历 plugins 目录下各插件的 client/manifest.json，只数非空 slots 的插件。
+ * 2026-12-11 蓝图对齐：manifest 端点本来就只聚合这一批（空槽插件不返回、
+ * plugins/_deprecated-review/ 下的归档插件没有顶层 manifest），所以「数量阈值」
+ * 改为与实际安装集合逐一比对——比硬编码 25 更能防回退。
+ */
+function installedPluginIds() {
+  const root = process.env.PRIVHUB_TEST_ROOT || join(HERE, '..')
+  const dir = join(root, 'plugins')
+  const ids = []
+  for (const ent of readdirSync(dir, { withFileTypes: true })) {
+    if (!ent.isDirectory() || ent.name.startsWith('_')) continue
+    const mf = join(dir, ent.name, 'client', 'manifest.json')
+    try {
+      const raw = JSON.parse(readFileSync(mf, 'utf8'))
+      if (raw.id && Array.isArray(raw.slots) && raw.slots.length > 0) ids.push(raw.id)
+    } catch { /* 无 manifest / 解析坏：与服务端 collectManifests 一样跳过 */ }
+  }
+  return ids.sort()
+}
 
 export function build() {
   const s = createSuite('首屏链路（first-screen）')
@@ -70,14 +96,18 @@ export function build() {
   s.test('⑤ 登录后拿到完整清单（数量显著变多）', async () => {
     const r = await GET('/privhub/api/shell/manifest', { token })
     full = r.json?.manifests || []
-    ok(full.length >= 25, `完整清单应 >= 25 个插件（实际 ${full.length}）`)
+    const expected = installedPluginIds()
+    ok(expected.length > 0, '应能数到本期已装配插件（读 plugins/*/client/manifest.json）')
+    const ids = full.map((m) => m.id).sort()
+    eq(ids.join(','), expected.join(','),
+      `完整清单应逐一等于本期已装配插件（期望 ${expected.length} 个，实际 ${full.length} 个）`)
     ok(full.length > minimal.length,
       `完整清单必须多于最小清单（最小 ${minimal.length} → 完整 ${full.length}）`)
   })
 
   s.test('⑥ 工作区所有插件资源可加载（无断链）', async () => {
     const withEntry = full.filter((m) => m.entry)
-    ok(withEntry.length >= 25, `应有多数插件带 entry（实际 ${withEntry.length}）`)
+    eq(withEntry.length, full.length, '完整清单里每个插件都应有 entry')
     const failed = []
     for (const m of withEntry) {
       // 用 Cookie（浏览器 import() 的真实通道），而非 Bearer
@@ -93,7 +123,7 @@ export function build() {
     // 其余插件未登录一律拒绝，避免「用地址直接读取页面信息」。
     const isAuthSlot = (m) => (m.slots || []).includes('auth')
     const guarded = full.filter((m) => m.entry && !isAuthSlot(m))
-    ok(guarded.length >= 25, `应有多数插件受保护（实际 ${guarded.length}）`)
+    ok(guarded.length > 0, `应有受保护的非 auth 插件（实际 ${guarded.length}）`)
 
     const leaks = []
     for (const m of guarded) {
@@ -112,18 +142,27 @@ export function build() {
     }
   })
 
-  s.test('⑦ 关键 slot 齐全（登录后不是空壳）', async () => {
+  s.test('⑦ 本期关键 slot 齐全（登录后不是空壳）', async () => {
     const all = new Set()
     for (const m of full) for (const sl of (m.slots || [])) all.add(sl)
+    /* 2026-12-11 蓝图对齐（总册 §四/§五 + 前端 §3.14）：
+     * search-view / tags / template / kg / wiki / rag-view 属 §五「暂不提供」或
+     * §九「后续开放」，对应插件已归档、本期不应出现。
+     * 替换为本期真实必现的骨架/文件区/看板/日历/回收站/管理/Webhook slot。 */
     const need = [
       'auth', 'app-iconbar', 'user-area', 'welcome',   // 骨架框架
       'tree', 'panel', 'preview',                       // 文件区三栏
-      'trash-view', 'search-view', 'fav-view',          // 常用视图
+      'trash-view', 'fav-view',                         // 常用视图（本期）
+      'taskboard-view', 'calendar-view',                // 本期：四列看板 + 日历
       'settings', 'admin', 'acl', 'audit',              // 管理
-      'tags', 'template', 'kg', 'wiki', 'rag-view',     // 知识库与 AI
+      'admin-webhook', 'home',                          // 本期：Webhook + 工作台
     ]
     const missing = need.filter((n) => !all.has(n))
-    ok(missing.length === 0, `关键 slot 应齐全${missing.length ? '，缺失：' + missing.join(', ') : '（' + need.length + ' 个）'}`)
+    ok(missing.length === 0, `本期关键 slot 应齐全${missing.length ? '，缺失：' + missing.join(', ') : '（' + need.length + ' 个）'}`)
+    // 反向断言：后续开放的页面入口不能作为必现 slot 混进来（防止把归档插件又登记回来）
+    for (const later of ['search-view', 'kg', 'wiki', 'rag-view']) {
+      ok(!all.has(later), `后续开放的 ${later} 不应在本期清单里`)
+    }
   })
 
   return s

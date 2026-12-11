@@ -211,7 +211,12 @@ export function registerSettingsRoutes(ctx: Context): void {
         ok: true,
         settings: await loadSettings(ctx.storage),
         restartRequired: [],
-        effective: { fileLibPlain: ctx.storage.fileLibPlain === true, source: 'storage' },
+        effective: {
+          fileLibPlain: ctx.storage.fileLibPlain === true,
+          /* 2026-12-10：全明文总开关生效值，前端据此隐藏"一键迁移为密文"按钮。 */
+          plainAll: (ctx.storage as unknown as { plaintextAll?: boolean }).plaintextAll === true,
+          source: 'storage',
+        },
       })
       return
     }

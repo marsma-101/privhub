@@ -101,6 +101,8 @@ export function registerVolumeRoutes(
       ok: true,
       volumes: views,
       defaultVolumeId: svc.defaultVolumeId,
+      homeVolumeId: svc.homeVolumeId,
+      minTieringBytes: svc.minTieringBytes,
       tieringEnabled: svc.tieringEnabled,
       /* 默认库根（`volumeId=null` 的条目落这里）。界面要单独显示它，
        * 因为用户需要知道「没挂卷时数据在哪」。 */
@@ -130,7 +132,7 @@ export function registerVolumeRoutes(
     if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'method not allowed' })
     const body = await readJsonBody<{
       root?: string; label?: string; role?: string; highWatermark?: number; note?: string
-      layout?: string
+      layout?: string; purpose?: string
     }>(req, res)
     if (body === null) return
     try {
@@ -141,6 +143,7 @@ export function registerVolumeRoutes(
         highWatermark: body.highWatermark,
         note: body.note,
         layout: body.layout === 'tiered' || body.layout === 'flat' ? body.layout : undefined,
+        purpose: body.purpose === 'backup' ? 'backup' : undefined,
       })
       if (!out.ok) return json(res, 400, { ok: false, error: out.error })
       json(res, 200, { ...listPayload(), volume: out.volume })
@@ -155,7 +158,7 @@ export function registerVolumeRoutes(
     if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'method not allowed' })
     const body = await readJsonBody<{
       id?: string; label?: string; role?: string; highWatermark?: number; enabled?: boolean; note?: string
-      layout?: string
+      layout?: string; purpose?: string | null
     }>(req, res)
     if (body === null) return
     const id = String(body.id ?? '').trim()
@@ -168,6 +171,7 @@ export function registerVolumeRoutes(
         enabled: body.enabled,
         note: body.note,
         layout: body.layout === 'tiered' || body.layout === 'flat' ? body.layout : undefined,
+        purpose: body.purpose === 'backup' ? 'backup' : body.purpose === null ? null : undefined,
       })
       if (!out.ok) return json(res, 400, { ok: false, error: out.error })
       json(res, 200, listPayload())
@@ -198,13 +202,21 @@ export function registerVolumeRoutes(
   route('/privhub/api/volumes/settings', async (req: any, res: any) => {
     if (!adminOnly(req, res)) return
     if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'method not allowed' })
-    const body = await readJsonBody<{ defaultVolumeId?: string | null; tieringEnabled?: boolean }>(req, res)
+    const body = await readJsonBody<{
+      defaultVolumeId?: string | null; homeVolumeId?: string | null
+      minTieringBytes?: number; tieringEnabled?: boolean
+    }>(req, res)
     if (body === null) return
     try {
       if (body.defaultVolumeId !== undefined) {
         const out = await svc.setDefault(body.defaultVolumeId === null ? null : String(body.defaultVolumeId))
         if (!out.ok) return json(res, 400, { ok: false, error: out.error })
       }
+      if (body.homeVolumeId !== undefined) {
+        const out = await svc.setHome(body.homeVolumeId === null ? null : String(body.homeVolumeId))
+        if (!out.ok) return json(res, 400, { ok: false, error: out.error })
+      }
+      if (body.minTieringBytes !== undefined) await svc.setMinTieringBytes(Number(body.minTieringBytes))
       if (typeof body.tieringEnabled === 'boolean') await svc.setTiering(body.tieringEnabled)
       json(res, 200, listPayload())
     } catch (e) {

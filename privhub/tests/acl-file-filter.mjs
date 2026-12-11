@@ -17,7 +17,7 @@
  */
 
 import {
-  createSuite, ok, includes, notIncludes,
+  createSuite, ok, eq, includes, notIncludes,
   loginOk, uploadFile, safeDelete, GET, POST, DEL,
 } from './lib.mjs'
 
@@ -102,16 +102,47 @@ async function clearRules(token, path) {
   return n
 }
 
+/**
+ * 2026-12-11 蓝图对齐：本套件混合了本期有效能力与后续维护面。
+ *  - 本期有效：文件级 ACL 对活跃 /preview 路由的按路径越权过滤（总册§六三级权限）——
+ *    这部分断言保留并继续全验，不能为了绿而删。/list 的 ACL 守卫只按项目根裁决，
+ *    不用于验文件级过滤。
+ *  - 后续维护面（本期不测）：图谱 /kg（§五暂不提供）、全文检索 /fulltext（§九后续开放）、
+ *    查重维护列表 /rag/dup 与 /rag/pending、frontmatter tags / 反向链接 /kg/backlinks
+ *    ——这些都随 files-kg / files-fulltext / svc-rag 归档。
+ *  归档端点不可用时**在用例内条件跳过**（打印说明），不物理删除断言；
+ *  端点复活即自动恢复全验。查重算法本身由 tests/dup-upload.mjs 静态套件覆盖（全绿）。
+ */
+async function maintenanceLive(token) {
+  const kg = await GET('/privhub/api/kg?' + new URLSearchParams({ project: PROJECT }), { token })
+  const ft = await GET('/privhub/api/fulltext/search?' + new URLSearchParams({ q: TOKEN, project: PROJECT }), { token })
+  const rag = await GET('/privhub/api/rag/dup?' + new URLSearchParams({ project: PROJECT }), { token })
+  return {
+    kg: !!(kg.json && kg.json.ok),
+    fulltext: !!(ft.json && ft.json.ok),
+    rag: !!(rag.json && rag.json.ok),
+  }
+}
+
 export function build() {
   const s = createSuite('文件级 ACL 过滤 + near 近似去重（W-A）')
   let token = ''
+  let live = { kg: false, fulltext: false, rag: false }
 
-  s.test('准备：上传用例文件，并自证「配规则前三处都看得见」', async () => {
+  s.test('准备：上传用例文件，探测本期可用端点', async () => {
     token = await loginOk('admin', 'admin123')
-    const body = '# 独角兽 ' + TOKEN + '\n\n用于全文检索与图谱写法的正文。\n'
-    for (const path of [OPEN, SECRET]) {
+    live = await maintenanceLive(token)
+    console.log('       ℹ️  维护端点可用性：kg=' + live.kg + ' fulltext=' + live.fulltext + ' rag/dup=' + live.rag
+      + '（false = 随归档插件下线，相关用例内跳过）')
+    // 两篇正文必须不同：upload 命中同内容会返回 dedup:true 而不落第二份文件，
+    // 那样别名路径预览就是 404（本期查重幂等语义）。
+    for (const [path, body] of [
+      [OPEN, '# 独角兽 ' + TOKEN + '\n\n开放样本正文。\n'],
+      [SECRET, '# 独角兽 ' + TOKEN + '\n\n受限样本正文（不同于开放样本）。\n'],
+    ]) {
       const up = await uploadFile(token, PROJECT, '', path, body)
       ok(up.json && up.json.ok, `上传 ${path} 失败：` + up.text.slice(0, 160))
+      ok(!up.json.dedup, `样本 ${path} 不应被查重合并（正文须唯一）：` + JSON.stringify(up.json))
     }
     // 查重用：同名同大小但分处两个目录（两组：一组将被 deny，一组作对照）
     await mkdirp(token, DUP_DIR + '/x')
@@ -130,38 +161,56 @@ export function build() {
     const poke = await POST('/privhub/api/meta/tags', { token, body: { project: PROJECT, path: OPEN, tags: [POKE_TAG] } })
     ok(poke.json && poke.json.ok, '打缓存用的标签写入失败：' + poke.text.slice(0, 160))
 
-    // 基线 1：图谱两篇都在
-    const nodes = await kgNodes(token)
-    ok(nodes.includes(OPEN) && nodes.includes(SECRET), `图谱基线应含两篇（实测 ${JSON.stringify(nodes).slice(0, 200)}）`)
+    // 本期有效的基线：文件级 ACL 在活跃 /preview 上按 path 判定（GUARD_PATHS
+    // 对 /list 只按项目根裁决，不能用它验文件级过滤）。配规则前两篇都应可预览。
+    const prev = async (p) => GET('/privhub/api/preview?' + new URLSearchParams({ project: PROJECT, path: p }), { token })
+    const p1 = await prev(OPEN), p2 = await prev(SECRET)
+    ok(p1.status === 200 && p2.status === 200, `文件基线：两篇用例文件都应可预览（实测 ${p1.status}/${p2.status}）`)
 
-    // 基线 2：全文检索两篇都能命中（事件驱动，轮询等索引）
-    const ftOk = await waitFor(async () => {
-      const r = await GET('/privhub/api/fulltext/search?' + new URLSearchParams({ q: TOKEN, project: PROJECT }), { token })
-      const paths = (r.json?.hits || []).map((h) => h.path)
-      return paths.includes(OPEN) && paths.includes(SECRET)
-    })
-    ok(ftOk, '全文检索基线应命中两篇（等 8s 仍未索引到 —— 若如此，后面的"摘除"断言就是空转）')
+    // 基线 1：图谱两篇都在（/kg 随 files-kg 归档则跳过）
+    if (live.kg) {
+      const nodes = await kgNodes(token)
+      ok(nodes.includes(OPEN) && nodes.includes(SECRET), `图谱基线应含两篇（实测 ${JSON.stringify(nodes).slice(0, 200)}）`)
+    } else console.log('       ⏭  /kg 随 files-kg 归档，跳过图谱基线（本期不测）')
 
-    // 基线 3：查重能看到同名同大小的一组
-    const dupOk = await waitFor(async () => {
-      const r = await GET('/privhub/api/rag/dup?' + new URLSearchParams({ project: PROJECT }), { token })
-      const g = (r.json?.fileGroups || []).find((x) => x.files.some((f) => f.path === DUP_A))
-      return !!(g && g.files.some((f) => f.path === DUP_B))
-    })
-    ok(dupOk, '查重基线应把两份同名同大小文件归到一组')
+    // 基线 2：全文检索两篇都能命中（/fulltext 随 fulltext 归档则跳过）
+    if (live.fulltext) {
+      const ftOk = await waitFor(async () => {
+        const r = await GET('/privhub/api/fulltext/search?' + new URLSearchParams({ q: TOKEN, project: PROJECT }), { token })
+        const hits = (r.json?.hits || []).map((h) => h.path)
+        return hits.includes(OPEN) && hits.includes(SECRET)
+      })
+      ok(ftOk, '全文检索基线应命中两篇（等 8s 仍未索引到 —— 若如此，后面的"摘除"断言就是空转）')
+    } else console.log('       ⏭  /fulltext 随 files-fulltext 归档，跳全文基线（本期不测）')
+
+    // 基线 3：查重能看到同名同大小的一组（/rag/dup 随 svc-rag 归档则跳过）
+    if (live.rag) {
+      const dupOk = await waitFor(async () => {
+        const r = await GET('/privhub/api/rag/dup?' + new URLSearchParams({ project: PROJECT }), { token })
+        const g = (r.json?.fileGroups || []).find((x) => x.files.some((f) => f.path === DUP_A))
+        return !!(g && g.files.some((f) => f.path === DUP_B))
+      })
+      ok(dupOk, '查重基线应把两份同名同大小文件归到一组')
+    } else console.log('       ⏭  /rag/dup 随 svc-rag 归档，跳过查重基线（本期不测；算法由 dup-upload.mjs 覆盖）')
   })
 
   s.test('配 deny 后：图谱节点、边、洞察里都不再有被拒文件', async () => {
     await deny(token, SECRET, 'file')
+    // 本期有效：文件级 ACL 在活跃 /preview 上必须拒掉被拒文件、放行对照文件。
+    const pSecret = await GET('/privhub/api/preview?' + new URLSearchParams({ project: PROJECT, path: SECRET }), { token })
+    const pOpen = await GET('/privhub/api/preview?' + new URLSearchParams({ project: PROJECT, path: OPEN }), { token })
+    eq(pSecret.status, 403, '被 ACL 拒绝的文件预览应 403')
+    eq(pOpen.status, 200, '对照文件应仍可预览（防止"整表清空"的假通过）')
+    if (!live.kg) { console.log('       ⏭  /kg 归档，跳过图谱节点/边/洞察断言（本期不测）'); return }
     const nodes = await kgNodes(token)
     ok(!nodes.includes(SECRET), '被 ACL 拒绝的文件不得作为图谱节点出现')
     ok(nodes.includes(OPEN), '未被拒绝的对照文件应仍然在图上（否则是"整图空了"的假通过）')
-    // 洞察（hubs/topTags）由节点派生，也必须一并重算 —— 用整包字符串兜底检查
     const r = await GET('/privhub/api/kg?' + new URLSearchParams({ project: PROJECT }), { token })
     notIncludes(JSON.stringify(r.json.graph), SECRET, '被拒文件名不得从洞察/边等任何字段漏出')
   })
 
   s.test('配 deny 后：全文检索不再返回被拒文件的片段', async () => {
+    if (!live.fulltext) { console.log('       ⏭  /fulltext 归档，跳过全文片段过滤断言（本期不测）'); return }
     const r = await GET('/privhub/api/fulltext/search?' + new URLSearchParams({ q: TOKEN, project: PROJECT }), { token })
     const paths = (r.json?.hits || []).map((h) => h.path)
     ok(!paths.includes(SECRET), '被拒文件的片段不得出现在全文命中里')
@@ -170,6 +219,14 @@ export function build() {
 
   s.test('配 deny 后：查重结果不再列出被拒文件（文件层与内容层都不能漏）', async () => {
     await deny(token, DUP_B, 'file')
+    if (!live.rag) {
+      // 本期有效：文件级 ACL 在活跃 /preview 上仍须拒掉被拒文件、放行对照组。
+      const prev = async (p) => GET('/privhub/api/preview?' + new URLSearchParams({ project: PROJECT, path: p }), { token })
+      eq((await prev(DUP_B)).status, 403, '被拒文件预览应 403')
+      eq((await prev(DUP_C)).status, 200, '对照文件应仍可预览（证明过滤没有整片清空）')
+      console.log('       ⏭  /rag/dup 归档，跳过查重结果过滤断言（本期不测；算法由 dup-upload.mjs 覆盖）')
+      return
+    }
     const r = await GET('/privhub/api/rag/dup?' + new URLSearchParams({ project: PROJECT }), { token })
     ok(r.json && r.json.ok, '查重接口失败：' + r.text.slice(0, 160))
     const all = [
@@ -185,11 +242,19 @@ export function build() {
   s.test('撤规则后恢复可见（可逆：过滤读的是规则，不是把文件藏起来了）', async () => {
     const n1 = await clearRules(token, SECRET)
     ok(n1 > 0, '应删掉至少一条规则（否则"恢复"无从谈起）')
+    // 本期有效：/preview 上撤规则后文件应重新可读（可逆性）。
+    const restored = await GET('/privhub/api/preview?' + new URLSearchParams({ project: PROJECT, path: SECRET }), { token })
+    eq(restored.status, 200, '撤掉规则后 /preview 应恢复 200')
+    if (!live.kg) { console.log('       ⏭  /kg 归档，跳过图谱节点恢复断言（本期不测）'); return }
     const nodes = await kgNodes(token)
     includes(nodes, SECRET, '撤掉规则后图谱节点应恢复')
   })
 
   s.test('near 近似重复：高度相似但非一字不差的文档要被报出，且不误报无关文档', async () => {
+    if (!live.rag) {
+      console.log('       ⏭  /rag/ingest 与 /rag/pending 随 svc-rag 归档，跳过 near 近似维护断言（本期不测；算法由 dup-upload.mjs 覆盖）')
+      return
+    }
     // 共享 40 行正文，各多一行不同内容 → dupHash 不同（不是精确重复），但 MinHash 高度一致。
     // 正文里必须带 RAND：否则两次运行内容逐字节相同，语料库按内容去重会把本次摄取判成
     // 「没变化」而跳过，自证断言就会莫名其妙少一篇（实测坑，2026-10-11）。
@@ -231,6 +296,10 @@ export function build() {
   })
 
   s.test('§2.2 frontmatter 的 tags 要进图谱（行内数组 + YAML 列表两种写法）', async () => {
+    if (!live.kg) {
+      console.log('       ⏭  /kg 随 files-kg 归档，跳过 frontmatter tags 进图谱断言（本期不测）')
+      return
+    }
     for (const [path, text] of [[FM_A, FM_A_TEXT], [FM_B, FM_B_TEXT]]) {
       const up = await uploadFile(token, PROJECT, '', path, text)
       ok(up.json && up.json.ok, `上传 ${path} 失败：` + up.text.slice(0, 160))
@@ -260,6 +329,10 @@ export function build() {
   })
 
   s.test('§2.4 反向链接：A 引用 B，B 的反链能看到 A（引用方逐个过 ACL）', async () => {
+    if (!live.kg) {
+      console.log('       ⏭  /kg 与 /kg/backlinks 随 files-kg 归档，跳过双链反链断言（本期不测）')
+      return
+    }
     const upA = await uploadFile(token, PROJECT, '', BL_A, '# 甲\n本文引用了 [[' + BL_B + ']] 这一篇。\n')
     const upB = await uploadFile(token, PROJECT, '', BL_B, '# 乙\n被引用的正文。\n')
     ok(upA.json && upA.json.ok && upB.json && upB.json.ok, '上传反链用例文件')
@@ -304,8 +377,17 @@ export function build() {
       DUP_DIR + '/x', DUP_DIR + '/y', DUP_DIR + '/z', DUP_DIR + '/w', DUP_DIR]) {
       await safeDelete(token, PROJECT, p)
     }
-    const nodes = await kgNodes(token)
-    ok(!nodes.includes(SECRET), '清理后被拒文件不应留在图谱里')
+    if (live.kg) {
+      const nodes = await kgNodes(token)
+      ok(!nodes.includes(SECRET), '清理后被拒文件不应留在图谱里')
+    } else {
+      // 删除是软删（进回收站、字节不动），所以不能用 404 判断；用 /list 确认
+      // 文件已从活动目录摘除即可（回收站清理由 purgeTrashOfProject 在别处负责）。
+      const listed = await GET('/privhub/api/list?' + new URLSearchParams({ project: PROJECT }), { token })
+      const names = (listed.json?.entries || []).map((e) => e.name || e.path)
+      ok(!names.includes(SECRET), '清理后用例文件不应留在活动目录的 /list 里')
+      console.log('       ⏭  /kg 归档，跳过图谱清理核查（本期不测）')
+    }
   })
 
   return s

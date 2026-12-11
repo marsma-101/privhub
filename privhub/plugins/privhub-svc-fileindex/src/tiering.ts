@@ -15,6 +15,8 @@
  * 1. 定时（默认 5 分钟一轮）：用户上传完就去干别的，搬移在后台悄悄完成。
  * 2. 手动（管理台按钮）：需要立刻腾出热卷空间时。
  * 3. 热卷水位告急时：`pickForWrite` 会失败，此时应先搬一轮再重试写入。
+ * 4. 空闲信号（2026-12-10）：在途写归零 + 无活跃上传 + 内存正常持续一段时间后，
+ *    立刻搬一轮（不必等 5 分钟定时）—— 让热盘在用户离开后尽快腾空。
  *
  * 一轮搬多少：默认最多 20 个文件，每个之间让出事件循环 ——
  * 一次搬几百个会让磁盘持续跑满，用户体验反而变差（读文件也变慢）。
@@ -31,8 +33,10 @@ interface VolumesLike {
   ready?: Promise<void>
   tieringEnabled?: boolean
   busy?: boolean
+  /** 归属卷 id（2026-12-10）：下沉目标优先它；未配时回退旧角色选择。 */
+  homeVolumeId?: string | null
   stats?: (maxAgeMs?: number) => Map<string, unknown>
-  list?: () => Array<{ id: string; role: string; root: string; enabled: boolean }>
+  list?: () => Array<{ id: string; role: string; root: string; enabled: boolean; purpose?: string }>
   runTiering?: (
     candidates: ReadonlyArray<{ id: string; volumeId: string | null; size: number; physicalId: string; ext: string }>,
     resolveSrc: (c: { id: string; physicalId: string }) => string | null,
@@ -86,13 +90,20 @@ export interface TieringRunner {
  *                    时必须返回 true：宁可少搬一轮，不可双槽并发搬移
  *                    （两个进程的单飞保护互相不可见）。
  *                    不传该参数 = 保持旧行为（视为在线），供既有直调方/自检零改动。
+  * @param getIdle     空闲信号（2026-12-10，可选）：true = 在途写归零 + 无上传 + 内存正常。
+  *                    start() 会在空闲持续 `idleQuietMs` 后触发一轮；不传 = 不启用空闲触发
+  *                    （既有调用方/自检零改动）。
  */
 export function createTieringRunner(
   getIndex: () => IndexLike | null,
   getVolumes: () => VolumesLike | null,
   getStandby?: () => boolean,
+  getIdle?: () => boolean,
 ): TieringRunner {
   let timer: NodeJS.Timeout | null = null
+  let idleTimer: NodeJS.Timeout | null = null
+  /** 空闲信号连续为 true 的起始时刻（0 = 当前不空闲）。 */
+  let idleSince = 0
   let running: Promise<TieringStats> | null = null
   let last: TieringStats & { at: number } = { moved: 0, skipped: 0, failed: [], at: 0 }
 
@@ -128,8 +139,10 @@ export function createTieringRunner(
       try { await vols.ready } catch { /* 卷列表坏了 → 下面自然没有可搬的 */ }
       try { await fi.ready } catch { /* 索引坏了 → all() 会是空表 */ }
 
-      /* 候选：池内、非目录、非回收站、有物理 ID、大小过门槛。
-       * 回收站里的文件**不搬**：它随时可能被彻底删除，搬它是白干。 */
+      /* 候选：池内、非目录、有物理 ID、大小过门槛。
+       * 2026-12-10 三层卷：回收站文件**也搬**（此前 `trashed !== true` 把它排除，
+       * 导致热盘上被删进回收站的文件占着空间搬不走，热盘永远腾不空 —— Q5 定「回收站也搬」）。
+       * 搬移只改 volumeId，不改 trashed 状态，恢复时物理位置照常解析。 */
       let entries: readonly FileEntry[]
       try {
         entries = fi.all()
@@ -139,7 +152,7 @@ export function createTieringRunner(
       }
 
       const files = entries
-        .filter((e) => !e.isDir && e.source === 'pool' && e.trashed !== true
+        .filter((e) => !e.isDir && e.source === 'pool'
           && typeof e.physicalId === 'string' && e.physicalId !== '')
         .map((e) => ({
           id: e.id,
@@ -188,6 +201,14 @@ export function createTieringRunner(
     }
   }
 
+  /* 空闲触发参数（写死常量，避免又造一套配置）：每 10s 采样一次空闲信号，
+   * 连续空闲 30s 才触发，且两轮空闲搬移至少间隔 60s —— 防止「搬完又立刻判空→再搬」
+   * 的空转，也避免和 5 分钟定时器叠成高频写。 */
+  const IDLE_POLL_MS = 10_000
+  const IDLE_QUIET_MS = 30_000
+  const IDLE_COOLDOWN_MS = 60_000
+  let lastIdleRunAt = 0
+
   const start = (intervalMs = 5 * 60 * 1000): void => {
     if (timer) return
     /* 首轮延后 90 秒：让启动期的索引载入、自检、前端首屏先跑完。
@@ -199,10 +220,30 @@ export function createTieringRunner(
       void runOnce().catch(() => { /* 已在内部记录 */ })
     }, intervalMs)
     timer.unref?.()
+
+    /* 空闲信号触发：仅在提供了 getIdle 时启用。采样是真值即累计空闲时长，
+     * 达到静默时长且过了冷却窗口就搬一轮；任一采样为假立即重置计时。
+     * 并发由 runOnce 内部的 `running` 单飞合并，所以和定时器/手动撞车也安全。 */
+    if (getIdle) {
+      idleTimer = setInterval(() => {
+        let idle = false
+        try { idle = getIdle() === true } catch { idle = false }
+        const now = Date.now()
+        if (!idle) { idleSince = 0; return }
+        if (idleSince === 0) { idleSince = now; return }
+        if (now - idleSince < IDLE_QUIET_MS) return
+        if (now - lastIdleRunAt < IDLE_COOLDOWN_MS) return
+        lastIdleRunAt = now
+        void runOnce().catch(() => { /* 已在内部记录 */ })
+      }, IDLE_POLL_MS)
+      idleTimer.unref?.()
+    }
   }
 
   const stop = (): void => {
     if (timer) { clearInterval(timer); timer = null }
+    if (idleTimer) { clearInterval(idleTimer); idleTimer = null }
+    idleSince = 0
   }
 
   return { runOnce, start, stop, lastResult: () => ({ ...last }) }
@@ -222,8 +263,15 @@ async function pickCandidates(
   const list = typeof vols.list === 'function' ? vols.list() : []
   const hotIds = new Set(list.filter((v) => v.role === 'hot').map((v) => v.id))
   if (hotIds.size === 0) return []
-  /* 没有冷卷可写 → 搬了也没地方放。 */
-  const coldWritable = list.filter((v) => v.role !== 'hot' && v.enabled).length > 0
+  /* 没有下沉目标可写 → 搬了也没地方放。
+   * 2026-12-10：目标优先归属卷（homeVolumeId）；未配时回退旧口径（非 hot 且启用）。
+   * 备份专用（purpose='backup'）一律不算目标 —— 它平时不读写。 */
+  const isTarget = (v: { id: string; role: string; enabled: boolean; purpose?: string }): boolean =>
+    v.role !== 'hot' && v.enabled && v.purpose !== 'backup'
+  const home = vols.homeVolumeId
+    ? list.find((v) => v.id === vols.homeVolumeId && isTarget(v))
+    : undefined
+  const coldWritable = home ? true : list.some(isTarget)
   if (!coldWritable) return []
 
   const onHot = files.filter((f) => f.volumeId !== null && hotIds.has(f.volumeId))

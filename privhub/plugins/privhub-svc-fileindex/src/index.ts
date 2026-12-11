@@ -31,7 +31,7 @@
  */
 
 import { join, resolve, dirname, extname, basename } from 'node:path'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, readdir, stat, rename, unlink, copyFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { Service } from '@deepseek-ai/cordis'
@@ -1710,6 +1710,34 @@ export function apply(ctx: Context, config: Config): void {
         .reflect?.get?.('privhub', false) as { standby?: boolean } | null
       if (!ph || typeof ph !== 'object') return true
       return ph.standby !== false
+    },
+    /* 空闲信号（2026-12-10 三层卷 Q4）：在途写归零 + 无活跃分片上传 + 内存正常。
+     * 三重口径与 g20 迁移的 backpressure() 一致（migration.ts:873-903），
+     * 只是这里的阈值收紧为「空闲」判定，用于触发分层搬移而非暂停迁移。 */
+    () => {
+      const ph = (ctx as unknown as { reflect?: { get?: (k: string, d?: unknown) => unknown } })
+        .reflect?.get?.('privhub', false) as { writesInFlight?: number } | null
+      /* ① 在途写：必须归零（core.route 统一计数）。取不到 core 视为不空闲（保守）。 */
+      if (!ph || typeof ph !== 'object') return false
+      if ((ph.writesInFlight ?? 0) > 0) return false
+      /* ② 活跃上传：只读 chunk_sessions.json，统计近 60s 内更新过的会话。 */
+      const dataRoot = process.env.PRIVHUB_DATA_ROOT?.trim()
+        || process.env.PRIVHUB_ROOT?.trim() || process.cwd()
+      try {
+        const raw = JSON.parse(readFileSync(join(dataRoot, 'data', 'chunk_sessions.json'), 'utf8')) as {
+          sessions?: Array<{ updatedAt?: number }>
+        }
+        const cutoff = Date.now() - 60_000
+        const active = Array.isArray(raw?.sessions)
+          ? raw.sessions.filter((s) => typeof s.updatedAt === 'number' && s.updatedAt >= cutoff).length
+          : 0
+        if (active > 0) return false
+      } catch { /* 文件不存在/损坏 = 没有活跃上传，继续判内存 */ }
+      /* ③ 内存：heap 占用 < 80% 才算正常（与 g20 memHigh 同口径，滞回交给采样周期）。 */
+      const m = process.memoryUsage()
+      const heapRatio = m.heapTotal > 0 ? m.heapUsed / m.heapTotal : 0
+      if (heapRatio >= 0.8) return false
+      return true
     },
   )
   /* 暴露给管理台的「立即搬移」按钮。

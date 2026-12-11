@@ -5,10 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="icon" href="/favicon.svg">
   <title>私域枢纽 · PrivHub</title>
-  <!-- G2：EasyMDE（Markdown 编辑器增强，替代 textarea；离线单文件） -->
-  <link rel="stylesheet" href="/vendor/easymde.min.css">
+  <!-- G2：EasyMDE（Markdown 编辑器增强，替代 textarea；离线单文件）
+       2026-12-09 提速：不再放 <head> 阻塞首屏（约 110 KB gz 脚本 + 3 KB 样式）。
+       首次点开浮层编辑器时才由 privhub-files-edit-md 动态加载；见
+       plugins/privhub-files-edit-md/client/index.js 的 ensureEasyMde()。 -->
   <script src="/vue.global.prod.js"></script>
-  <script src="/vendor/easymde.min.js"></script>
   <style>
     /* ============ 主题变量（两套护眼配色） ============
      * 【对比度已按 WCAG 2.x 正文门槛 4.5:1 校准，勿凭肉眼回调】FE-03 P0-1。
@@ -1303,6 +1304,38 @@
       localStorage.setItem('privhub_theme', THEME.theme)
     }
 
+    /* A6（2026-12-09 提速）：GET 短去重。
+     * 首屏实测有多处各自拉同一份数据：dashboard/overview 3 次、recent/favorites 各 2 次
+     * （管理台各面板还会再拉 settings / volumes 等）。这些请求彼此独立、结果完全相同，
+     * 合并成一次即可。只缓存 GET（写操作绝不缓存），键含完整 path（含 ?q= 筛选词）。
+     * 1.5 秒窗口：够覆盖「同一帧里多个组件 mounted」的并发，又短到不会让人看到过期数据。
+     *
+     * ⚠ 会话/身份类端点**不参与**去重：它们的价值就在「现在这一次」的结果
+     * （登录后补 Cookie、401 后重取、注销后确认），复用旧应答会让这些恢复路径失效。 */
+    const _getInflight = new Map()   // key -> { at, promise }
+    const GET_DEDUP_MS = 1500
+    const GET_DEDUP_BYPASS = ['/privhub/api/login', '/privhub/api/register', '/privhub/api/me',
+      '/privhub/api/logout', '/privhub/api/session', '/privhub/api/cap/me',
+      /* 首登只装 2/17 竞态：manifest 按登录态分级返回（匿名 partial / 登录 full），
+       * 结果随会话变化；GET 去重把登录后的 full 请求吃成登录前的 partial，
+       * 全靠 1.5s 窗口碰运气。与身份类端点同理，必须每次真实请求。 */
+      '/privhub/api/shell/manifest']
+    function apiGetDedup(path, opts, run) {
+      if (GET_DEDUP_BYPASS.some((p) => path.includes(p))) return run()
+      const now = Date.now()
+      const hit = _getInflight.get(path)
+      if (hit && now - hit.at < GET_DEDUP_MS) return hit.promise
+      const promise = run()
+      _getInflight.set(path, { at: now, promise })
+      // 结束（成功/失败）后留到窗口过期；顺手清掉更老的键，避免无限增长
+      promise.finally(() => {
+        if (_getInflight.size > 50) {
+          for (const [k, v] of _getInflight) if (now - v.at >= GET_DEDUP_MS) _getInflight.delete(k)
+        }
+      })
+      return promise
+    }
+
     async function api(path, opts = {}) {
       /* 旧页面写入手闸：切换后旧前端不可再发写请求（读请求仍放行，
        * 让用户能继续浏览直到刷新）。登录/注册必须豁免——否则旧页面无法
@@ -1316,6 +1349,14 @@
           return { ok: false, code: 'PRIVHUB_CLIENT_STALE', error: '系统已更新，请刷新页面后重试' }
         }
       }
+      if (method === 'GET' && !opts.noDedup) {
+        return apiGetDedup(path, opts, () => apiFetch(path, opts, method))
+      }
+      return apiFetch(path, opts, method)
+    }
+
+    /** api() 的真实取数（抽出来是为了让去重层包住它，而不是把逻辑写两份）。 */
+    async function apiFetch(path, opts, method) {
       const headers = { 'content-type': 'application/json', ...(opts.headers || {}) }
       if (AUTH.token) headers['authorization'] = 'Bearer ' + AUTH.token
       let res
@@ -2239,22 +2280,32 @@
             window.PrivHub.manifests = m.manifests
             // 记录本次拿到的是否只是「登录所需的最小集合」，登录后据此判断需不需要重拉
             this.manifestsPartial = m.partial === true
-            for (const p of m.manifests) {
-              if (!p.entry) continue
+            /* 2026-12-09 提速：插件模块**并行取回**，全部到齐后按 manifest 原顺序装配。
+             * 旧写法是 for + await（串行），20 层等待链把首屏拖长；import() 本身有模块
+             * 缓存、重复调用安全，所以并行只改变「取回」的时序，不改变装配顺序。
+             * 关键：结果按 m.manifests 的原下标回填再 push —— 同槽多组件的渲染顺序
+             * 必须与登记顺序一致，否则完成快的插件会插到前面，界面顺序随机漂移。 */
+            const loaded = await Promise.all(m.manifests.map(async (p, idx) => {
+              if (!p.entry) return null
               try {
                 const mod = await import(p.entry)
-                const slots = (mod.default && mod.default.slots) || {}
-                for (const [slot, comp] of Object.entries(slots)) {
-                  const arr = this.slotComps[slot] || (this.slotComps[slot] = [])
-                  if (!arr.includes(comp)) arr.push(comp)
-                }
-                console.log('[shell] 已加载插件 client:', p.id, Object.keys(slots))
+                return { idx, p, slots: (mod.default && mod.default.slots) || {} }
               } catch (e) {
                 // 单插件失败不应影响其余插件，但【必须让用户看得见】——
                 // 否则界面会永久停在「加载中…」，而错误只存在于 console。
                 console.error('[shell] 插件加载失败:', p.id, e)
                 this.failedPlugins.push({ id: p.id, title: p.title || p.id, error: String((e && e.message) || e) })
+                return null
               }
+            }))
+            for (const item of loaded) {
+              if (!item) continue
+              const { p, slots } = item
+              for (const [slot, comp] of Object.entries(slots)) {
+                const arr = this.slotComps[slot] || (this.slotComps[slot] = [])
+                if (!arr.includes(comp)) arr.push(comp)
+              }
+              console.log('[shell] 已加载插件 client:', p.id, Object.keys(slots))
             }
             /* 兜底：插件代码需会话 Cookie 才能加载。若 Cookie 缺失导致整体 401，
              * 用 Bearer 换一次 Cookie 后整体重试【一次】（限一次，避免死循环）。
@@ -2302,10 +2353,12 @@
       },
       async mounted() {
         applyTheme()
-        /* 版本握手必须先于一切业务请求：确认「本页 HTML 属于当前活跃 release」。
-         * 若已过期（极少见：切换恰发生在 HTML 与脚本之间），后面所有写请求都会被
-         * nginx 409，提前知道就能直接弹刷新层。失败不影响启动（旧式直连启动无此服务）。 */
-        await initVersionWatch()
+        /* 版本握手：确认「本页 HTML 属于当前活跃 release」。
+         * 2026-12-09 提速（A7）：改成**非阻塞** —— 它与下面的 manifest 拉取并行，
+         * 不再串在首屏前面。安全性不变：真正需要版本判定的是 api() 的写闸
+         * （只读 VERSION.stale），而过期时由 SSE 事件 + 409 兜底层弹出阻断刷新层。
+         * 握手失败（控制层不可用）本来就只是打日志，不该拖住首屏。 */
+        void initVersionWatch()
         /* 插件 client 加载：manifest → import() → 按 slot 注册（同 slot 可多组件，数组累积） */
         window.PrivHub.manifests = []
         const self = this

@@ -270,6 +270,10 @@ export function registerRoutes(ctx: Context, _svc: StoreOpsService, _hooks?: unk
       if (hit.enabled === false) { json(res, 400, { ok: false, error: '目标卷已停用，不能作为搬移目标' }); return }
     }
     const mode: TransformMode = body.mode === 'encrypt' ? 'encrypt' : body.mode === 'keep' ? 'keep' : 'decrypt'
+    /* 2026-12-10 P0 暗门 D3：全明文模式下禁止 storeops 把文件转成密文。 */
+    if (mode === 'encrypt' && (deps.storage as unknown as { plaintextAll?: boolean }).plaintextAll === true) {
+      json(res, 410, { ok: false, error: '全明文模式已开启，不能加密成密文（请关闭 PRIVHUB_PLAIN_ALL 后重启）' }); return
+    }
     const gapMs = Number.isFinite(Number(body.gapMs)) ? Math.max(0, Math.min(1000, Math.floor(Number(body.gapMs)))) : 20
     /* 迁移方式（蓝图 3-D §2.5）：full = 忽略记录与查重全部重搬；其余一律增量（默认）。 */
     const migrationMode: 'incremental' | 'full' = body.migrationMode === 'full' ? 'full' : 'incremental'
@@ -320,6 +324,10 @@ export function registerRoutes(ctx: Context, _svc: StoreOpsService, _hooks?: unk
     if (body.mode !== 'encrypt' && body.mode !== 'decrypt') {
       json(res, 400, { ok: false, error: 'mode 必须是 encrypt 或 decrypt' })
       return
+    }
+    /* 2026-12-10 P0 暗门 D3：全明文模式下禁止就地换形态成密文。 */
+    if (mode === 'encrypt' && (deps.storage as unknown as { plaintextAll?: boolean }).plaintextAll === true) {
+      json(res, 410, { ok: false, error: '全明文模式已开启，不能加密成密文（请关闭 PRIVHUB_PLAIN_ALL 后重启）' }); return
     }
     const entry = deps.fileindex.get(id)
     if (!entry) { json(res, 404, { ok: false, error: '文件不存在：' + id }); return }

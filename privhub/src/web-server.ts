@@ -205,7 +205,13 @@ export class WebServerService extends Service {
     // /privhub-plugins/<插件名>/<文件> -> plugins/<插件名>/client/<文件>
     // S5：拒绝含 NUL 的路径（防截断绕过）
     if (pathname.includes('\0')) { res.writeHead(400); res.end('bad request'); return }
-    const pluginMatch = /^\/privhub-plugins\/([^/]+)\/(.+)$/.exec(pathname)
+    /* 2026-12-09 提速（A4）：插件 URL 现在带**版本段** `/privhub-plugins/<version>/<插件>/<文件>`，
+     * 让 nginx 对这类路径设长期缓存（换版本 URL 变 → 自动取新）。直连 Node（开发 / 测试）
+     * 没有 nginx 那层，这里把版本段剥掉再按老规则映射 —— 否则 dev 与 3190 测试实例全部断链。
+     * 只剥「看起来像版本号」的首段（含 '.' 或 '-' 或纯数字），避免把名为 v2 的插件目录误伤。 */
+    const versioned = /^\/privhub-plugins\/([0-9][0-9A-Za-z._-]*)\/([^/]+)\/(.+)$/.exec(pathname)
+    const pluginPath = versioned ? '/privhub-plugins/' + versioned[2] + '/' + versioned[3] : pathname
+    const pluginMatch = /^\/privhub-plugins\/([^/]+)\/(.+)$/.exec(pluginPath)
     if (pluginMatch) {
       const [, pluginName, file] = pluginMatch
       /* 插件前端代码等于本项目 API 的全貌（端点、参数、错误码、内部结构），

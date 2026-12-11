@@ -60,6 +60,12 @@ http {
     uwsgi_temp_path "{{HOME_DIR}}/tmp/nginx/uwsgi";
     scgi_temp_path "{{HOME_DIR}}/tmp/nginx/scgi";
 
+    # 2026-12-09 提速（A5）：插件静态的会话校验（auth_request）短缓存区。
+    # 1 MB 内存约可放 8000 个 204 应答，远够一个公司用；keys_zone 名 privhub_auth
+    # 与下面 location 的 proxy_cache 对应。缓存目录落在 home 的 tmp 下（随 home 一起清）。
+    proxy_cache_path "{{HOME_DIR}}/tmp/nginx/auth-cache" levels=1:2 keys_zone=privhub_auth:1m
+                     max_size=32m inactive=10m use_temp_path=off;
+
     log_format privhub '$remote_addr - $remote_user [$time_local] "$request" '
                        '$status $body_bytes_sent "$http_referer" '
                        '"$http_user_agent" $request_time';
@@ -268,6 +274,20 @@ http {
 {{AUTH_PLUGIN_LOCATIONS}}
         # 其余插件前端代码要求有效会话：nginx 只看到 Cookie 是否存在，
         # 会话是否有效由 auth_request 交给 Node 判定（与业务接口同一条校验）。
+        #
+        # 2026-12-09 提速（A4）：URL 形如 `/privhub-plugins/<version>/<dir>/<file>`。
+        # 版本段让「同版本 URL 稳定 → 可长期缓存」成立，换版本 URL 自动变 → 一定取新。
+        # 只匹配当前版本：旧页面切流后请求旧版本段 → 不命中 → 404（明确失败，不错版）。
+        location ~ ^/privhub-plugins/{{ACTIVE_VERSION_ESC}}/([^/]+)/(.+)$ {
+            auth_request /__privhub_auth;
+            alias "{{ACTIVE_RELEASE_DIR}}/plugins/$1/client/$2";
+            add_header Cache-Control "public, max-age=31536000, immutable" always;
+            add_header X-Content-Type-Options "nosniff" always;
+            add_header X-PrivHub-Version "{{ACTIVE_VERSION}}" always;
+        }
+
+        # 无版本段的旧 URL（老书签 / 手工直链 / 诊断）：保持原行为，不长期缓存。
+        # 骨架与 manifest 都已改用带版本段的 URL，这里只为兼容与排障保留。
         location ~ ^/privhub-plugins/([^/]+)/(.+)$ {
             auth_request /__privhub_auth;
             alias "{{ACTIVE_RELEASE_DIR}}/plugins/$1/client/$2";
@@ -286,6 +306,22 @@ http {
             proxy_set_header Authorization $http_authorization;
             proxy_set_header Connection "";
             proxy_http_version 1.1;
+            # 2026-12-09 提速（A5）：会话校验结果短缓存。
+            # 一次首屏有约 57 个插件静态要过 auth_request（同一条 Cookie），逐个回源
+            # Node 是纯浪费。按 Cookie 作缓存键，204 命中 60 秒。
+            #
+            # 安全口径（刻意收紧，不是照抄「有 Cookie 就放行」）：
+            #   · 只缓存本 location —— 业务接口（/privhub/api/）完全不走它；
+            #   · 401 一律不缓存（proxy_cache_valid 401 0s），登录态失效立即生效；
+            #   · 代价：注销/过期后，静态 JS 最多仍被放行 60 秒 —— 但那只是**代码文件**，
+            #     任何数据接口都要重新校验会话，拿不到一个字节的用户数据。
+            #   · 缓存键不含 Host/URI（全是静态 JS 校验，同一会话同一次判定），
+            #     带 Authorization 的也进键，避免 Bearer 与会话串味。
+            proxy_cache privhub_auth;
+            proxy_cache_key "$cookie_privhub_sid$http_authorization";
+            proxy_cache_valid 204 60s;
+            proxy_cache_valid 401 0s;
+            proxy_ignore_headers Cache-Control Expires Set-Cookie;
         }
 
         # ---- 前端静态 ----

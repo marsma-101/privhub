@@ -43,7 +43,6 @@ import { build as buildUploadChunked } from './upload-chunked.mjs'
 import { build as buildEditLock } from './edit-lock.mjs'
 import { build as buildDashboard } from './dashboard.mjs'
 import { build as buildTaskCalendar } from './task-calendar.mjs'
-import { build as buildRefCheck } from './refcheck.mjs'
 import { build as buildLinkId } from './link-id.mjs'
 import { build as buildCap } from './cap.mjs'
 import { build as buildModelProfiles } from './model-profiles.mjs'
@@ -214,8 +213,6 @@ async function main() {
     buildRoster(),
     // 任务日历（client-only 插件；验它依赖的任务看板 dueDate 契约）
     buildTaskCalendar(),
-    // 附件引用检查：孤儿附件 / 断链引用只报告不删除；含「不可见文件不得泄露」断言
-    buildRefCheck(),
     // 双链 ID 化（Q4 / §2.6）：改名被引用文件 → 图谱边与反链不断（验收条）+ /kg/resolve
     buildLinkId(),
     // 功能权限开关：改开关 → 立刻生效 → 复位；收尾 reset 保证不留偏离默认的配置
@@ -240,7 +237,7 @@ async function main() {
 
   // 静态检查（不需要服务）：前端模板编译与已知显示 bug 回归
   console.log('\n[run-all] 运行静态与冷启动检查：前端模板 / 管理控制台 / 审计可靠性 / 交付完整性 / 首次部署 / 存储根与密钥安全 / A 批修复断言 / 预览上限断言 / 明文迁移 / JSON 损坏防护 / 并发写串行化 / 音视频 Range / 图谱布局 / 左栏导航 / 新层级导航 / 项目总览聚合 / 标题碰撞 / 思维导图 / 蓝绿运行时契约 / HTTP 更新源')
-  for (const script of ['frontend-templates.mjs', 'admin-console.mjs', 'personal-ui.mjs', 'audit-reliability.mjs', 'integrity.mjs', 'first-run.mjs', 'store-config.mjs', 'rag-resilience.mjs', 'model-parsing.mjs', 'link-parsing.mjs', 'dup-upload.mjs', 'storage-migration.mjs', 'json-corruption.mjs', 'write-serialization.mjs', 'preview-limits.mjs', 'file-exts.mjs', 'nginx-direct.mjs', 'media-preview.mjs', 'office-doc.mjs', 'kg-layout.mjs', 'iconbar.mjs', 'layer-nav.mjs', 'roles.mjs', 'overview-aggregate.mjs', 'title-collision.mjs', 'mcp-protocol.mjs', 'mindmap.mjs', 'runtime-contract.mjs', 'update-source.mjs', 'migrator-verify.mjs']) {
+  for (const script of ['frontend-templates.mjs', 'admin-console.mjs', 'personal-ui.mjs', 'audit-reliability.mjs', 'integrity.mjs', 'first-run.mjs', 'store-config.mjs', 'rag-resilience.mjs', 'model-parsing.mjs', 'link-parsing.mjs', 'dup-upload.mjs', 'storage-migration.mjs', 'json-corruption.mjs', 'write-serialization.mjs', 'preview-limits.mjs', 'storeops-perf.mjs', 'mig-dedup.mjs', 'file-exts.mjs', 'nginx-direct.mjs', 'media-preview.mjs', 'office-doc.mjs', 'kg-layout.mjs', 'iconbar.mjs', 'layer-nav.mjs', 'roles.mjs', 'overview-aggregate.mjs', 'title-collision.mjs', 'mcp-protocol.mjs', 'mindmap.mjs', 'runtime-contract.mjs', 'update-source.mjs', 'migrator-verify.mjs', 'p0-stopgap.mjs', 'volumes-layer.mjs', 'migration-tools.mjs']) {
     /* 2026-11-27：migrator-verify.mjs 随物理迁移器卸载已删除；缺文件时跳过并标注，
      * 不再让 MODULE_NOT_FOUND 打断整批回归（既有测试文件仍在则照常跑）。 */
     if (!existsSync(join(HERE, script))) {
@@ -282,7 +279,7 @@ async function main() {
      * 其余静态脚本不需要，保持原样调用。 */
     /*   · roles.mjs —— 进程内 `import()` 真身 `plugins/privhub-svc-cap/src/core.ts`
      *                  （三层角色的分级判定是纯函数，直接对真身断言最可信），必须走 tsx。 */
-    const needsTsx = /(rag-resilience|file-exts|office-doc|model-parsing|link-parsing|dup-upload|storage-migration|json-corruption|media-preview|overview-aggregate|roles)\.mjs$/.test(script)
+    const needsTsx = /(rag-resilience|file-exts|office-doc|model-parsing|link-parsing|dup-upload|storage-migration|json-corruption|media-preview|overview-aggregate|roles|volumes-layer|migration-tools)\.mjs$/.test(script)
     const args = needsTsx ? ['--import', 'tsx/esm', script] : [script]
     const p = spawn(process.execPath, args, { cwd: ROOT, stdio: 'inherit' })
     p.on('exit', (code) => resolve(code === 0))

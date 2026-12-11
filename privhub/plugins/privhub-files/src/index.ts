@@ -454,9 +454,15 @@ export class FileService {
     const oldPhysicalPath = fi.resolvePhysical(entry)
     const md5 = this.md5(bytes)
     try {
-      /* ② 领新 M 名 + 写新字节 + 读回比对 MD5（J1.store.write 六步一次完成）。 */
-      const w = await store.write(bytes, project, input.isEncrypted === true || entry.md5 !== undefined, {
+      /* ② 领新 M 名 + 写新字节 + 读回比对 MD5（J1.store.write 六步一次完成）。
+       * 2026-12-10 P0 暗门 D2：旧判据用 md5 是否存在判加密，而每个正常登记的文件
+       * 都有 md5（register 必写），导致明文文件每次编辑保存都被重新加密成 PHENC1。
+       * 加密与否只认显式意图 isEncrypted 与索引里的字节形态真值 encrypted。 */
+      const w = await store.write(bytes, project, input.isEncrypted === true || entry.encrypted === true, {
         ext: this.extOf(logicalPath), md5Expected: md5, jobId,
+        /* 2026-12-10 三层卷：保存不带卷号会让编辑后的新字节落回默认卷，
+         * 与分层/归属策略脱节。沿用条目当前 volumeId，保持写回同一块盘。 */
+        volumeId: entry.volumeId ?? null,
       })
       await this.jobAtom(jobId, 'file:save.write', w.physicalName, JSON.stringify({ md5 }))
       /* ③ I3.repoint：雪花 ID 不变，指向新物理版本。 */
@@ -1137,8 +1143,10 @@ export function apply(ctx: Context): void {
           try { await svc.hardDelete(oldId, u.username) } catch { /* 释放失败不阻断上传 */ }
         }
       }
-      /* J2.create：幂等查重（带 project）→ J1 六步 → 雪花 ID。 */
-      const r = await svc.create({ bytes, project, logicalPath: vp, actor: u.username })
+      /* J2.create：幂等查重（带 project）→ J1 六步 → 雪花 ID。
+       * 2026-12-10 三层卷：把 resolveUploadTarget 算出的目标卷 volumeId 真正传给
+       * create（此前算了 ut 却丢弃，写入又落回默认卷 —— 「上传落热盘」是假开关）。 */
+      const r = await svc.create({ bytes, project, logicalPath: vp, actor: u.username, volumeId: ut.volumeId ?? null })
       if (!r.ok || !r.value) return json(res, 500, { ok: false, error: r.error ?? '上传失败' })
       void audit(u, 'upload', project + '/' + vp, 'size=' + bytes.length)
       changed(project, vp, 'created')

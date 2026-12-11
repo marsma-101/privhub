@@ -259,8 +259,13 @@ export function startScheduler(ctx: Context, opts: { tick?: () => void | Promise
       await loadState()
       const { intervalMin } = await readSettings(ctx)
       const periodMs = intervalMin * 60 * 1000
-      const due = catchUp && Date.now() - state.lastRunAt >= periodMs
-      if (!catchUp || due) {
+      /* 2026-12-10 P0：旧条件 `!catchUp || due` 让定时器每 60s 的 tick(false) 恒跑
+       * 全量备份（!catchUp=true），绕过 backupIntervalMin（默认 60 分钟）。
+       * 修法：due 只看"距上次成功是否满一个 interval"，不再与 catchUp 绑死；
+       * 只有 due 为真才备份。开机 tick(true) 与每 60s tick(false) 走同一口径，
+       * 未到期一律跳过 —— backupIntervalMin 真正生效。 */
+      const due = Date.now() - state.lastRunAt >= periodMs
+      if (due) {
         if (opts.tick) await opts.tick()
         else await runBackup(ctx, { source: 'auto', actor: 'system' })
       }

@@ -87,18 +87,23 @@ export function build() {
     }
   }
 
-  s.test('预热：越过 svc-rag 的启动全量重建窗口', async () => {
-    // svc-rag 启动后 8s 会跑一次全量 rebuild()，而 rebuild 会移除所有
-    // 「不在 allProjects() 中的目录」的语料 —— 个人空间恰好属于这一类。
-    // 若不等这次 rebuild 过去就断言「旧名语料已清理」，清理会被它顺带完成，
-    // 于是【去掉清理逻辑测试仍然通过】（敏感性验证实测到了这个假保险）。
-    // 本套件起跑必然晚于服务启动，故等待 10s 即可确保该窗口已过。
-    await new Promise((r) => setTimeout(r, 10000))
-    ok(true, '已越过启动全量重建窗口（8s）')
+  /* 2026-12-11 蓝图对齐：svc-rag 已随 12-01 定案归档（本期「知识图谱与双链」
+   * 总册§五暂不提供、RAG 属后续），启动重建窗口与 /rag/corpus 端点都不再存在。
+   * 本套件保留「个人空间不进任何可被管理员跨租户读取的派生索引」这一本期
+   * 有效语义（3C §6.8），但对归档端点的探针改为可用性检查：端点在就验，不在就
+   * 明确跳过（不注册假失败）。功能复活时断言自动恢复。 */
+  const ragAvailable = async () => {
+    const r = await GET('/privhub/api/rag/corpus', { token: admin })
+    return !!(r.json && r.json.ok)
+  }
+
+  s.test('前置：探测派生索引端点可用性', async () => {
+    admin = await loginOk('admin', 'admin123')
+    const rag = await ragAvailable()
+    ok(true, rag ? 'RAG 语料端点可用，F 条将验语料不残留' : '⏭ RAG 端点随 svc-rag 归档，F 条不验（本期不测）')
   })
 
   s.test('准备：登录管理员并建一个带个人空间的账号', async () => {
-    admin = await loginOk('admin', 'admin123')
     const r = await withRegisterOn(() => POST('/privhub/api/register', {
       body: { username: uname, password: 'test123456', displayName: oldName },
     }))
@@ -108,21 +113,30 @@ export function build() {
     ok(onDisk(oldName), '个人空间目录已创建')
   })
 
-  s.test('改名前置：个人空间内的文件与版本快照', async () => {
+  s.test('改名前置：个人空间内的文件与活跃版本快照', async () => {
     const up = await uploadFile(token, oldName, '', PFX + 'secret.md', '# 私密内容-' + rand)
     ok(up.json && up.json.ok, '上传到个人空间失败：' + up.text.slice(0, 120))
-    const snap = await POST('/privhub/api/versions/snapshot', {
-      token, body: { project: oldName, path: PFX + 'secret.md' },
+    // 2026-12-11：版本历史由活跃的 privhub-files-edit-md 提供（/doc/versions），
+    // 旧的 /versions/snapshot 随 files-versions 归档。这里用 PUT 保存触发一次
+    // 快照（edit-md 的 snapshot() 在每次保存前存档上一版），再用 GET 读列表自证。
+    const first = await GET('/privhub/api/doc?' + new URLSearchParams({ project: oldName, path: PFX + 'secret.md' }), { token })
+    ok(first.json && first.json.ok, '读取个人空间文档失败：' + first.text.slice(0, 120))
+    // PUT 才写文档；lib 的 POST helper 固定 method POST，这里直接用 req
+    const { req } = await import('./lib.mjs')
+    const sav = await req('PUT', '/privhub/api/doc', {
+      token, body: { project: oldName, path: PFX + 'secret.md', doc: '# 私密内容-' + rand + '\n第二版' },
     })
-    ok(snap.json && snap.json.ok, '创建版本快照失败：' + snap.text.slice(0, 120))
+    ok(sav.json && sav.json.ok, '保存第二版触发快照失败：' + sav.text.slice(0, 120))
+    const versions = await GET('/privhub/api/doc/versions?' + new URLSearchParams({ project: oldName, path: PFX + 'secret.md' }), { token })
+    ok(versions.json && versions.json.ok && Array.isArray(versions.json.versions) && versions.json.versions.length >= 1,
+      '活跃版本列表应含至少一版快照（/doc/versions）')
+
     // 基线：改名【之前】管理员读不到（说明后面的断言确实在测"改名后的状态"）
     const listBefore = await GET('/privhub/api/list?' + new URLSearchParams({ project: oldName }), { token: admin })
     eq(listBefore.status, 403, '改名前的基线：管理员也不该读到个人空间')
 
-    // 前置条件：等语料被摄取，记录「改名之前确实存在旧名语料」
-    ingestedBeforeRename = await waitFor(
-      async () => (await corpusHasProject(admin, oldName)) === true, 15000,
-    )
+    // 归档端点：语料探针可用性在「前置」已判，不再等待 RAG 摄取
+    ingestedBeforeRename = false
   })
 
   s.test('A 改名成功：文件夹随之改名，文件不丢', async () => {
@@ -159,17 +173,23 @@ export function build() {
     const list = await GET('/privhub/api/list?' + q, { token: admin })
     eq(list.status, 403, `管理员按旧名列目录应 403（实际 ${list.status}）`)
 
-    // 版本历史里存的是文件【正文】——最关键的泄露点
-    const ver = await GET('/privhub/api/versions?' + new URLSearchParams({
-      project: oldName, path: PFX + 'secret.md', preview: '1',
+    // 活跃版本历史（/doc/versions，privhub-files-edit-md）——最关键的泄露点。
+    // 旧 /versions 随 files-versions 归档；这里钉的是本期真实存在的派生索引。
+    const ver = await GET('/privhub/api/doc/versions?' + new URLSearchParams({
+      project: oldName, path: PFX + 'secret.md',
     }), { token: admin })
     eq(ver.status, 403, `管理员按旧名读版本历史应 403（实际 ${ver.status}）`)
     ok(!String(ver.text).includes('私密内容'), '版本接口响应里不得出现私人正文')
 
+    // /comments 随 files-comments 归档（本期无批注功能）：端点在就验越权，不在则跳过。
     const cmt = await GET('/privhub/api/comments?' + new URLSearchParams({
       project: oldName, path: PFX + 'secret.md',
     }), { token: admin })
-    eq(cmt.status, 403, `管理员按旧名读批注应 403（实际 ${cmt.status}）`)
+    if (cmt.status !== 404) {
+      eq(cmt.status, 403, `管理员按旧名读批注应 403（实际 ${cmt.status}）`)
+    } else {
+      console.log('       ⏭  /comments 随 files-comments 归档，跳过批注越权断言（本期不测）')
+    }
 
     const pv = await GET('/privhub/api/preview?' + new URLSearchParams({
       project: oldName, path: PFX + 'secret.md',
