@@ -1,0 +1,114 @@
+name: Publish release assets (latest.json + zip)
+
+# PrivHub 自动更新源（路线A）：打 v* tag 时自动构建自包含发布包，
+# 把 privhub-<ver>.zip 与 latest.json 作为该 release 的 asset 上传。
+# 生产端 HTTP 源读 latest.json → 下载 zip → 校验 sha256 → 蓝绿切换。
+# 依据：privhub/README.md 第9节发布顺序（tag 在生产检验通过后打）；
+#       privhub/部署说明.md「发布新版本到更新源」（GitHub Release 可作更新源）。
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write   # 上传 release asset 所需；GITHUB_TOKEN 即可，无需额外开权限
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      # build-release.mjs 在 Linux 上用系统 zip 命令打包（ubuntu-latest 自带），
+      # 且需要 node_modules/tsx（release 自检依赖），故先在 privhub/ 下安装依赖。
+      - name: Install dependencies
+        working-directory: privhub
+        run: npm ci
+
+      # 防版本漂移（3.8.2 曾出现源码与 tag 不一致）：tag 去掉前导 v 必须等于
+      # privhub/package.json 的 version，且【依赖锁定文件 package-lock.json 同版本】，
+      # 不一致立即失败、不动更新源，绝不产出错版包（十之二功能一：源码与锁文件版本一致）。
+      - name: Verify tag matches package.json AND package-lock.json version
+        shell: bash
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          PKG_VER="$(node -p "require('./privhub/package.json').version")"
+          LOCK_VER="$(node -p "require('./privhub/package-lock.json').version")"
+          echo "tag version   = $TAG_VER"
+          echo "package ver   = $PKG_VER"
+          echo "lock ver      = $LOCK_VER"
+          if [ "$TAG_VER" != "$PKG_VER" ]; then
+            echo "::error::tag ($TAG_VER) != privhub/package.json version ($PKG_VER)" >&2
+            exit 1
+          fi
+          if [ "$TAG_VER" != "$LOCK_VER" ]; then
+            echo "::error::tag ($TAG_VER) != privhub/package-lock.json version ($LOCK_VER)" >&2
+            exit 1
+          fi
+
+      # latest.json 里的 url 由 --public-base + 包名拼成绝对地址；
+      # asset 与 latest.json 同处该 release，update.mjs 按 manifest 地址解析无歧义。
+      - name: Build release package and manifest
+        working-directory: privhub
+        shell: bash
+        run: |
+          BASE="https://github.com/marsma-101/privhub/releases/download/${GITHUB_REF_NAME}/"
+          # --with-modules：打自包含整包（含 node_modules/tsx）。默认瘦包会让
+          # 生产端 update.mjs 走依赖复用路径，而依赖指纹一旦漂移就拒更；
+          # 自包含包不依赖现网 node_modules，才符合「标记即发布、拿到即可切换」。
+          node scripts/build-release.mjs --package --with-modules --public-base "$BASE"
+          echo "BASE=$BASE" >> "$GITHUB_ENV"
+
+      # 用 gh CLI（runner 自带）操作；GITHUB_TOKEN 由 actions 注入。
+      # 幂等（十之二功能一§5）：同一 tag 重推 =「已发布，跳过」，不重新打包、不覆盖；
+      # 仅当上次发布不完整（缺清单或缺整包）时才补齐缺失项，且只传缺失的那一个。
+      # 绝不使用 --clobber —— 它会覆盖已上架内容，违反「重推不改已存在那份」。
+      - name: Upload assets to GitHub Release (idempotent)
+        shell: bash
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes
+          fi
+          ASSETS="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' 2>/dev/null || true)"
+          HAS_ZIP=false
+          HAS_MANIFEST=false
+          echo "$ASSETS" | grep -qE '^privhub-.*\.zip$' && HAS_ZIP=true
+          echo "$ASSETS" | grep -q '^latest.json$' && HAS_MANIFEST=true
+
+          if [ "$HAS_ZIP" = true ] && [ "$HAS_MANIFEST" = true ]; then
+            echo "该版本已发布（整包与清单齐全），跳过，不覆盖已上架内容。"
+            exit 0
+          fi
+
+          # 只补缺失项：已有的那份不动。
+          if [ "$HAS_ZIP" = false ]; then
+            gh release upload "$GITHUB_REF_NAME" privhub/dist/privhub-*.zip
+          else
+            echo "整包已存在，跳过上传整包。"
+          fi
+          if [ "$HAS_MANIFEST" = false ]; then
+            gh release upload "$GITHUB_REF_NAME" privhub/dist/latest.json
+          else
+            echo "清单已存在，跳过上传清单。"
+          fi
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # 只读自检：回读刚上传的 latest.json，确认 version 与 tag 一致。
+      - name: Verify uploaded manifest version
+        shell: bash
+        run: |
+          URL="${BASE}latest.json"
+          echo "manifest url = $URL"
+          REMOTE_VER="$(curl -fsSL "$URL" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))')"
+          echo "manifest version = $REMOTE_VER"
+          if [ "$REMOTE_VER" != "${GITHUB_REF_NAME#v}" ]; then
+            echo "::error::uploaded manifest version ($REMOTE_VER) != tag (${GITHUB_REF_NAME#v})" >&2
+            exit 1
+          fi
