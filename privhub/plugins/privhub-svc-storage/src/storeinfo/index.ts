@@ -31,11 +31,14 @@
 
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { stat } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import { join, resolve as resolvePath, sep as pathSep } from 'node:path'
 import { json, readBody, roleAtLeast } from '../../../privhub-core/src/index'
 import { msgOf } from '../../../privhub-core/src/json-store'
 import type { FileIndexService, BatchResult } from '../../../privhub-svc-fileindex/src/index'
 import type { FileEntry } from '../../../privhub-svc-fileindex/src/core'
+/* bp-data §8.3：抽样口径与 P-RESOLVE / store.read 共用同一套老库跨卷根候选。 */
+import { legacyCrossRootPaths } from '../storeops/resolve'
 
 export const name = 'privhub-svc-storeinfo'
 /* privhub：路由注册（svc.route）与 requireUser / standby 闸门。
@@ -248,7 +251,15 @@ export class StoreInfoService extends Service {
     const sample = files.slice(0, 200)
     let sampledEncrypted = 0
     for (const e of sample) {
-      const p = fi.resolvePhysical(e)
+      let p = fi.resolvePhysical(e) ?? ''
+      /* bp-data §8.3：legacy + 无 physicalId 的条目在快照/老根漂移后，
+       * 必须跨卷根兜底，否则界面恒报「抽样密文 0」，与搬移候选不一致。 */
+      if (!existsSync(p)) {
+        const vols = volumesOf(this.ctx)
+        for (const c of legacyCrossRootPaths(e, [this.defaultRootOf(), ...(vols?.list?.().map((v) => v.root) ?? [])])) {
+          if (existsSync(c)) { p = c; break }
+        }
+      }
       if (!p) continue
       try { if (await this.ctx.storage.isEncrypted(p)) sampledEncrypted++ } catch { /* 读不了就算明文 */ }
     }

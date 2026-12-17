@@ -56,6 +56,8 @@ import { VolumeService } from './volumes/index'
 import { registerVolumeRoutes } from './volumes/routes'
 import { StoreInfoService, registerRoutes as registerStoreinfoRoutes } from './storeinfo/index'
 import { StoreOpsService, registerRoutes as registerStoreopsRoutes } from './storeops/index'
+/* bp-data §8.3：读源侧与 P-RESOLVE 共用同一套老库跨卷根候选，避免两套实现漂移。 */
+import { legacyCrossRootPaths } from './storeops/resolve'
 
 /** 密文文件头：magic 8 字节（"PHENC1\0" + 版本 1）+ IV 12 字节 = 20 字节；tag 在密文末尾（16 字节）。 */
 const MAGIC = Buffer.from([0x50, 0x48, 0x45, 0x4e, 0x43, 0x31, 0x00, 0x01]) // "PHENC1\0\x01"
@@ -1379,6 +1381,18 @@ export class StorageService extends Service {
         const alt = resolve(snap)
         if (existsSync(alt)) physical = alt
       }
+    }
+    /* bp-data §8.3 第 4 路：老库遗留 + 无 physicalId 条目的跨卷根兜底。
+     * 与 storeops/resolve.ts 的第 4 路共用候选生成器，重演「预览认、读源不认」
+     * 的静默不一致会被显式挡住。拼名只作候选，真值仍由下面的字节头判定。 */
+    if (!physical || !existsSync(physical)) {
+      try {
+        const vols = (this as unknown as { ctx?: { reflect?: { get?: (k: string, d?: unknown) => unknown } } })
+          .ctx?.reflect?.get?.('volumes', false) as { roots?: () => string[] } | undefined
+        for (const c of legacyCrossRootPaths(e, vols?.roots?.() ?? [])) {
+          if (existsSync(c)) { physical = c; break }
+        }
+      } catch { /* 卷服务异常 → 维持原解析结果 */ }
     }
     if (!physical || !existsSync(physical)) {
       throw new Error('J1.store.read 失败：物理路径解析为空或不存在 ' + id)

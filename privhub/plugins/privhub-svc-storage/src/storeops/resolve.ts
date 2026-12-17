@@ -6,7 +6,12 @@
  *   1. resolvePhysical(e)               → via='resolvePhysical'
  *   2. physicalPath 快照（realpath 核对） → via='physicalPath-snapshot'
  *   3. 默认池 + 各卷池 physicalId(+ext)  → via='pool-scan'
- *   4. 全失败                            → kind='dangling'，reason 结构化
+ *   4. 老库遗留 + 无物理位置标识：跨卷根 <根>/<项目>/<legacyPath> → via='legacy-crossroot-fallback'
+ *   5. 全失败                            → kind='dangling'，reason 结构化
+ *
+ * 第 4 路依据 bp-data §8.3（不以物理位置标识为唯一入口 / 跨卷根兜底查找），
+ * 候选枚举由 legacyCrossRootPaths() 导出，store.read 与 storeinfo.status() 复用，
+ * 保证「预览认、读源认、抽样也认」——三处同一套口径。
  *
  * 注意：存在性判定只决定「搬哪条路径的字节」；真正的读源永远走
  * store.read(id)（透明解密）。两路对齐靠「找到的字节头」校验：
@@ -28,7 +33,7 @@ export interface ResolveOutcome {
   kind: ResolveKind
   /** 命中路径（dangling 时为空）。 */
   path: string | null
-  /** 命中路径：resolvePhysical / physicalPath-snapshot / pool-scan / none。 */
+  /** 命中路径：resolvePhysical / physicalPath-snapshot / pool-scan / legacy-crossroot-fallback / none。 */
   via: string
   /** 结构化原因（found 时为空）。 */
   reason: string | null
@@ -58,6 +63,33 @@ function safeReal(p: string): string | null {
 
 function exists(p: string | null | undefined): boolean {
   return !!p && existsSync(p)
+}
+
+/**
+ * 老库遗留条目的跨卷根候选路径（bp-data §8.3）。
+ *
+ * 8.3 明令「不以物理位置标识为唯一入口」：source='legacy' 且 physicalId=null 的条目
+ * 天然没有池标识，仍须在快照/老根落空后遍历所有已配置卷根 + 文件库根兜底。
+ * 本函数只负责**枚举候选**：拼名不等于存在，真值必须复用 confirm() 的字节头探测
+ * （bp-3D §2.5「不靠猜 / 不做拼名兜底当存在」）。导出给 store.read 与
+ * storeinfo.status() 复用，三处口径同源。
+ */
+export function legacyCrossRootPaths(
+  e: { source?: string; physicalId?: string | null; project?: string; legacyPath?: string; legacyRoot?: string },
+  roots: ReadonlyArray<string | null | undefined>,
+): string[] {
+  if (e.source !== 'legacy' || e.physicalId != null) return []
+  const lp = e.legacyPath
+  if (!lp) return []
+  const out: string[] = []
+  const seen = new Set<string>()
+  /* 老库根排在最前（第 1 路已试过，这里保留是为了三处候选集合完全一致）。 */
+  for (const r of [e.legacyRoot, ...roots]) {
+    if (!r) continue
+    const p = join(r, e.project ?? '', lp)
+    if (!seen.has(p)) { seen.add(p); out.push(p) }
+  }
+  return out
 }
 
 /**
@@ -98,6 +130,13 @@ export async function resolvePhysicalSource(deps: StoreOpsDeps, e: FileIndexEntr
         if (exists(p)) return await confirm(deps, e, p, 'pool-scan', miss)
       }
     }
+  }
+
+  /* 4. 老库遗留 + 无物理位置标识：跨卷根兜底（bp-data §8.3）。
+   *    physicalId 不是唯一入口；bp-3D §2.5 禁止拼名当存在，
+   *    所以每个候选都必须过 confirm() 的字节头真值探测。 */
+  for (const p of legacyCrossRootPaths(e, [deps.volumes.defaultRoot, ...deps.volumes.list().map((v) => v.root)])) {
+    if (exists(p)) return await confirm(deps, e, p, 'legacy-crossroot-fallback', miss)
   }
 
   return miss('resolvePhysical/physicalPath/各卷池均未找到字节')
