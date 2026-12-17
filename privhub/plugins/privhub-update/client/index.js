@@ -69,6 +69,16 @@ const UpdatePanel = {
   },
   computed: {
     managed() { return !!(this.status && this.status.managed) },
+    /* 部署就绪度三态（运维篇四章:88）：ready / not-ready / unmanaged。
+     * not-ready 仍属托管，但不能当直连放行更新门控；面板要给出可解释原因与下一步。 */
+    deployment() { return (this.status && this.status.deployment) || (this.managed ? 'ready' : 'unmanaged') },
+    notReady() { return this.managed && this.deployment === 'not-ready' },
+    ready() { return this.managed && this.deployment === 'ready' },
+    notReadyReason() { return (this.status && this.status.reason) || '控制层在运行，但发布目录为空或槽并非来自正式发布目录。' },
+    notReadyNextStep() {
+      return (this.status && this.status.nextStep)
+        || '请检查 releases/ 下是否有完整发布目录，并确认 active.json 的 releaseDir 位于正式发布根内。'
+    },
     current() { return (this.status && this.status.current) || '未知' },
     state() { return (this.status && this.status.state) || {} },
     phase() { return this.state.phase || 'idle' },
@@ -123,8 +133,9 @@ const UpdatePanel = {
         this.say('加载更新状态失败：' + (e && e.message ? e.message : e), 'error')
       } finally {
         this.loading = false
-        /* 排空（G13 同源）与备槽健康独立取，失败只降级提示，不影响状态页。 */
-        if (this.managed) {
+        /* 排空（G13 同源）与备槽健康独立取，失败只降级提示，不影响状态页。
+         * 仅「已就绪」才取：not-ready 下这些接口返回可解释状态但无操作意义。 */
+        if (this.ready) {
           api('/privhub/api/update/drain').then(r => { if (r && r.ok) this.drain = r }).catch(() => {})
           api('/privhub/api/update/health').then(r => { if (r && r.ok) this.health = r }).catch(() => {})
         }
@@ -150,7 +161,7 @@ const UpdatePanel = {
     schedulePoll() {
       if (this.timer) { clearTimeout(this.timer); this.timer = null }
       /* 只在更新真的进行中时轮询；update-state 落成 done / error 后停表，避免面板常开时空转。 */
-      const shouldPoll = this.managed && (this.applying || this.active)
+      const shouldPoll = this.ready && (this.applying || this.active)
       if (!shouldPoll) return
       this.timer = setTimeout(() => { this.load() }, 2000)
     },
@@ -188,6 +199,11 @@ const UpdatePanel = {
 
     async applyUpdate() {
       const target = this.candidate || '新版本'
+      /* 三态门禁：not-ready 不放行（服务端也会以 PRIVHUB_DEPLOY_NOT_READY 拒绝）。 */
+      if (!this.ready) {
+        this.say('部署未就绪，无法更新：' + this.notReadyReason, 'error')
+        return
+      }
       /* 切换前置门禁：未完成数≠0 不允许启动（与服务端双保险）。 */
       if (this.drain && !this.drained) {
         this.say('切换前排空未通过：' + this.drainHint(), 'error')
@@ -252,7 +268,9 @@ const UpdatePanel = {
           <h2 style="margin:0 0 4px;font-size:18px">系统更新</h2>
           <div style="font-size:12px;color:var(--muted)">
             当前版本 <b style="color:var(--text)">{{ current }}</b>
-            <span v-if="managed"> · 蓝绿热更新</span>
+            <span v-if="ready"> · 蓝绿热更新</span>
+            <span v-else-if="notReady" style="color:#b7791f"> · 部署未就绪</span>
+            <span v-else> · 非托管直连</span>
           </div>
         </div>
         <button :style="btn" @click="load" :disabled="loading">{{ loading ? '刷新中…' : '刷新状态' }}</button>
@@ -266,7 +284,7 @@ const UpdatePanel = {
 
       <!-- 直连模式：解释为什么不能一键更新 -->
       <div v-if="status && !managed" :style="card">
-        <div style="font-weight:600;margin-bottom:6px">当前不是蓝绿部署</div>
+        <div style="font-weight:600;margin-bottom:6px">当前不是蓝绿部署（非托管）</div>
         <div style="font-size:13px;color:var(--muted);line-height:1.7">
           {{ status.reason || '一键更新需要运行时控制层（start-runtime.bat）。' }}<br>
           单进程模式下仍可手动更新：在 privhub 目录执行
@@ -274,7 +292,16 @@ const UpdatePanel = {
         </div>
       </div>
 
-      <template v-if="managed">
+      <!-- 部署未就绪：控制层在跑，但发布目录为空/越界。可解释状态 + 下一步处置，
+           不是静默灰掉，也不当直连放行门控（运维篇四章:88）。 -->
+      <div v-if="status && notReady" :style="card">
+        <div style="font-weight:600;margin-bottom:6px;color:#b7791f">部署未就绪</div>
+        <div style="font-size:13px;color:var(--muted);line-height:1.7">{{ notReadyReason }}</div>
+        <div style="font-size:12px;color:var(--muted);line-height:1.7;margin-top:4px">下一步：{{ notReadyNextStep }}</div>
+        <div style="font-size:11px;color:var(--muted);margin-top:6px">此状态下更新操作不可用；版本门控仍按托管处理，不会当直连放行。</div>
+      </div>
+
+      <template v-if="ready">
         <!-- 当前状态 -->
         <div :style="card">
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:14px">
@@ -349,8 +376,8 @@ const UpdatePanel = {
             <button :style="btnPrimary" @click="check" :disabled="!!busy || active">
               {{ busy === 'check' ? '检查中…' : '检查更新' }}
             </button>
-            <button :style="btnPrimary" @click="applyUpdate" :disabled="!!busy || active || !newer || (!!drain && !drained)"
-                    :title="(!!drain && !drained) ? drainHint : (newer ? '' : '请先检查更新，且更新源版本必须高于当前版本')">
+            <button :style="btnPrimary" @click="applyUpdate" :disabled="!!busy || active || !ready || !newer || (!!drain && !drained)"
+                    :title="!ready ? notReadyReason : ((!!drain && !drained) ? drainHint : (newer ? '' : '请先检查更新，且更新源版本必须高于当前版本'))">
               {{ busy === 'apply' || applying ? '更新中…' : (candidate && newer ? ('立即更新到 ' + candidate) : '立即更新') }}
             </button>
             <button :style="btn" @click="rollback" :disabled="!!busy || active"

@@ -37,7 +37,7 @@
 
 import { readFile, writeFile, mkdir, readdir, stat, rename, unlink, rm, realpath } from 'node:fs/promises'
 import { join, resolve, extname, sep, dirname, basename } from 'node:path'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { Context, Service } from '@deepseek-ai/cordis'
@@ -46,6 +46,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 /* 【扩展名一处定义】全仓的扩展名分类都取自本模块（详见该文件头：一处定义 + 各处显式派生）。 */
 import { isImageExt, isMediaExt, isPreviewTextExt } from './file-exts'
 import { readJsonStore } from './json-store'
+/* 托管判定与令牌发现统一口径（蓝图 5.1④）：core 控制接口与 update 面板共用同一实现。 */
+import { controlToken as discoverControlToken, managed as isManaged, deploymentLabel } from './control-token'
 
 export const name = 'privhub-core'
 export const inject = ['webServer', 'storage']
@@ -178,7 +180,13 @@ export const Config: z<Config> = z.object({
 
 /** 项目根：由启动脚本注入 PRIVHUB_ROOT；缺省回退 cwd，兼容旧启动方式。 */
 const codeRootDir = process.env.PRIVHUB_ROOT?.trim() || process.cwd()
-/** 系统数据根：其下 data/ 存 users/sessions/audit/trash；未设置时回落应用根。 */
+/** 系统数据根：其下 data/ 存 users/sessions/audit/trash；未设置时回落应用根。
+ *  控制槽（PRIVHUB_SLOT）必须拿到显式数据根：缺则拒绝启动（store-paths 已先行拦截，
+ *  这里再守一道，覆盖直接 import 本模块的场景）；dev 无 SLOT 保留回落。 */
+const slotFlag = process.env.PRIVHUB_SLOT?.trim()
+if (slotFlag && !process.env.PRIVHUB_DATA_ROOT?.trim()) {
+  throw new Error(`控制槽 ${slotFlag} 缺少 PRIVHUB_DATA_ROOT，拒绝以应用根冒充数据根启动`)
+}
 const dataRootDir = process.env.PRIVHUB_DATA_ROOT?.trim() || codeRootDir
 /** 文件库根（项目 / 个人空间）：可独立于系统数据根（GitHub issue #2 / REQ-1、REQ-3）。 */
 const defaultDataFilesDir = process.env.PRIVHUB_DATA_FILES?.trim() || join(dataRootDir, 'data-files')
@@ -316,53 +324,11 @@ export function readBodyRaw(req: IncomingMessage, max: number): Promise<Buffer> 
   })
 }
 
-/**
- * 会话 Cookie 名。
- *
- * 为什么需要第二条通道：插件前端是经 `import('/privhub-plugins/...')` 加载的，
- * 浏览器对动态 import / `<script>` 这类子资源请求【无法附加自定义请求头】，
- * 因此 Authorization: Bearer 在静态资源这一层用不了，只能靠 Cookie 携带会话。
- * Cookie 只作为 Bearer 缺失时的回退，接口鉴权语义不变。
- */
-export const SESSION_COOKIE = 'privhub_sid'
-
-/** 从 Cookie 头解析会话 token。 */
-export function cookieToken(req: IncomingMessage): string | undefined {
-  const raw = req.headers.cookie
-  if (!raw) return undefined
-  for (const seg of raw.split(';')) {
-    const i = seg.indexOf('=')
-    if (i < 0) continue
-    if (seg.slice(0, i).trim() !== SESSION_COOKIE) continue
-    const v = seg.slice(i + 1).trim()
-    if (v === '') return undefined
-    try { return decodeURIComponent(v) } catch { return v }
-  }
-  return undefined
-}
-
-/**
- * 取请求携带的会话 token：优先 Authorization: Bearer，回退会话 Cookie。
- * （web-server 的静态资源鉴权也复用本函数，保证两条通道判定一致。）
- */
-export function tokenOf(req: IncomingMessage): string | undefined {
-  const h = req.headers.authorization
-  if (h) {
-    const m = /^Bearer\s+(.+)$/i.exec(h)
-    if (m) return m[1]
-  }
-  return cookieToken(req)
-}
-
-/** 下发会话 Cookie：HttpOnly（脚本读不到）+ SameSite=Strict（跨站不携带）。 */
-export function sessionSetCookie(token: string, maxAgeSec: number): string {
-  return `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.max(0, Math.floor(maxAgeSec))}`
-}
-
-/** 清除会话 Cookie（Path/属性需与下发时一致，否则浏览器不会覆盖）。 */
-export function sessionClearCookie(): string {
-  return `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`
-}
+/* 会话 Cookie / 凭据解析：唯一实现在 ./session-cookie，三处消费方统一走它。
+ * 本模块仍按原名再导出，保持所有既有 import 路径不变（web-server 静态鉴权、
+ * 各业务插件经 ctx.privhub 取 tokenOf 的口径都不变）。 */
+import { SESSION_COOKIE, cookieToken, tokenOf, sessionSetCookie, sessionClearCookie } from './session-cookie'
+export { SESSION_COOKIE, cookieToken, tokenOf, sessionSetCookie, sessionClearCookie } from './session-cookie'
 
 /* ============ 密码：scrypt 盐哈希（Node 内置，自包含） ============ */
 
@@ -814,11 +780,20 @@ export class PrivHubStore extends Service {
     return u
   }
 
+  /** 唯一控制令牌来源：env 优先，仅控制槽可读 control.token（见 ./control-token）。 */
+  controlToken(): string { return discoverControlToken() }
+
+  /** 是否托管：与 update 面板、版本门控共用同一判定函数（蓝图 5.1①④）。 */
+  managed(): boolean { return isManaged() }
+
+  /** 部署形态标签（界面口径统一）。 */
+  deployment(): string { return deploymentLabel(this.managed()) }
+
   /**
    * 运行时控制接口的准入：仅本机回环 + 控制令牌。
    *
    * 这些端点能冻结全站写入、决定蓝绿切换，绝不能落到 LAN 客户端手里。
-   * 未设置 `PRIVHUB_CONTROL_TOKEN`（例如开发者直接 `npm run dev`）时一律关闭，
+   * 令牌取本类唯一来源 controlToken()：直连/dev（无控制层授权）一律关闭，
    * 不让「本地调试」意外变成「任何人可冻结」。
    */
   controlAllowed(req: IncomingMessage, res: ServerResponse): boolean {
@@ -826,9 +801,9 @@ export class PrivHubStore extends Service {
       json(res, 403, { ok: false, error: '运行时控制接口仅允许本机访问' })
       return false
     }
-    const expected = process.env.PRIVHUB_CONTROL_TOKEN?.trim() ?? ''
+    const expected = this.controlToken()
     if (expected === '') {
-      json(res, 403, { ok: false, error: '运行时控制接口未启用（缺少 PRIVHUB_CONTROL_TOKEN）' })
+      json(res, 403, { ok: false, error: '运行时控制接口未启用（缺少控制层令牌）' })
       return false
     }
     const raw = req.headers['x-privhub-control-token']
@@ -2225,6 +2200,11 @@ export function apply(ctx: Context, config: Config): void {
       /* 蓝绿控制层靠 pid 收养/优雅停止已有槽进程（Windows 上信号不可用）。 */
       pid: process.pid,
       slot: process.env.PRIVHUB_SLOT ?? null,
+      /* 控制层复用槽前须核对：发布目录 / 托管态 / 数据根三者匹配才收养，
+       * 避免接管一个版本碰巧相同、却读着另一份会话库的外来进程（一章:21）。 */
+      releaseDir: codeRootDir,
+      managed: store.managed(),
+      dataRoot: dataRootDir,
       frozen: store.frozen,
       writesInFlight: store.writesInFlight,
       standby: store.standby,

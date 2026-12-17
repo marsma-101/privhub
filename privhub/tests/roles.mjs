@@ -236,6 +236,13 @@ console.log('\n── 老数据迁移 ──')
   const statusSrc = readFileSync(join(ROOT, 'plugins', 'privhub-status-board', 'src', 'index.ts'), 'utf8')
   ok(/roleAtLeast\(u\.role, 'sys_admin'\)/.test(statusSrc), '状态看板门槛为 sys_admin（仅超管）')
 
+  /* A13 / P1-2：设置页系统级开关只对系统管理员（此前 isManager 让项目管理员也能改）。 */
+  const settingsUi = readFileSync(join(ROOT, 'plugins', 'privhub-shell', 'client', 'settings.js'), 'utf8')
+  ok(/isAdmin\(\)\s*\{[\s\S]{0,120}isSystemAdmin/.test(settingsUi),
+    '设置页系统级块走 PrivHub.isSystemAdmin（A13：系统级仅超管）')
+  ok(!/isAdmin\(\)\s*\{[\s\S]{0,80}PrivHub\.isManager/.test(settingsUi),
+    '设置页 isAdmin 不再用 isManager（项目管理员不能改系统设置）')
+
   /* crypto 缺密钥守卫：有密文但无 secret.key 时不得生成新密钥（与 storage 同口径）。 */
   const cryptoSrc = readFileSync(join(ROOT, 'plugins', 'privhub-svc-crypto', 'src', 'index.ts'), 'utf8')
   ok(/检测到已有加密数据，但找不到对应密钥，拒绝自动生成新密钥/.test(cryptoSrc),

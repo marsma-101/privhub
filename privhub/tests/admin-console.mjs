@@ -997,6 +997,28 @@ for (let i = 0; i < 6; i++) { await Promise.resolve(); await vueGlobal.nextTick(
   ok(/\/privhub\/api\/index\/summary/.test(src), '索引运维接既有 index/summary（项目清单层）')
 }
 
+/* 3.8.3 缺陷修复（管理员可见性）：进度不能卡住、缺失不算异常、完成给汇总。
+ * 这里钉的是行为契约，不是行号——用源码静态核对这几条不变量：
+ *   · 轮询取数失败走 schedulePoll 重试，不再 stopPoll 停表（否则界面假卡住）；
+ *   · 完成（building=false）走 buildSummary 汇总，缺失数进文案；
+ *   · 缺失/完成提示用 success 类型，lastError 为空才不弹红框；
+ *   · 进度行显示「缺失跳过」计数。 */
+console.log('\n── 索引运维：进度可见性 / 缺失不算异常 ──')
+{
+  const src = readFileSync(join(CLIENT, 'index-maint-panel.js'), 'utf8')
+  const pollBody = src.slice(src.indexOf('async poll()'), src.indexOf('buildSummary(s)'))
+  ok(/if\s*\(!r\.ok\)[\s\S]*schedulePoll\(\)/.test(pollBody),
+    '轮询单次失败继续重试（不 stopPoll），进度不会卡住')
+  ok(/if\s*\(r\.data\.building\)\s*\{\s*this\.schedulePoll\(\);\s*return\s*\}/.test(pollBody),
+    'building=true 时持续轮询，直到后端明确结束')
+  ok(/buildSummary\(r\.data\)/.test(pollBody) && !/lastError[\s\S]*'error'/.test(pollBody),
+    '结束走汇总提示，不再因 lastError 弹红色异常框')
+  ok(/缺失跳过/.test(src) && /p\.missing/.test(src), '进度行显示缺失跳过计数（管理员可见）')
+  ok(/missing/.test(src) && /adminToast\(this\.buildSummary/.test(src),
+    '完成汇总包含缺失数且用普通提示（非 error）')
+  ok(/管理员可见性/.test(src), '代码注释写明「管理员可见性」原则（进度/结果不静默）')
+}
+
 /* 切到「迁移」：内嵌原『存储运维（超管）』面板（slot=admin-storeops），不重写业务 */
 const tabMigrate = stTabs.find((t) => textOf(t).includes('迁移'))
 ok(!!tabMigrate, '找到「迁移」标签')
@@ -1168,6 +1190,56 @@ console.log('\n── 硬编码语义色清理 ──')
   ok(semanticHex(storageSrc).length === 0, '存储面板里无残留语义色字面量' + (semanticHex(storageSrc).length ? '：' + semanticHex(storageSrc).join(', ') : ''))
   ok(/--admin-ok:/.test(stylesSrc2) && /--admin-danger-soft:/.test(stylesSrc2) && /--admin-warn-soft:/.test(stylesSrc2),
     '控制台补齐语义色令牌（ok / danger-soft / warn-soft）')
+}
+
+/* ══════════ 7.11 高危修复按钮禁用（2026-12-17 安全处置） ══════════
+ * 后端 fixable:false 之外的前端保险：即使后端仍是老版本、或报告被伪造为
+ * fixable:true，三个高危 id 也绝不渲染「一键修复」按钮，而是显示禁用说明。
+ * 用真 Vue 编译器 + 假 DOM 真挂载 DoctorPanel，断言实际渲染出的按钮数量。 */
+console.log('\n── 高危修复按钮禁用 ──')
+{
+  const DISABLED = ['index-pool', 'pool-orphan', 'legacy-source']
+  const fakeChecks = [
+    /* 刻意把三个高危项伪造成 fixable:true / error —— 模拟老后端或诱导场景。 */
+    ...DISABLED.map((id) => ({ id, title: id, status: 'error', detail: 'x', fixable: true, samples: [], advice: 'x' })),
+    /* 非高危对照项：必须仍渲染按钮。 */
+    { id: 'trash', title: '回收站', status: 'warn', detail: 'x', fixable: true, samples: [], advice: 'x' },
+  ]
+  const base = mod.panels.DoctorPanel
+  const DoctorForTest = compileComponent(Object.assign({}, base, {
+    mounted() {}, // 不触发 mounted 里的 api() 取数，only 渲染断言
+    data() {
+      return {
+        loading: false, error: '', busy: '', lastAction: '',
+        report: { ok: false, problems: 4, fixableCount: 4, checks: fakeChecks },
+      }
+    },
+  }))
+  DoctorForTest.components = compileRegistry(base.components || {})
+  const host = makeEl('div')
+  const testApp = vueGlobal.createApp(DoctorForTest)
+  testApp.mount(host)
+  await vueGlobal.nextTick()
+  await vueGlobal.nextTick()
+
+  const repairButtons = []
+  const walk = (e) => {
+    for (const c of (e && e.children) || []) {
+      if (String(c.tagName || '').toUpperCase() === 'BUTTON' && textOf(c).includes('一键修复')) repairButtons.push(c)
+      walk(c)
+    }
+  }
+  walk(host)
+  ok(repairButtons.length === 1,
+    '三个高危项即使 fixable:true 也不渲染修复按钮，非高危项仍渲染（实际按钮数 ' + repairButtons.length + '）')
+  ok((textOf(host).match(/需人工离线处置/g) || []).length >= 3,
+    '三个高危项都显示「已禁用、需人工离线处置」说明')
+
+  const panelsSrc3 = readFileSync(join(CLIENT, 'panels.js'), 'utf8')
+  ok(/repairDisabled\(c\.id\)/.test(panelsSrc3) && /DISABLED_REPAIR_IDS/.test(panelsSrc3),
+    '按钮渲染有 repairDisabled 守卫（源码级双保险）')
+  ok(!/v-if="c\.fixable && \(c\.status === 'warn' \|\| c\.status === 'error'\)"/.test(panelsSrc3),
+    '不再存在无条件渲染修复按钮的旧 v-if')
 }
 
 console.log(`\n${'='.repeat(56)}`)

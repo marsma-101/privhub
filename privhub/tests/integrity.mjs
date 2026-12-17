@@ -692,6 +692,24 @@ const INTERNAL_EVENTS = new Set(['runtime:activated'])
 const notCovered = [...emitNames].filter((n) => !catalogNames.has(n) && !INTERNAL_EVENTS.has(n)).sort()
 const ghostEvents = [...catalogNames].filter((n) => !allEmitNames.has(n) && !archivedEmitNames.has(n)).sort()
 ok(notCovered.length === 0, `Webhook 事件目录覆盖全部实际 emit 的事件${notCovered.length ? '，缺：' + notCovered.join(', ') : `（${emitNames.size} 个）`}`)
+
+/* ARCH-20261204-02 §2 / 蓝图 A17：`job:closed` 的发布方与转发方两处接线。
+ * 事件名在 svc-events 蓝图表里早已登记（不新增类型），这里钉的是：
+ *   ① storeops 真的声明并发出它（发布方声明 + 实际 emit 字面量）；
+ *   ② explorer-v3 真的订阅并逐条转 file:changed（消费面复用，不建第二套广播）。
+ * 两边任一处漏了都是「受理型任务没有完成信号」，且运行期不会报错。 */
+const storeopsOrchSrc = readFileSync(join(ROOT, 'plugins', 'privhub-svc-storage', 'src', 'storeops', 'orchestrator.ts'), 'utf8')
+ok(/declareEmit\?\.\('job:closed'/.test(storeopsOrchSrc), 'storeops 声明发布 job:closed（发布方登记）')
+ok(/emit\('job:closed'/.test(storeopsOrchSrc), 'storeops 批次结束真的发 job:closed（不是只声明）')
+ok(/job_id: jobId/.test(storeopsOrchSrc) && /status,/.test(storeopsOrchSrc) && /ids: queue\.map/.test(storeopsOrchSrc),
+  'job:closed 载荷含 job_id / ids / status 三键（ARCH §2.1 契约）')
+const explorerSrvSrc = readFileSync(join(ROOT, 'plugins', 'privhub-files-explorer-v3', 'src', 'index.ts'), 'utf8')
+ok(/declareListen\?\.\('job:closed'/.test(explorerSrvSrc), 'explorer-v3 声明监听 job:closed')
+ok(/subscribe\?\.\('job:closed'/.test(explorerSrvSrc), 'explorer-v3 真的订阅 job:closed（不是只声明）')
+ok(/emit\?\.\('file:changed'|publish\?\.\('file:changed'/.test(explorerSrvSrc),
+  'explorer-v3 把 job:closed 逐条转成 file:changed（复用既有消费面）')
+ok(/'job:closed': '任务链结束'/.test(readFileSync(join(ROOT, 'plugins', 'privhub-svc-events', 'src', 'index.ts'), 'utf8')),
+  'job:closed 在 svc-events 蓝图事件类型表中（不新增类型）')
 ok(ghostEvents.length === 0, `Webhook 事件目录不含没人发的事件${ghostEvents.length ? '，多：' + ghostEvents.join(', ') : ''}`)
 const listenBlock = whkSrc.slice(whkSrc.indexOf('const LISTEN'), whkSrc.indexOf('] as const'))
 const notListened = [...catalogNames].filter((n) => !listenBlock.includes(`'${n}'`)).sort()
@@ -800,6 +818,14 @@ const feSrcCap = readFileSync(join(ROOT, 'frontend', 'index.html'), 'utf8')
 ok(/window\.PrivHub\.capCan\s*=/.test(feSrcCap), '骨架暴露 window.PrivHub.capCan（插件按开关显隐）')
 ok(/bi\.capFeature/.test(feSrcCap), '图标栏按 capFeature 过滤（开关对入口生效）')
 ok(/loadCap\s*=\s*async/.test(feSrcCap) && /refreshCaps/.test(feSrcCap), '登录后主动拉取开关表')
+/* 2026-12-03：/cap/me 已由 privhub-svc-cap 提供（只读、任意登录用户）。前端 loadCap 必须
+ * 真的调它（而不是像归档期那样清空按空表处理）——否则员工身份导航隐藏失效。 */
+ok(/api\('\/privhub\/api\/cap\/me'\)/.test(feSrcCap),
+  '骨架 loadCap 实际调用 /privhub/api/cap/me（员工身份导航隐藏的数据源）')
+const svcCapSrc = readFileSync(join(ROOT, 'plugins', 'privhub-svc-cap', 'src', 'index.ts'), 'utf8')
+ok(/route\(|register\(\{[\s\S]{0,80}path:\s*'\/privhub\/api\/cap\/me'/.test(svcCapSrc)
+  || /'\/privhub\/api\/cap\/me'/.test(svcCapSrc),
+  'svc-cap 注册了只读路由 /privhub/api/cap/me')
 
 // 契约④：控制台路由表登记了「功能权限」页（slot 由 admin-cap 承载）
 ok(/entryOf:\s*'admin-cap'/.test(acRoutesSrc), '管理控制台路由表含「功能权限」条目')

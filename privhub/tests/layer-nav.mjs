@@ -283,7 +283,7 @@ console.log('\n── 层级条 ──')
   ok(nav.opened.some((x) => x[0] === 'project' && x[1] === 'A项目'), '点项目名回到该项目落地页')
   nav.opened = []
   back.goHome()
-  ok(nav.opened.some((x) => x[0] === 'view' && x[1] === 'home'), '点「总览」回到项目总览')
+  ok(nav.opened.some((x) => x[0] === 'view' && x[1] === 'home'), '点「全局总览」回到 L1 驾驶舱')
   nav.opened = []
   back.goMe()
   ok(nav.opened.some((x) => x[0] === 'view' && x[1] === 'me'), '点「我的」进个人层')
@@ -380,10 +380,10 @@ console.log('\n── L0 原型框架（左 rail）──')
   ok(/class="ph-content"/.test(skel), '内容收进原型 .ph-content 唯一渲染出口')
   ok(/slotComps\['project-head'\]/.test(skel), '骨架挂载 project-head（项目层头部：返回总览+项目名）')
 
-  /* rail 组件：驾驶舱组（项目总览/我的）+ 管理组（仅 admin）+ 设计哲学注脚 */
+  /* rail 组件：驾驶舱组（全局总览/我的）+ 管理组（仅 admin）+ 设计哲学注脚 */
   const railSrc = readFileSync(join(ROOT, 'plugins', 'privhub-shell', 'client', 'rail.js'), 'utf8')
   ok(/from '\.\/ia\.js'/.test(railSrc), 'rail 从 ia.js 引入归组数据（与竖栏/项目导航同源，不另造名单）')
-  ok(/项目总览/.test(railSrc) && /我的/.test(railSrc), 'rail 驾驶舱组含 项目总览 / 我的')
+  ok(/全局总览/.test(railSrc) && /我的/.test(railSrc), 'rail 驾驶舱组含 全局总览 / 我的')
   ok(/管理控制台/.test(railSrc) && /hasAdmin/.test(railSrc), 'rail 管理组只在 hasAdmin 时渲染（非 admin 不显示，安全契约）')
   ok(/ph-railnote/.test(railSrc), 'rail 底部有设计哲学注脚（以项目为中心）')
 
@@ -411,7 +411,7 @@ console.log('\n── L0 原型框架（左 rail）──')
     extraItems: o.extraItems,
   }))
   ok(adminRail.hasAdmin === true, 'admin 的 rail 有管理入口')
-  ok(adminRail.cockpit.map((c) => c.view).join(',') === 'home,me', '驾驶舱组 = 项目总览 + 我的（场景入口，不按技术模块）')
+  ok(adminRail.cockpit.map((c) => c.view).join(',') === 'home,me', '驾驶舱组 = 全局总览 + 我的（场景入口，不按技术模块）')
   const userHasAdmin = mountRail(rail.filter((b) => (b.view || b.slot) !== 'admin'), 'user', (o) => o.hasAdmin)
   ok(userHasAdmin === false, '非 admin 的 rail 不渲染管理入口（不是禁用可见，安全契约）')
   /* 全局工具组收纳跨项目入口（智能体接入/全局思维导图/设置），一条不删 */

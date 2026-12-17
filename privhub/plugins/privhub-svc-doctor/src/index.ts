@@ -76,6 +76,21 @@ export interface RepairResult {
 
 const MAX_SAMPLES = 20
 
+/**
+ * 高危修复动作：判据口径错误，一键修复会造成不可逆误删。
+ * 依据：`PM交流区/报告/悬空索引安全处置分析-20261217.md`。
+ *   - index-pool：漏 check 侧的 legacyFallback 排除 → 误摘 642 条（含 380 条能打开）
+ *   - pool-orphan：`.pool` 伪项目 physicalId 错位 → 删 229 个池文件（含 190 个活文件）
+ *   - legacy-source：生产 issue#8 的 38901 条 legacy 会被一次性摘光
+ * 处置：前端不渲染按钮 + 后端 fixable:false + repair/HTTP 路由直接拒绝（三道保险）。
+ * 只读 check 保留 —— 管理员仍看到真实数字，可人工离线处置。
+ */
+export const DISABLED_REPAIR_IDS = new Set<string>([
+  'index-pool',
+  'pool-orphan',
+  'legacy-source',
+])
+
 /** 取消息文本，避免 `[object Object]`。 */
 function msgOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
@@ -163,16 +178,23 @@ export class DoctorService {
       fn: () => Promise<Omit<CheckResult, 'id' | 'title' | 'fixable' | 'ms'>>,
     ): Promise<void> => {
       const t0 = Date.now()
+      /* 后端第一道保险：即使某个 check 函数仍返回 fixable:true，高危 id 也必须在
+       * runChecks 出口被压成 false。注意 `...r` 会覆盖 fixable，故在 spread 之后再压一次。 */
+      const allowedFixable = fixable && !DISABLED_REPAIR_IDS.has(id)
       try {
         const r = await fn()
-        checks.push({ id, title, fixable, ms: Date.now() - t0, ...r })
+        const c = { id, title, fixable: allowedFixable, ms: Date.now() - t0, ...r } as CheckResult
+        if (DISABLED_REPAIR_IDS.has(id)) c.fixable = false
+        checks.push(c)
       } catch (e) {
-        checks.push({
-          id, title, fixable, ms: Date.now() - t0,
+        const c = {
+          id, title, fixable: allowedFixable, ms: Date.now() - t0,
           status: 'error',
           detail: '检查本身失败：' + msgOf(e),
           advice: '这一项没能完成检查，不能当作通过。请查看服务日志。',
-        })
+        } as CheckResult
+        if (DISABLED_REPAIR_IDS.has(id)) c.fixable = false
+        checks.push(c)
       }
     }
 
@@ -283,9 +305,10 @@ export class DoctorService {
         status: 'error',
         detail: `有 ${missingTotal} 个索引条目指向的物理文件已不存在（页面能看见但打开会 404）`,
         samples: missing,
-        fixable: true,
-        advice: '可自动修复：把这些条目从索引里摘除（字节已经不在了，无法恢复）。'
-          + '注意：摘除只是清理索引，不会找回内容；摘除前请先确认这些文件在别处没有副本。',
+        fixable: false,
+        advice: '已禁用自动修复，需人工离线处置：现有 repair 口径漏了本检查里的 legacyFallback 排除，'
+          + '一键修复会连能正常打开的条目一起摘除（实测 642 条，含 380 条能打开）。'
+          + '请在隔离副本上按《悬空索引安全处置分析》分档核实后再人工处理，不要点一键修复。',
       } as any
     }
     if (sizeBadTotal > 0) {
@@ -368,8 +391,9 @@ export class DoctorService {
         status: 'warn',
         detail: `池里有 ${orphanTotal} 个文件没有任何索引条目引用（约 ${Math.round(bytes / 1024)} KB 纯占盘）`,
         samples: orphans,
-        fixable: true,
-        advice: '可自动修复：删除这些孤儿字节。它们已经不在任何目录里，删掉不影响用户可见内容。',
+        fixable: false,
+        advice: '已禁用自动修复，需人工离线处置：引用集因 .pool 伪项目 physicalId 错位而天然错判，'
+          + '一键删除会误删活文件（实测 229 个池文件含 190 个活文件）。请人工核对 physicalId 映射后再处理。',
       } as any
     }
     return { status: 'ok', detail: `池内 ${names.length} 个文件全部有索引引用`, fixable: false } as any
@@ -385,19 +409,24 @@ export class DoctorService {
       return { status: 'ok', detail: '没有待迁移的老库条目', fixable: false } as any
     }
     const lost: string[] = []
+    /* 真实失效总数单独累计：samples 被 MAX_SAMPLES=20 截断，拿 lost.length 当总数
+     * 会把生产 issue#8 的 38901 条少报成 20，进一步诱导管理员点「一键修复」。 */
+    let lostTotal = 0
     for (const e of legacy) {
       const abs = typeof fi.resolvePhysical === 'function' ? fi.resolvePhysical(e) : null
       if (!abs || !existsSync(abs)) {
+        lostTotal++
         if (lost.length < MAX_SAMPLES) lost.push(`${e.project}/${e.virtualPath}`)
       }
     }
-    if (lost.length > 0) {
+    if (lostTotal > 0) {
       return {
         status: 'error',
-        detail: `${lost.length} 个老库条目指向的源文件已不在原位置（迁移会失败、下载会 404）`,
+        detail: `${lostTotal} 个老库条目指向的源文件已不在原位置（迁移会失败、下载会 404）`,
         samples: lost,
-        fixable: true,
-        advice: '可自动修复：摘除这些失效条目。若老库被移动过，请用「存储迁移」重新指定老库位置并扫描。',
+        fixable: false,
+        advice: '已禁用自动修复，需人工离线处置：一键摘除在生产 issue#8 场景会摘掉 38901 行索引。'
+          + '若老库整体搬移过，请先用「存储迁移」重新指定老库位置并扫描，而不是摘除条目。',
       } as any
     }
     return {
@@ -613,6 +642,13 @@ export class DoctorService {
    * 每一项都返回做了什么、影响多少条，便于管理员确认。
    */
   async repair(id: string): Promise<RepairResult> {
+    /* 服务端第二道保险：不经 HTTP 路由的直接调用也必须被拒。 */
+    if (DISABLED_REPAIR_IDS.has(id)) {
+      return {
+        ok: false, action: '', affected: 0,
+        error: 'PRIVHUB_REPAIR_DISABLED：' + id + ' 的修复动作已禁用（判据口径错误，一键修复会不可逆误删），请人工离线处置。',
+      }
+    }
     const fi = this.fi()
     switch (id) {
       case 'index-pool': {
@@ -722,6 +758,13 @@ export function apply(ctx: Context): void {
     if (body === null) return
     const id = String(body.id ?? '').trim()
     if (id === '') return json(res, 400, { ok: false, error: '缺少 id' })
+    /* 第三道保险：路由层直接拒绝，连 repair() 都不进；错误码明确便于审计与排障。 */
+    if (DISABLED_REPAIR_IDS.has(id)) {
+      return json(res, 400, {
+        ok: false,
+        error: 'PRIVHUB_REPAIR_DISABLED：' + id + ' 的修复动作已禁用，需人工离线处置',
+      })
+    }
     try {
       const r = await svc.repair(id)
       json(res, r.ok ? 200 : 400, r)

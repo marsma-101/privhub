@@ -1176,6 +1176,11 @@
       server: '',       // 控制层当前活跃版本
       stale: false,     // 本页面是否已过期（阻断层可见）
       managed: false,   // true = 经 nginx + 常驻控制层（蓝绿部署）
+      /* 部署就绪度三态（运维篇四章:88）：ready / not-ready / unmanaged。
+       * not-ready 仍是托管：版本门控照常生效，绝不当直连放行。 */
+      deployment: 'unmanaged',
+      reason: '',
+      nextStep: '',
       checked: false,
       switchedAt: null,
     })
@@ -1228,6 +1233,13 @@
         return
       }
       VERSION.managed = info.managed !== false
+      /* 三态：not-ready 仍属托管（managed:true），门控照常按托管处理；
+       * 只有 unmanaged（无控制层）才关闭版本门。把原因存下来供排障展示。 */
+      VERSION.deployment = typeof info.deployment === 'string'
+        ? info.deployment
+        : (VERSION.managed ? 'ready' : 'unmanaged')
+      VERSION.reason = typeof info.reason === 'string' ? info.reason : ''
+      VERSION.nextStep = typeof info.nextStep === 'string' ? info.nextStep : ''
       VERSION.server = info.version
       VERSION.switchedAt = info.switchedAt || null
       /* 版本 Cookie 只对**托管部署**（nginx + 控制层）有意义。
@@ -1271,7 +1283,12 @@
             if (typeof msg.version !== 'string' || msg.version === '') return
             VERSION.server = msg.version
             VERSION.switchedAt = msg.switchedAt || null
+            VERSION.deployment = typeof msg.deployment === 'string' ? msg.deployment : VERSION.deployment
             if (versionsDiffer(VERSION.current, msg.version)) {
+              /* ② 版本变化后、模块鉴权重试前，用既有令牌补回会话 Cookie（切槽后重建）。
+               * 此时旧页面的 import() 子资源可能已因 Cookie 缺失而 401，先补票再让
+               * 用户刷新；force 保证这次一定真实请求（不被挂载时的去重窗口吃掉）。 */
+              void ensureSessionCookie({ force: true })
               markVersionStale('系统已更新到 ' + msg.version)
             }
           } catch { /* 坏帧忽略 */ }
@@ -1382,6 +1399,45 @@
         return { ok: false, error: '服务器返回异常（HTTP ' + res.status + '）' }
       }
     }
+
+    /* ============ 会话 Cookie 重建（蓝图 bp-ops 5.2「切槽后的会话重建」） ============
+     * 切槽后浏览器手上仍有可用的 Bearer 令牌（localStorage），但会话 Cookie
+     * （privhub_sid）可能缺失/过期；插件 JS 经 import() 作为子资源加载，带不上 Bearer，
+     * 只能靠 Cookie，于是 15 个非 auth 插件整体 401。
+     * 本助手用既有令牌打 /api/me（该端点 Bearer 验证通过时后端会 Set-Cookie 补回 Cookie），
+     * 在【挂载 / SSE 版本变化后 / 鉴权重试前】三处调用，内置短窗去重避免重复请求；
+     * 重建失败（令牌也失效）走 sessionLost，明确引导重新登录。 */
+    let _ensureCookieInflight = null
+    let _ensureCookieAt = 0
+    const ENSURE_COOKIE_DEDUP_MS = 1500
+    let _sessionLostHandler = null
+    function registerSessionLostHandler(fn) { _sessionLostHandler = fn }
+
+    async function ensureSessionCookie(opts = {}) {
+      if (!AUTH.token) return { ok: false, noToken: true }
+      const now = Date.now()
+      if (!opts.force && _ensureCookieInflight && now - _ensureCookieAt < ENSURE_COOKIE_DEDUP_MS) {
+        return _ensureCookieInflight
+      }
+      _ensureCookieAt = now
+      _ensureCookieInflight = (async () => {
+        try {
+          const r = await api('/privhub/api/me', { noDedup: true })
+          if (r && r.ok && r.user) {
+            AUTH.user = r.user
+            return { ok: true, user: r.user }
+          }
+          /* 令牌无法恢复 Cookie：交给界面标记 sessionLost 并给出可解释出口。 */
+          if (typeof _sessionLostHandler === 'function') _sessionLostHandler()
+          return { ok: false }
+        } catch {
+          if (typeof _sessionLostHandler === 'function') _sessionLostHandler()
+          return { ok: false }
+        }
+      })()
+      return _ensureCookieInflight
+    }
+    /* ensureSessionCookie 挂在 window.PrivHub 上（见下方 PrivHub 对象字面量），供插件复用。 */
 
     /* E1/E2：全局 toast 反馈（替换成功/提示类 alert；window.PrivHub.toast 供插件调用） */
     function toast(msg, type = 'success') {
@@ -2055,7 +2111,7 @@
     }
 
     /* ============ 插件桥 ============ */
-    window.PrivHub = { api, AUTH, THEME, VERSION, applyTheme, logout, toast, bus, nav, fileIcon, previewImageUrl, previewPdfUrl, sortedEntries }
+    window.PrivHub = { api, AUTH, THEME, VERSION, applyTheme, logout, toast, bus, nav, fileIcon, previewImageUrl, previewPdfUrl, sortedEntries, ensureSessionCookie, registerSessionLostHandler }
     /* 文件内容 URL 工厂也挂上桥：插件侧（explorer-v3/utils.js）会优先保留"先到者"的实现，
      * 于是全站只有一套口径可查 —— 谁想拼 `/f/<id>` 都从 `window.PrivHub.fileContentUrl` 取，
      * 不许在自己文件里再写一份字面量。 */
@@ -2320,7 +2376,8 @@
              * 这层是为了不再重演 S16 那类「界面加载不出来、且原因只存在于 console」。 */
             if (this.failedPlugins.length && AUTH.token && !this._authRetried) {
               this._authRetried = true
-              const me = await api('/privhub/api/me')
+              /* ③ 鉴权重试前：用令牌补回会话 Cookie（复用同一助手，短窗去重）。 */
+              const me = await ensureSessionCookie({ force: true })
               if (me.ok) {
                 this.failedPlugins = []
                 console.warn('[shell] 插件加载失败，已重新取会话 Cookie，正在重试一次')
@@ -2371,14 +2428,15 @@
         window.PrivHub.manifests = []
         const self = this
 
-        /* 0）先用既有 token 换一次会话 Cookie。
-         * 插件前端代码现已要求登录后才能加载，而浏览器 import() 子资源请求
-         * 【无法附加 Authorization 头】，只能靠 Cookie 证明会话。
-         * 本调用把 Cookie 补上，覆盖「升级前已登录」「Cookie 被清理」等场景。
-         * 必须排在 loadManifests 之前，否则首次加载插件会整体 401 → 全部插件失败。 */
+        /* 0）先用既有 token 换一次会话 Cookie（①挂载时）。
+         * 插件前端代码要求登录后才能加载，浏览器 import() 子资源请求带不上 Bearer，
+         * 只能靠 Cookie。ensureSessionCookie 用令牌打 /api/me 补回 Cookie，
+         * 覆盖「升级前已登录」「切槽后 Cookie 被清理」等场景；失败走 sessionLost。
+         * 必须排在 loadManifests 之前，否则首次加载插件整体 401。 */
+        registerSessionLostHandler(() => { self.sessionLost = true; self.failedPlugins = [] })
         let restored = false
         if (AUTH.token) {
-          const r = await api('/privhub/api/me')
+          const r = await ensureSessionCookie()
           if (r.ok) { AUTH.user = r.user; restored = true } else { logout() }
         }
 
@@ -2472,11 +2530,12 @@
              而不是无限「加载中…」（2026-09-11 曾因 manifest 需登录而卡死在此处） -->
         <div v-if="!loggedIn && (!slotComps.auth || !slotComps.auth.length)" style="height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--muted);gap:12px">
           <template v-if="sessionLost">
-            <!-- GC-15：插件子资源只认会话 Cookie，失效即整体 401、白屏。给出可见出口。 -->
+            <!-- GC-15 / 5.2：插件子资源只认会话 Cookie，失效即整体 401、白屏。
+                 明确点出「令牌也无法恢复 Cookie」，不只给一句身份失败（可解释 + 出口）。 -->
             <div style="font-size:15px;color:var(--text)">登录会话已失效</div>
             <div style="font-size:12px;max-width:520px;text-align:center;line-height:1.7">
-              界面组件未能加载：登录会话（Cookie）缺失或已过期。<br>
-              请重新登录以继续。
+              界面组件未能加载：会话 Cookie 缺失或已过期，且手上的登录令牌也无法恢复 Cookie。<br>
+              这通常发生在蓝绿切换之后。请重新登录以继续。
             </div>
             <button class="btn btn-primary" style="width:auto" @click="reLogin">重新登录</button>
           </template>
@@ -2644,9 +2703,10 @@
                    否则用户只会看到一个永远转不完的加载提示。 -->
               <div v-else class="main-welcome">
                 <template v-if="sessionLost">
-                  <!-- GC-15：会话失效导致的插件整体 401 —— 重试无用，直接引导重新登录 -->
+                  <!-- GC-15 / 5.2：会话失效导致的插件整体 401 —— 重试无用，直接引导重新登录。
+                       点明令牌也无法恢复 Cookie（切槽后常见），不把原因不明的一句身份失败当全部交代。 -->
                   <div class="big">登录会话已失效</div>
-                  <div style="margin-bottom:10px">界面组件未能加载：登录会话（Cookie）缺失或已过期。</div>
+                  <div style="margin-bottom:10px">界面组件未能加载：会话 Cookie 缺失或已过期，且登录令牌也无法恢复 Cookie（多发生在蓝绿切换后）。请重新登录。</div>
                   <button class="btn btn-primary" style="width:auto" @click="reLogin">重新登录</button>
                 </template>
                 <template v-else-if="failedPlugins.length || manifestError">

@@ -896,6 +896,12 @@ const WatermarkPanel = {
  * 这一页的价值就是把这类问题**主动**摆出来，并且对能修的给一键修复。
  * 检查本身是只读的，随时可以跑；修复必须显式点击。
  */
+/**
+ * 高危修复动作：判据口径错误，一键修复会造成不可逆误删（2026-12-17 安全处置）。
+ * 前端绝不渲染这些 id 的「一键修复」按钮；后端另有 fixable:false + 路由拒绝双保险。
+ */
+const DISABLED_REPAIR_IDS = new Set(['index-pool', 'pool-orphan', 'legacy-source'])
+
 const DoctorPanel = {
   name: 'admin-doctor-panel',
   components: { AdminSkeleton, AdminErrorState, AdminEmptyState },
@@ -947,6 +953,10 @@ const DoctorPanel = {
     },
   },
   methods: {
+    /** 高危修复动作永不渲染按钮，即使后端仍报告 fixable:true。 */
+    repairDisabled(id) {
+      return DISABLED_REPAIR_IDS.has(id)
+    },
     iconOf(s) {
       if (s === 'ok') return '✅'
       if (s === 'warn') return '⚠️'
@@ -970,6 +980,11 @@ const DoctorPanel = {
       this.loading = false
     },
     async repair(id) {
+      /* 最后一道保险：即使按钮被绕过调用，也不发写请求。 */
+      if (DISABLED_REPAIR_IDS.has(id)) {
+        adminToast('该修复动作已禁用，需人工离线处置', 'error')
+        return
+      }
       this.busy = id
       const r = await send('/privhub/api/doctor/repair', { method: 'POST', body: JSON.stringify({ id }) })
       if (!r.ok) {
@@ -1042,15 +1057,19 @@ const DoctorPanel = {
               <span>{{ iconOf(c.status) }}</span>
               <strong style="flex:1">{{ c.title }}</strong>
               <button
-                v-if="c.fixable && (c.status === 'warn' || c.status === 'error')"
+                v-if="c.fixable && !repairDisabled(c.id) && (c.status === 'warn' || c.status === 'error')"
                 class="ad-btn ad-btn-sm"
                 :disabled="busy === c.id"
                 @click="repair(c.id)"
               >{{ busy === c.id ? '修复中…' : '一键修复' }}</button>
               <span
-                v-if="c.fixable && (c.status === 'warn' || c.status === 'error')"
+                v-if="c.fixable && !repairDisabled(c.id) && (c.status === 'warn' || c.status === 'error')"
                 class="ad-info" tabindex="0" role="button" aria-label="一键修复说明"
               >i<span class="ad-tip"><b>一键修复</b>只在能确定安全时出现。点它会针对这一项做最小修补（例如补回索引条目），修完自动重扫一遍让你看到结果；会改动文件，所以需要你主动点。</span></span>
+              <span
+                v-if="repairDisabled(c.id) && (c.status === 'warn' || c.status === 'error')"
+                class="ad-dim" style="font-size:12px"
+              >⛔ 该修复动作已禁用，需人工离线处置</span>
             </div>
             <div class="ad-dim" style="margin-top:4px;padding-left:24px">{{ c.detail }}</div>
             <div v-if="c.samples && c.samples.length" class="ad-dim"

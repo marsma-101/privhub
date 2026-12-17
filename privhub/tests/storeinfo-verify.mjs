@@ -19,7 +19,7 @@ import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { dirname, join, isAbsolute } from 'node:path'
 import {
-  existsSync, mkdirSync, rmSync, writeFileSync, readFileSync,
+  existsSync, mkdirSync, rmSync, writeFileSync, readFileSync, readdirSync,
 } from 'node:fs'
 import { Context } from '@deepseek-ai/cordis'
 
@@ -125,10 +125,10 @@ async function main() {
   /* fileindex 落盘内容断言（TESTROOT 已传）。索引经 ctx.storage 加密落盘，
    * 直接 JSON.parse 磁盘字节会读到 PHENC1 头 —— 这里按解密口径剥离（同 main.ts 的做法：
    * 头 8 字节 magic + 12 iv，尾 16 tag，AES-256-GCM，密钥 = sha256(PRIVHUB_SECRET) 或 secret.key）。 */
-  async function readIndexEntries() {
+  /* 2026-12-07 分片改造：读全部分片（data/fileindex.shards/*.json）拼回全量条目；
+   * 旧单文件存在时一并读（兼容分片改造前的数据根）。 */
+  async function decodeStoreBuf(buf) {
     const { createHash, createDecipheriv } = await import('node:crypto')
-    const buf = readFileSync(join(TESTROOT, 'data', 'fileindex.json'))
-    let json
     const MAGIC8 = Buffer.from([0x50, 0x48, 0x45, 0x4e, 0x43, 0x31, 0x00, 0x01])
     if (buf.length >= 36 && buf.subarray(0, 8).equals(MAGIC8)) {
       const key2 = process.env.PRIVHUB_SECRET && process.env.PRIVHUB_SECRET !== ''
@@ -139,11 +139,30 @@ async function main() {
       const tag = buf.subarray(buf.length - 16)
       const d = createDecipheriv('aes-256-gcm', key2, iv)
       d.setAuthTag(tag)
-      json = Buffer.concat([d.update(body), d.final()]).toString('utf8')
-    } else {
-      json = buf.toString('utf8')
+      return Buffer.concat([d.update(body), d.final()]).toString('utf8')
     }
-    return (JSON.parse(json).entries ?? [])
+    return buf.toString('utf8')
+  }
+  async function readIndexEntries() {
+    const out = []
+    const shardDir = join(TESTROOT, 'data', 'fileindex.shards')
+    if (existsSync(shardDir)) {
+      for (const f of readdirSync(shardDir)) {
+        if (!f.endsWith('.json')) continue
+        try {
+          const parsed = JSON.parse(await decodeStoreBuf(readFileSync(join(shardDir, f))))
+          if (Array.isArray(parsed.entries)) out.push(...parsed.entries)
+        } catch { /* 单分片坏不影响其它 */ }
+      }
+    }
+    const legacy = join(TESTROOT, 'data', 'fileindex.json')
+    if (existsSync(legacy)) {
+      try {
+        const parsed = JSON.parse(await decodeStoreBuf(readFileSync(legacy)))
+        if (Array.isArray(parsed.entries)) out.push(...parsed.entries)
+      } catch { /* 旧文件坏则忽略 */ }
+    }
+    return out
   }
   const entries = await readIndexEntries()
   const byPath = new Map(entries.map((e) => [e.project + '|' + e.virtualPath, e]))
@@ -274,8 +293,12 @@ async function main() {
     { enabled: true, keyFile: '', auditMagic: 'PHAUD1\0' })
   /* core 并不在本进程内：fileindex 的 apply 会取 ctx.privhub 注册路由 ——
    * 先垫一个最小 stub（route=no-op），这与 storage-migration.mjs 的进程内挂载同思路。 */
-  ctx2.privhub = { route: () => {}, requireUser: () => null, standby: false, dataRoot: FI_FILES, users: new Map() }
-  await ctx2.plugin({ name: fiMod.name, apply: fiMod.apply, Config: fiMod.Config }, { file: '', poolDir: '' })
+  /* fileindex 的 inject 是 ['privhub','storage','acl']。进程内挂载没有真 privhub/acl，
+   * 用 ctx.provide 注册最小 stub（属性赋值不被 cordis 的 inject 机制识别，会一直 pending）；
+   * storage 由上面挂载的 svc-storage 提供。 */
+  ctx2.provide('privhub', { route: () => {}, requireUser: () => null, standby: false, dataRoot: FI_FILES, users: new Map() })
+  ctx2.provide('acl', { can: () => null, load: async () => {} })
+  await ctx2.plugin({ name: fiMod.name, inject: fiMod.inject, apply: fiMod.apply, Config: fiMod.Config }, { file: '', poolDir: '' })
   await ctx2.fileindex.ready
   await ctx2.storage.writeText(join(FI_DATA, 'fileindex.json'), JSON.stringify(legacyIndex, null, 2))
   await ctx2.fileindex.reload()

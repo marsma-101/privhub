@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env node
+#!/usr/bin/env node
 /**
  * PrivHub 蓝绿运行时控制层（稳定层，不随业务 release 更新）
  *
@@ -35,7 +35,7 @@ import {
   existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync,
   openSync, closeSync, rmSync, renameSync, appendFileSync, statSync,
 } from 'node:fs'
-import { dirname, join, resolve, isAbsolute, basename } from 'node:path'
+import { dirname, join, resolve, relative, isAbsolute, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const execFileAsync = promisify(execFile)
@@ -51,6 +51,27 @@ const CONFIG_DIR = resolve(process.env.PRIVHUB_CONFIG_DIR?.trim() || join(HOME_D
 const LOGS_DIR = resolve(process.env.PRIVHUB_LOGS_DIR?.trim() || join(HOME_DIR, 'logs'))
 const RELEASES_DIR = resolve(process.env.PRIVHUB_RELEASES_DIR?.trim() || join(HOME_DIR, 'releases'))
 const NGINX_DIR = resolve(process.env.PRIVHUB_NGINX_DIR?.trim() || join(RUNTIME_DIR, 'nginx'))
+
+/**
+ * 发布目录范围判定（蓝图一章「槽的启动纪律」）：
+ * 激活记录 / 切槽目标指向的 release 必须落在正式发布根 RELEASES_DIR 内；
+ * 单目录开发布局（HOME_DIR 自己就是唯一 release）是唯一例外。
+ * 用 path.relative 做包含性判断，不能用字符串 startsWith —— 否则
+ * `<releases>-evil` 这种兄弟目录会被当成合法发布目录。
+ */
+function inReleaseScope(dir) {
+  const d = resolve(String(dir || ''))
+  if (d === HOME_DIR) return true
+  const rel = relative(RELEASES_DIR, d)
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
+}
+
+function assertReleaseInScope(dir, code = 'PRIVHUB_RELEASE_OUT_OF_SCOPE') {
+  if (!inReleaseScope(dir)) {
+    throw httpError(400, `发布目录越界（必须位于 ${RELEASES_DIR} 内）：${dir}`, code)
+  }
+  return resolve(dir)
+}
 const NGINX_EXE = join(NGINX_DIR, WIN ? 'nginx.exe' : 'nginx')
 const RUNTIME_CONF = join(CONFIG_DIR, 'runtime.json')
 const ACTIVE_FILE = join(CONFIG_DIR, 'active.json')
@@ -333,6 +354,15 @@ let shuttingDown = false
 let controlServer = null
 let updaterChild = null
 
+/* 观察窗口由稳定层（控制层）持有：其存续不依赖任何发布槽的进程状态。
+ * 蓝图十之二功能三§4 / 四章§21 —— 切槽后旧槽会被 stopSlot，宿主在槽内的 watchdog
+ * 会随之消失，自动回退就成了空壳。这里把 watchdog 放进常驻控制层。 */
+const OBSERVE_WINDOW_MS = 10 * 60 * 1000
+const OBSERVE_POLL_MS = 5_000
+const OBSERVE_FAIL_STREAK = 3
+let observeState = null   // { targetSlot, expectedVersion, deadline, failStreak, timer, startedAt }
+
+
 const SLOTS = new Map(CONFIG.slots.map((s) => [s.id, {
   id: s.id,
   port: s.port,
@@ -348,6 +378,12 @@ function loadActive() {
   if (typeof a.version !== 'string' || typeof a.slot !== 'string') return null
   if (!SLOTS.has(a.slot)) return null
   if (!a.releaseDir || !isAbsolute(String(a.releaseDir))) return null
+  /* 一章:19 —— 越界的激活记录一律拒绝沿用，绝不拿它去启动槽。
+   * 返回 null 让 initialise() 按当前配置重建，而不是带着非法目录继续服务。 */
+  if (!inReleaseScope(a.releaseDir)) {
+    log(`拒绝沿用越界的激活记录 releaseDir=${a.releaseDir}（允许根：${RELEASES_DIR}）`)
+    return null
+  }
   return a
 }
 
@@ -448,7 +484,8 @@ function releaseCapabilities(dir) {
 }
 
 function validateRelease(releaseDir, expectedVersion) {
-  const dir = resolve(releaseDir)
+  /* 越界目录不启槽、不切流：以正式发布根为唯一可服务来源。 */
+  const dir = assertReleaseInScope(releaseDir)
   if (!existsSync(join(dir, 'src', 'main.ts'))) {
     throw httpError(400, `release 目录缺少 src/main.ts：${dir}`, 'PRIVHUB_BAD_RELEASE')
   }
@@ -671,6 +708,18 @@ function attachExit(slot, child) {
 }
 
 function spawnSlot(slot, dir, { standby = false } = {}) {
+  /* 槽由控制层统一拉起：spawn 前断言发布目录在正式发布根内、且注入项齐全。
+   * 断言不过就中止切流（安全侧），日志明确列出缺项 —— 不让槽自行猜测或从残留文件推断。 */
+  const releaseDir = assertReleaseInScope(dir, 'PRIVHUB_SLOT_RELEASE_OUT_OF_SCOPE')
+  const missing = []
+  if (typeof CONTROL_TOKEN !== 'string' || CONTROL_TOKEN.length < 16) missing.push('PRIVHUB_CONTROL_TOKEN')
+  if (!HOME_DIR) missing.push('PRIVHUB_HOME')
+  if (!CONFIG_DIR) missing.push('PRIVHUB_CONFIG_DIR')
+  if (!slot?.id) missing.push('PRIVHUB_SLOT')
+  if (!STORE_DIR) missing.push('PRIVHUB_DATA_ROOT')
+  if (missing.length) {
+    throw httpError(500, `槽启动前置断言失败（缺项：${missing.join(', ')}），已中止，未启动进程`, 'PRIVHUB_SLOT_ENV_INCOMPLETE')
+  }
   const out = openSync(slotLog(slot.id), 'a')
   const err = openSync(slotLog(slot.id), 'a')
   /** 只有显式配置时才下发 PRIVHUB_DATA_FILES：否则 store-paths 会把「默认路径」
@@ -751,11 +800,20 @@ async function ensureSlot(slot, releaseDir, version, { standby = false } = {}) {
    *   - 要预热（standby=true）时，只有本来就在待命的进程可复用；
    *   - 要正式服务（standby=false）时，绝不能收养一个待命进程（它的后台任务
    *     还没启动，会带着「不清理、不重建」的状态接过流量）。 */
-  if (h.ok && h.version === version && h.pid && (h.body?.standby === true) === standby) {
+  /* 只收养「控制层自己拉起、且拿到同一数据根/同一发布目录」的进程。
+   * 一章:21 —— 端口上版本碰巧一致的外来进程不得接管：它可能读着另一份会话库。
+   * 老 release 的健康检查没有这些字段 → 匹配失败 → 停机重拉（安全侧多一次重启）。 */
+  const body = h.body || {}
+  const reuseMatch = typeof body.releaseDir === 'string'
+    && resolve(body.releaseDir) === resolve(releaseDir)
+    && body.managed === true
+    && typeof body.dataRoot === 'string'
+    && resolve(body.dataRoot) === resolve(STORE_DIR)
+  if (h.ok && h.version === version && h.pid && (body.standby === true) === standby && reuseMatch) {
     slot.pid = h.pid
     slot.version = version
     slot.releaseDir = releaseDir
-    log(`槽 ${slot.id} 已在运行（${standby ? '待命' : '服务'}）且版本匹配，复用 pid=${h.pid}`)
+    log(`槽 ${slot.id} 已在运行（${standby ? '待命' : '服务'}）且版本/发布目录/数据根匹配，复用 pid=${h.pid}`)
     return
   }
   if (h.ok || await probePort(slot.port)) {
@@ -1305,9 +1363,10 @@ async function storeCheckSlot(slot) {
   return check
 }
 
-async function performSwitch({ releaseArg, version, slotId, reason }) {
+async function performSwitch({ releaseArg, version, slotId, reason, observe = false }) {
   if (busy) throw httpError(409, '已有切换操作进行中，请稍后重试', 'PRIVHUB_BUSY')
   validateStoreRoots()
+  cancelObserve()
   busy = true
   try {
     const info = version ? findReleaseByVersion(version) : resolveReleaseArg(releaseArg)
@@ -1398,6 +1457,9 @@ async function performSwitch({ releaseArg, version, slotId, reason }) {
         /* 等旧槽真正停下再返回：否则下一次切换可能与后台停止过程竞争同一端口/进程。 */
         await stopSlot(oldSlot).catch((e) => log(`警告：旧槽 ${prev.slot} 停止失败（已冻结，不影响新槽）：${e.message}`))
       }
+      /* 更新类切换（经 update.mjs → /control/switch）启动稳定层观察窗口；
+       * 手动 switch / rollback 不自动观察，避免介入管理员的显式操作。 */
+      if (observe) startObserve(target.id, info.version)
       return {
         ok: true,
         version: info.version,
@@ -1435,7 +1497,69 @@ async function performSwitch({ releaseArg, version, slotId, reason }) {
   }
 }
 
+function cancelObserve() {
+  if (observeState?.timer) clearInterval(observeState.timer)
+  observeState = null
+}
+
+/**
+ * 切槽成功后启动观察窗口（稳定层持有，旧槽停机不影响它）。
+ * 蓝图十之二功能三§4 / 四章§21：从转接完成起算，默认 10 分钟；
+ * 连续 OBSERVE_FAIL_STREAK 次健康检查失败 → 由稳定层直接执行回退并记账；
+ * 正常结束或回退完成后才收尾。整个窗口内旧槽作为回退目标保持可切回能力。
+ */
+function startObserve(targetSlot, expectedVersion) {
+  cancelObserve()
+  const st = {
+    targetSlot,
+    expectedVersion,
+    startedAt: Date.now(),
+    deadline: Date.now() + OBSERVE_WINDOW_MS,
+    failStreak: 0,
+    finished: null,
+    timer: null,
+  }
+  observeState = st
+  log(`观察窗口开始：slot=${targetSlot} version=${expectedVersion} 期限=${OBSERVE_WINDOW_MS}ms（稳定层持有）`)
+  const tick = async () => {
+    if (observeState !== st || busy) return
+    if (Date.now() >= st.deadline) {
+      st.finished = 'ok'
+      cancelObserve()
+      log(`观察窗口正常结束：slot=${targetSlot} version=${expectedVersion}`)
+      return
+    }
+    const h = await healthCheck(slotById(targetSlot).port, 1500)
+    if (h.ok && (!expectedVersion || h.version === expectedVersion)) {
+      st.failStreak = 0
+      return
+    }
+    st.failStreak += 1
+    log(`观察窗口健康异常：slot=${targetSlot} streak=${st.failStreak} last=${h.error || h.version || '无响应'}`)
+    if (st.failStreak >= OBSERVE_FAIL_STREAK) {
+      cancelObserve()
+      st.finished = 'rollback'
+      log(`观察窗口判定异常，稳定层执行自动回退（reason=observe-rollback）`)
+      try { await performRollback() } catch (e) { log(`观察回退失败：${e.message}`) }
+    }
+  }
+  st.timer = setInterval(() => { void tick() }, OBSERVE_POLL_MS)
+}
+
+function observeSnapshot() {
+  if (!observeState) return { active: false }
+  return {
+    active: true,
+    targetSlot: observeState.targetSlot,
+    expectedVersion: observeState.expectedVersion,
+    startedAt: observeState.startedAt,
+    deadline: observeState.deadline,
+    failStreak: observeState.failStreak,
+  }
+}
+
 async function performRollback() {
+  cancelObserve()
   const prev = active?.previous
   if (!prev) throw httpError(404, '没有可回滚的上一版本', 'PRIVHUB_NO_ROLLBACK')
   return performSwitch({
@@ -1496,6 +1620,10 @@ async function statusSnapshot() {
     switchedAt: active?.switchedAt ?? null,
     active: active ? snapshotActive(active) : null,
     slotVersions: slotVersionsNow(persisted),
+    /* 三态：控制层在跑，但发布目录可能为空/越界（四章:88）。 */
+    managed: true,
+    ...deploymentState(),
+    observe: observeSnapshot(),
     busy,
     dataRoot: STORE_DIR,
     dataFiles: computeDataFiles().dir,
@@ -1512,6 +1640,31 @@ async function statusSnapshot() {
 
 /* ============ 版本广播（SSE） ============ */
 
+/**
+ * 部署就绪度三态（运维篇四章:88）：
+ *   ready       控制层在跑，激活记录的发布目录在正式发布根内；
+ *   not-ready   控制层在跑，但发布目录为空/越界（槽并非来自正式发布目录）；
+ *   unmanaged   无控制层（此分支只用于说明，控制层自身应答恒为前两态之一）。
+ * 「部署未就绪」必须给出可解释的 reason/nextStep，而不是把面板静默灰掉或当直连放行门控。
+ */
+function deploymentState(a = active) {
+  if (!a || typeof a.releaseDir !== 'string' || a.releaseDir === '') {
+    return {
+      deployment: 'not-ready',
+      reason: '控制层已运行，但当前没有指向正式发布目录的激活记录（releases 目录可能为空）。',
+      nextStep: '先在 releases/ 放置一个完整发布目录，再用 control.mjs serve --release <dir> 初始化。',
+    }
+  }
+  if (!inReleaseScope(a.releaseDir)) {
+    return {
+      deployment: 'not-ready',
+      reason: `激活记录指向的发布目录不在正式发布根内：${a.releaseDir}`,
+      nextStep: '修正 config/active.json 或重新启动控制层，使 releaseDir 位于 ' + RELEASES_DIR + ' 内。',
+    }
+  }
+  return { deployment: 'ready', reason: '', nextStep: '' }
+}
+
 function ssePayload(a) {
   return {
     version: a?.version ?? null,
@@ -1520,6 +1673,7 @@ function ssePayload(a) {
     /* 前端据此区分「经 nginx + 常驻控制层的蓝绿部署」与「直接 npm run dev」。
      * 后者由 Node 自己应答版本查询（managed:false），不需要也收不到 SSE。 */
     managed: true,
+    ...deploymentState(a),
   }
 }
 
@@ -1605,6 +1759,8 @@ async function handleControlRequest(req, res) {
         version: body.version,
         slotId: body.slot,
         reason: 'api',
+        /* 仅由 update.mjs 的切换请求显式开启观察窗口；手动 switch CLI 不自动观察。 */
+        observe: body.observe === true,
       }))
     }
     if (path === '/control/rollback') {
@@ -1826,6 +1982,9 @@ function updateStatusSnapshot() {
   return {
     ok: true,
     managed: true,
+    /* 三态随状态快照一起下传：not-ready 时前端要给出可解释状态，不当直连放行（四章:88）。 */
+    ...deploymentState(),
+    observe: observeSnapshot(),
     current: active?.version ?? null,
     switchedAt: active?.switchedAt ?? null,
     config: updateConfigSummary(),

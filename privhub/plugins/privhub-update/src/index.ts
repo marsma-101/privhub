@@ -27,8 +27,8 @@
  *   - ⑥ 旧槽待命/停机：控制层 performSwitch 内 stopSlot(oldSlot) 已完成，本插件不重复。
  *   - 全程 I4：jobOpen(redeploy-日期) → 每步 jobAtom → jobClose(done/failed/cancelled)。
  *
- * 零相对 import：只 node:* 与 @deepseek-ai/cordis 类型；json/readJsonBody 就地实现，
- * 不再 import ../../privhub-core/src/index（零跨插件相对路径）。
+ * 相对 import 仅一处：../../privhub-core/src/control-token（令牌发现/托管判定的
+ * 唯一权威，蓝图 5.1④ 要求本面板与 core 共用同一口径）。json/readJsonBody 仍就地实现。
  *
  * 路由（全管理员）：
  *   GET  /privhub/api/update/status    当前版本 / 更新源 / 最近结果 / 日志尾
@@ -47,17 +47,17 @@ import { request as httpRequest } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
+/* 令牌发现/托管判定唯一权威（bp-ops 5.1④）：与 core 共用，杜绝口径分裂。 */
+import { controlToken as discoverControlToken, managed as isManaged } from '../../privhub-core/src/control-token'
 
 export const name = 'privhub-update'
 export const inject = ['privhub', 'audit', 'cap']
 
 const CONTROL_TIMEOUT_MS = 16 * 60 * 1000
 const CONTROL_FAST_MS = 15_000
-/** 观察窗口默认 10 分钟（运维篇三 §三⑤）；每 5s 探一次健康。 */
+/** 观察窗口默认 10 分钟（运维篇三 §三⑤）；watchdog 由稳定层 control.mjs 持有，
+ *  这里只把时长下传给前端显示倒计时。 */
 const OBSERVE_WINDOW_MS = 10 * 60 * 1000
-const OBSERVE_POLL_MS = 5_000
-/** 连续多少次不健康才判定异常回滚（避免单次抖动误回滚）。 */
-const OBSERVE_FAIL_STREAK = 3
 
 /** 蓝绿两个槽的固定标识（与 runtime/control.mjs CONFIG.slots 同源口径）。 */
 const SLOT_IDS = ['blue', 'green'] as const
@@ -129,18 +129,56 @@ function controlPort(): number {
   return Number.isFinite(n) && n > 0 ? n : 3300
 }
 
+/** 控制令牌：唯一来源 core/control-token（env 优先、仅控制槽读 control.token 文件）。 */
 function controlToken(): string {
-  return process.env.PRIVHUB_CONTROL_TOKEN?.trim() || ''
+  return discoverControlToken()
 }
 
 function managed(): boolean {
-  return controlToken() !== ''
+  return isManaged()
 }
 
-/** 控制层状态：运行中、蓝绿部署、有令牌。直连模式为 false。 */
+/**
+ * 部署就绪度三态（运维篇四章:88）：
+ *   ready      控制层可达且激活记录指向正式发布目录；
+ *   not-ready  有令牌/控制层，但发布目录为空或越界 —— 可解释状态，不放行更新门控，
+ *              也绝不伪装成直连模式；
+ *   unmanaged  无控制层令牌（直连/dev）—— 门控关闭。
+ */
+async function deploymentState(): Promise<{
+  managed: boolean; deployment: 'ready' | 'not-ready' | 'unmanaged'; reason: string; nextStep: string;
+}> {
+  if (!managed()) return {
+    managed: false, deployment: 'unmanaged',
+    reason: '当前是单进程直连模式（没有蓝绿控制层），一键更新仅在 start-runtime.bat 蓝绿部署下可用。',
+    nextStep: '如需一键更新，请用 start-runtime.bat 以蓝绿部署方式启动。',
+  }
+  try {
+    const s = await controlCall('/control/status', { timeoutMs: CONTROL_FAST_MS })
+    const dep = typeof s.deployment === 'string' ? s.deployment : ''
+    if (dep === 'not-ready' || s.active === null || s.active === undefined) {
+      return {
+        managed: true, deployment: 'not-ready',
+        reason: typeof s.reason === 'string' && s.reason ? s.reason
+          : '控制层在运行，但发布目录为空或激活记录指向非正式发布目录。',
+        nextStep: typeof s.nextStep === 'string' && s.nextStep ? s.nextStep
+          : '请检查 releases/ 下是否有完整发布目录，并确认 active.json 的 releaseDir 位于正式发布根内。',
+      }
+    }
+    return { managed: true, deployment: 'ready', reason: '', nextStep: '' }
+  } catch (e) {
+    /* 有令牌但控制层不可达：属部署未就绪（不是直连），门控不放行。 */
+    return {
+      managed: true, deployment: 'not-ready',
+      reason: '已发现控制层令牌，但控制层不可达：' + (e instanceof Error ? e.message : String(e)),
+      nextStep: '确认控制层进程（control.mjs serve）正在运行、本机端口可访问后重试。',
+    }
+  }
+}
+
+/** 兼容旧调用点：只判「是否直连」（not-ready 仍属托管）。 */
 function managedState(): { managed: boolean; reason?: string } {
-  if (managed()) return { managed: true }
-  return {
+  return managed() ? { managed: true } : {
     managed: false,
     reason: '当前是单进程直连模式（没有蓝绿控制层），一键更新仅在 start-runtime.bat 蓝绿部署下可用。',
   }
@@ -236,8 +274,12 @@ export function apply(ctx: Context): void {
     })
   }
 
-  /* ---------- I4 原子记账助手：有账本就 jobOpen/jobAtom/jobClose，没有就静默降级（不阻断更新） ---------- */
-  const jobIdOf = (): string => `redeploy-${new Date().toISOString().slice(0, 10)}`
+  /* ---------- I4 原子记账助手 ----------
+   * P0-2/P0-4 修复：openJob 必须用 jobOpen() 返回的【真 jobId】。
+   * 旧实现返回合成 id `redeploy-YYYY-MM-DD`，与账本里真 job 对不上：
+   *   · jobAtom/jobClose 对合成 id 抛「任务不存在」，被 .catch(()=>null) 静默吞 → 零原子零收口；
+   *   · 真 job 永不终态 → listIncomplete() 恒 ≥1 → drained=false → apply 被排空门拒绝（自锁）。
+   * 现在 openJob 为 async、等待真 id，并移到排空检查【之后】调用（本 job 不计入自己的排空）。 */
   const atom = (jobId: string | null, action: string, detail: string, status: 'ok' | 'fail' = 'ok', error?: string): void => {
     if (!ledger || !jobId) return
     void ledger.jobAtom(jobId, {
@@ -246,19 +288,24 @@ export function apply(ctx: Context): void {
       detail,
       status,
       ...(error ? { error } : {}),
-    }).catch(() => null)
+    }).catch((e) => console.warn('[update] jobAtom 记账失败（不影响更新主流程）:', e?.message || e))
   }
-  const openJob = (actor: string): string | null => {
+  const openJob = async (actor: string): Promise<string | null> => {
     if (!ledger) return null
-    const id = jobIdOf()
-    void ledger.jobOpen({ actor, action: 'update:redeploy', target: 'runtime', detail: 'G11 蓝绿六步' })
-      .then(() => atom(id, 'update:job-open', `jobId=${id}`))
-      .catch(() => null)
-    return id
+    try {
+      const id = await ledger.jobOpen({ actor, action: 'update:redeploy', target: 'runtime', detail: 'G11 蓝绿六步' })
+      if (typeof id !== 'string' || id === '') return null
+      atom(id, 'update:job-open', `jobId=${id}`)
+      return id
+    } catch (e) {
+      console.warn('[update] jobOpen 失败（降级为无账本更新）:', e instanceof Error ? e.message : String(e))
+      return null
+    }
   }
   const closeJob = (jobId: string | null, status: 'done' | 'failed' | 'cancelled', error?: string): void => {
     if (!ledger || !jobId) return
-    void ledger.jobClose(jobId, { status, ...(error ? { error } : {}) }).catch(() => null)
+    void ledger.jobClose(jobId, { status, ...(error ? { error } : {}) })
+      .catch((e) => console.warn('[update] jobClose 记账失败:', e?.message || e))
   }
 
   /** 切换前排空：与 G13 /status/drain 同源（I4.listIncomplete），未完成数=0 才放行。 */
@@ -304,47 +351,10 @@ export function apply(ctx: Context): void {
     }
   }
 
-  /** ⑤ 观察窗口 watchdog：apply 启动后独立跑（不阻塞管理请求），异常自动回滚。 */
-  const observe = (opts: {
-    jobId: string | null; actor: string; targetSlot: string; expectedVersion: string | null;
-    onDone?: () => void;
-  }): void => {
-    const { jobId, actor, targetSlot, expectedVersion } = opts
-    atom(jobId, 'update:observe-begin', `slot=${targetSlot} windowMs=${OBSERVE_WINDOW_MS} expected=${expectedVersion ?? '?'}`)
-    const deadline = Date.now() + OBSERVE_WINDOW_MS
-    let failStreak = 0
-    const tick = async (): Promise<void> => {
-      if (Date.now() >= deadline) {
-        atom(jobId, 'update:observe-ok', `slot=${targetSlot} 观察窗口正常结束`)
-        closeJob(jobId, 'done')
-        opts.onDone?.()
-        return
-      }
-      try {
-        const h = await healthOf(targetSlot)
-        if (h.ok) { failStreak = 0 }
-        else { failStreak += 1 }
-        if (failStreak >= OBSERVE_FAIL_STREAK) {
-          atom(jobId, 'update:observe-fail', `slot=${targetSlot} 连续 ${failStreak} 次不健康`, 'fail', h.error)
-          audit(actor, 'update_observe_rollback', 'runtime', `slot=${targetSlot} streak=${failStreak} reason=${h.error ?? ''}`)
-          try {
-            const r = await controlCall('/control/update/rollback', { method: 'POST', body: {}, timeoutMs: CONTROL_FAST_MS })
-            atom(jobId, 'update:auto-rollback', `started=${String(r.started)} pid=${String(r.pid ?? '')}`)
-          } catch (e) {
-            atom(jobId, 'update:auto-rollback-error', '', 'fail', e instanceof Error ? e.message : String(e))
-          }
-          closeJob(jobId, 'failed', '观察窗口异常，已触发自动回滚')
-          opts.onDone?.()
-          return
-        }
-      } catch (e) {
-        failStreak += 1
-        atom(jobId, 'update:observe-probe-error', `streak=${failStreak}`, 'fail', e instanceof Error ? e.message : String(e))
-      }
-      setTimeout(() => { void tick() }, OBSERVE_POLL_MS)
-    }
-    void tick()
-  }
+  /* ⑤ 观察窗口 watchdog 已迁至稳定层 control.mjs（P0-3）：
+   * 旧实现的 observe() 注册在本插件（活动槽进程内），切槽成功后控制层 await stopSlot(oldSlot)
+   * 会杀掉宿主，watchdog 随之消失，自动回退是空壳。现在由常驻控制层持有观察任务，
+   * update.mjs 切槽请求带 observe:true，控制层在切换完成后启动窗口并自行回退。 */
 
   /* 当前状态：版本、是否蓝绿、更新源、最近一次检查/更新结果。 */
   svc.route('/privhub/api/update/status', async (req, res) => {
@@ -352,19 +362,29 @@ export function apply(ctx: Context): void {
       return json(res, 405, { ok: false, error: 'method not allowed' })
     }
     if (!requireAdmin(req, res)) return
-    const state = managedState()
-    if (!state.managed) {
+    const dep = await deploymentState()
+    if (dep.deployment === 'unmanaged') {
       return json(res, 200, {
-        ok: true, managed: false, current: appVersion(), reason: state.reason,
+        ok: true, managed: false, deployment: 'unmanaged', current: appVersion(),
+        reason: dep.reason, nextStep: dep.nextStep,
       })
     }
     try {
       const r = await controlCall('/control/update/status', { timeoutMs: CONTROL_FAST_MS })
-      json(res, 200, { ...r, ok: true, managed: true, current: r.current || appVersion() })
-    } catch (e) {
-      /* 控制层短暂不可用（切换中）不应把管理页打成错误页：给出可解释状态。 */
+      /* 控制层已带 deployment/reason/nextStep；以其为准（not-ready 也要如实下传）。 */
+      const deployment = typeof r.deployment === 'string' ? r.deployment : dep.deployment
       json(res, 200, {
-        ok: true, managed: true, current: appVersion(), controlReachable: false,
+        ...r, ok: true, managed: true, current: r.current || appVersion(),
+        deployment,
+        reason: typeof r.reason === 'string' ? r.reason : dep.reason,
+        nextStep: typeof r.nextStep === 'string' ? r.nextStep : dep.nextStep,
+        observe: r.observe,
+      })
+    } catch (e) {
+      /* 控制层短暂不可用（切换中）不应把管理页打成错误页：给出可解释 not-ready 状态。 */
+      json(res, 200, {
+        ok: true, managed: true, deployment: 'not-ready', current: appVersion(),
+        controlReachable: false, reason: dep.reason, nextStep: dep.nextStep,
         error: e instanceof Error ? e.message : String(e),
       })
     }
@@ -376,9 +396,15 @@ export function apply(ctx: Context): void {
       return json(res, 405, { ok: false, error: 'method not allowed' })
     }
     if (!requireAdmin(req, res)) return
-    if (!managed()) return json(res, 200, { ok: false, managed: false, error: managedState().reason })
+    const dep = await deploymentState()
+    if (dep.deployment !== 'ready') {
+      return json(res, 200, {
+        ok: false, managed: dep.managed, deployment: dep.deployment,
+        reason: dep.reason, nextStep: dep.nextStep, error: dep.reason,
+      })
+    }
     try {
-      json(res, 200, { ok: true, managed: true, ...await drainState() })
+      json(res, 200, { ok: true, managed: true, deployment: 'ready', ...await drainState() })
     } catch (e) { fail(res, e) }
   }, 'update-drain')
 
@@ -388,7 +414,13 @@ export function apply(ctx: Context): void {
       return json(res, 405, { ok: false, error: 'method not allowed' })
     }
     if (!requireAdmin(req, res)) return
-    if (!managed()) return json(res, 200, { ok: false, managed: false, error: managedState().reason })
+    const dep = await deploymentState()
+    if (dep.deployment !== 'ready') {
+      return json(res, 200, {
+        ok: false, managed: dep.managed, deployment: dep.deployment,
+        reason: dep.reason, nextStep: dep.nextStep, error: dep.reason,
+      })
+    }
     try {
       const s = await controlCall('/control/status', { timeoutMs: CONTROL_FAST_MS })
       const raw = Array.isArray(s.slots) ? s.slots as Array<Record<string, unknown>> : []
@@ -413,65 +445,63 @@ export function apply(ctx: Context): void {
     } catch (e) { fail(res, e) }
   }, 'update-check')
 
-  /* 一键更新（蓝绿六步）：先排空→判定备槽→健康检查（不过不动活动槽）→
-   * 代理控制层切换（F3 基础件执行 upstream+reload）→开观察窗口（异常自动回滚）。 */
+  /* 一键更新（蓝绿六步）：三态门禁→排空→判定备槽→代理控制层切换
+   * （控制层内部完成「部署备槽→待命预热→切流前 storeCheck→健康检查→切 upstream」，
+   *  并在切流后由稳定层持有观察窗口/异常回退；本插件不再前置健康门禁、不持有 watchdog）。 */
   svc.route('/privhub/api/update/apply', async (req, res) => {
     if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'method not allowed' })
     const u = requireAdmin(req, res)
     if (!u) return
     const body = await readJsonBody<Record<string, unknown>>(req, res)
     if (body === null) return
-    if (!managed()) return json(res, 200, { ok: false, managed: false, error: managedState().reason })
-    const jobId = openJob(u.username)
+
+    /* 三态门禁：not-ready 是可解释状态，放行更新会失败；绝不当直连模式放行门控。 */
+    const dep = await deploymentState()
+    if (dep.deployment !== 'ready') {
+      return json(res, 409, {
+        ok: false, managed: dep.managed, deployment: dep.deployment,
+        code: dep.deployment === 'unmanaged' ? 'PRIVHUB_UNMANAGED' : 'PRIVHUB_DEPLOY_NOT_READY',
+        reason: dep.reason, nextStep: dep.nextStep, error: dep.reason,
+      })
+    }
+
+    let jobId: string | null = null
     try {
-      /* ②→③ 前后先取控制层状态，确定备槽（当前活动槽的 counterpart）。 */
+      /* ②→③ 先取控制层状态确定备槽（当前活动槽的 counterpart）。 */
       const st = await controlCall('/control/status', { timeoutMs: CONTROL_FAST_MS })
       const rawSlots = Array.isArray(st.slots) ? st.slots as Array<Record<string, unknown>> : []
       const activeSlot = rawSlots.find((x) => x.active === true)
       const targetSlot = String(body.slot ?? '') || SLOT_IDS.find((id) => id !== String(activeSlot?.id ?? '')) || SLOT_IDS[0]
       if (activeSlot && targetSlot === String(activeSlot.id)) {
-        atom(jobId, 'update:apply-reject-active', `slot=${targetSlot}`, 'fail', '目标槽就是当前活动槽')
-        closeJob(jobId, 'failed', '目标槽就是当前活动槽')
         return json(res, 409, { ok: false, error: '目标槽就是当前活动槽，拒绝更新', code: 'PRIVHUB_BAD_SLOT' })
       }
-      atom(jobId, 'update:target-selected', `active=${String(activeSlot?.id ?? '?')} target=${targetSlot}`)
 
       /* 切换前排空请求（运维篇三 + G13 P2-33）：未完成数≠0 不动活动槽。 */
       const drain = await drainState()
-      atom(jobId, 'update:drain-check', `drained=${drain.drained} pending=${drain.pending} source=${drain.source}`, drain.drained ? 'ok' : 'fail', drain.drained ? undefined : drain.hint)
       if (!drain.drained) {
-        closeJob(jobId, 'cancelled', drain.hint)
         return json(res, 409, {
           ok: false, error: drain.hint, code: 'PRIVHUB_UPDATE_NOT_DRAINED',
           pending: drain.pending, drained: false,
         })
       }
 
-      /* ③ 健康检查（切流前）：备槽必须 healthy。不过只报错、活动槽完全不动。 */
-      const h = await healthOf(targetSlot)
-      atom(jobId, 'update:pre-switch-health', JSON.stringify({ targetSlot, targetHealthy: h.targetHealthy, version: h.version }), h.ok ? 'ok' : 'fail', h.ok ? undefined : h.error)
-      if (!h.ok) {
-        closeJob(jobId, 'failed', h.error)
-        return json(res, 409, {
-          ok: false, error: h.error || `备槽 ${targetSlot} 健康检查未通过`, code: 'PRIVHUB_UPDATE_UNHEALTHY',
-          health: h,
-        })
-      }
+      /* 排空通过后才开真 job（真 id）——否则本次 job 会把自己算进未完成数造成自锁。 */
+      jobId = await openJob(u.username)
+      atom(jobId, 'update:target-selected', `active=${String(activeSlot?.id ?? '?')} target=${targetSlot}`)
+      atom(jobId, 'update:drain-check', `drained=${drain.drained} pending=${drain.pending} source=${drain.source}`)
 
-      /* ①④ 代理控制层启动 update.mjs apply（内含部署备槽→预热→F3 切 upstream）。
-       * 控制层立即返回 started，实际切换在后台；watchdog 接着盯观察窗口。 */
+      /* ①④ 代理控制层启动 update.mjs apply（内含部署备槽→待命预热→storeCheck→切 upstream）。
+       * 控制层立即返回 started，实际切换在后台；稳定层在切流后启动观察窗口。 */
       const r = await controlCall('/control/update/apply', { method: 'POST', body: {}, timeoutMs: CONTROL_FAST_MS })
       atom(jobId, 'update:switch-issued', `started=${String(r.started)} pid=${String(r.pid ?? '')} target=${targetSlot}`)
       audit(u.username, 'update_apply', 'runtime', `started=${String(r.started)} pid=${String(r.pid || '')} target=${targetSlot}`)
-
-      /* ⑤ 观察窗口：独立 watchdog，异常自动回滚并记原子；正常结束记 ok。 */
-      observe({ jobId, actor: u.username, targetSlot, expectedVersion: h.version })
 
       json(res, 200, {
         ...r, ok: true, managed: true, started: true, targetSlot, jobId,
         drain: { drained: true, pending: 0 },
         observeWindowMs: OBSERVE_WINDOW_MS,
-        sequence: ['deploy-standby', 'health-check', 'drain-check', 'switch', 'observe', 'standby-old'],
+        observeHost: 'stable-layer',
+        sequence: ['deploy-standby', 'prewarm', 'store-check', 'drain-check', 'switch', 'observe(stable)', 'standby-old'],
       })
     } catch (e) {
       atom(jobId, 'update:apply-error', '', 'fail', e instanceof Error ? e.message : String(e))
@@ -503,7 +533,7 @@ export function apply(ctx: Context): void {
     const body = await readJsonBody<Record<string, unknown>>(req, res)
     if (body === null) return
     if (!managed()) return json(res, 200, { ok: false, managed: false, error: managedState().reason })
-    const jobId = openJob(u.username)
+    const jobId = await openJob(u.username)
     try {
       const r = await controlCall('/control/update/rollback', { method: 'POST', body: {}, timeoutMs: CONTROL_FAST_MS })
       atom(jobId, 'update:manual-rollback', `started=${String(r.started)} pid=${String(r.pid ?? '')}`)

@@ -81,6 +81,17 @@ okc(SRC.includes('loadEntries'), '清单加载方法 loadEntries 存在')
 okc(SRC.includes('soVisibility'), 'access.visibility 中文映射方法存在')
 okc(SRC.includes('soSize'), '大小格式化方法存在')
 
+console.log('── C3. 状态恢复与会话过期（ARCH-20261130-01 §3.7a / issue #6 P2） ──')
+/* 规则一：load() 末尾必须回读 move-status 并恢复 pollMove —— 与 scan 恢复成对。 */
+okc(/async load\(\)[\s\S]*?restoreMove\(\)/.test(SRC), 'load() 末尾调用 restoreMove()（搬移状态恢复与 scan 成对出现）')
+okc(/async restoreMove\(\)[\s\S]*?\/privhub\/api\/storeops\/move-status/.test(SRC), 'restoreMove 回读 /storeops/move-status')
+okc(/restoreMove\(\)[\s\S]*?this\.pollMove\(\)/.test(SRC), 'move-status.running 时恢复 pollMove()')
+okc(/restoreMove\(\)[\s\S]*?this\.buildBusy = false[\s\S]*?this\.mvBusy = false/.test(SRC), '未运行任务时清 busy 标志（buildBusy/mvBusy）')
+/* 规则二：pollMove 遇 401（会话过期）必须 stopMovePoll + 提示重新登录，不许每秒空转。 */
+okc(/pollMove\(\)[\s\S]*?if \(!r\.ok\)[\s\S]*?stopMovePoll\(\)/.test(SRC), 'pollMove 请求失败分支会 stopMovePoll()')
+okc(/stopMovePoll\(\)[\s\S]*?请重新登录/.test(SRC), 'pollMove 401 分支提示重新登录')
+okc(/AUTH[\s\S]*?!auth\.user|!auth\.user/.test(SRC), 'pollMove 以 AUTH.user 为空判定会话过期（api() 401 已登出）')
+
 console.log('── D. 纪律（不跨插件 import / 后端零改动） ──')
 okc(!/from\s+'\/privhub-plugins\//.test(SRC), '无 /privhub-plugins/ 绝对路径跨插件 import')
 okc(!/from\s+'[^']*\.\.\/privhub-admin-console\//.test(SRC), '无相对路径跨插件深引用（admin-console 等）')

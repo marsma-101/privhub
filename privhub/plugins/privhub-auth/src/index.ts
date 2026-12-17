@@ -29,6 +29,10 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 /* ============ 路径（与 core 时代同源，保证既有数据无缝沿用） ============ */
 
 const codeRootDir = process.env.PRIVHUB_ROOT?.trim() || process.cwd()
+const authSlotFlag = process.env.PRIVHUB_SLOT?.trim()
+if (authSlotFlag && !process.env.PRIVHUB_DATA_ROOT?.trim()) {
+  throw new Error(`控制槽 ${authSlotFlag} 缺少 PRIVHUB_DATA_ROOT，拒绝以应用根冒充数据根启动`)
+}
 const dataRootDir = process.env.PRIVHUB_DATA_ROOT?.trim() || codeRootDir
 const dataDir = join(dataRootDir, 'data')
 const dataFilesDir = process.env.PRIVHUB_DATA_FILES?.trim() || join(dataRootDir, 'data-files')
@@ -136,40 +140,11 @@ async function readJsonBody<T = unknown>(req: IncomingMessage, res: ServerRespon
   catch { json(res, 400, { ok: false, error: 'invalid json' }); return null }
 }
 
-/** 会话 Cookie 名（与 core 时代一致：Cookie 是静态资源鉴权的回退通道）。 */
-const SESSION_COOKIE = 'privhub_sid'
-
-function cookieToken(req: IncomingMessage): string | undefined {
-  const raw = req.headers.cookie
-  if (!raw) return undefined
-  for (const seg of raw.split(';')) {
-    const i = seg.indexOf('=')
-    if (i < 0) continue
-    if (seg.slice(0, i).trim() !== SESSION_COOKIE) continue
-    const v = seg.slice(i + 1).trim()
-    if (v === '') return undefined
-    try { return decodeURIComponent(v) } catch { return v }
-  }
-  return undefined
-}
-
-/** 取请求携带的会话 token：优先 Authorization: Bearer，回退会话 Cookie。 */
-export function tokenOf(req: IncomingMessage): string | undefined {
-  const h = req.headers.authorization
-  if (h) {
-    const m = /^Bearer\s+(.+)$/i.exec(h)
-    if (m) return m[1]
-  }
-  return cookieToken(req)
-}
-
-function sessionSetCookie(token: string, maxAgeSec: number): string {
-  return `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.max(0, Math.floor(maxAgeSec))}`
-}
-
-function sessionClearCookie(): string {
-  return `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`
-}
+/* 凭据解析与会话 Cookie 的唯一实现在 privhub-core/src/session-cookie：
+ * 静态资源鉴权（nginx/core）与业务接口鉴权（I1）必须同一判定口径（蓝图 5.2）。
+ * 本插件只做再导出，不再自持第二份副本。 */
+import { tokenOf, sessionSetCookie, sessionClearCookie } from '../../privhub-core/src/session-cookie'
+export { tokenOf } from '../../privhub-core/src/session-cookie'
 
 /* ============ 密码：scrypt 盐哈希（与旧库格式逐字节一致，老账号直接可登录） ============ */
 
@@ -615,9 +590,11 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
     const token = randomBytes(24).toString('hex')
     svc.sessions.set(token, { username, expiresAt: now + svc.sessionTtlMs })
     await svc.saveSessions()
-    /* Cookie 下发：插件 JS 经 import() 加载无法带 Bearer 头，只能靠 Cookie 证明已登录 */
+    /* Cookie 下发：插件 JS 经 import() 加载无法带 Bearer 头，只能靠 Cookie 证明已登录。
+     * 凭据双通道并行（bp-be 三章）：Bearer 与 Cookie 同时下发、长期共存。
+     * cookieIssued 只是排障标志，便于确认「认证通过这一次确实下了 Cookie」，不改协议。 */
     res.setHeader('set-cookie', sessionSetCookie(token, svc.sessionTtlMs / 1000))
-    json(res, 200, { ok: true, token, user: userView(rec) })
+    json(res, 200, { ok: true, token, cookieIssued: true, user: userView(rec) })
     /* [I4 记账占位] 动作=登录 */
     void ledger(username, 'auth:login', username)
   }
@@ -742,7 +719,7 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
     const projects = await svc.visibleProjects(u)
     const tok = tokenOf(req)
     if (tok) res.setHeader('set-cookie', sessionSetCookie(tok, svc.sessionTtlMs / 1000))
-    json(res, 200, { ok: true, user: { ...userView(u), projects } })
+    json(res, 200, { ok: true, cookieIssued: !!tok, user: { ...userView(u), projects } })
   }
 
   /* 修改本人真实姓名（= 个人空间目录名，二者联动改名；旧名退休防越权） */

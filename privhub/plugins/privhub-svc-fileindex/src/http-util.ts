@@ -1,17 +1,17 @@
 /**
- * I3 自持的 HTTP 小工具（消除对 ../../privhub-core/src/index 的 import）。
+ * I3 自持的 HTTP 小工具（json 就地实现）。
  *
- * json() 与 tokenOf() 语义与 core 逐字同源：
- *   · json：写 JSON 信封 + 安全响应头基线；
- *   · tokenOf：Authorization: Bearer 优先，回退会话 Cookie（privhub_sid）。
+ * 凭据解析（cookieToken/tokenOf/sessionSetCookie）不再自持副本：统一从
+ * privhub-core/src/session-cookie 再导出，保证「静态资源鉴权与业务接口鉴权同一口径」
+ * （蓝图 5.2）。这里仍按原名导出，http-util 的既有调用方签名不变。
  *
  * @module privhub-svc-fileindex/http-util
  */
 
-import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { ServerResponse } from 'node:http'
 
-/** 会话 Cookie 名（与 core 的 SESSION_COOKIE 同值）。 */
-export const SESSION_COOKIE = 'privhub_sid'
+/* 凭据/Cookie 唯一实现来自 core 单一模块，本文件只做再导出。 */
+export { SESSION_COOKIE, cookieToken, tokenOf, sessionSetCookie, sessionClearCookie } from '../../privhub-core/src/session-cookie'
 
 /** 写 JSON 信封 + 安全头。 */
 export function json(res: ServerResponse, status: number, body: unknown): void {
@@ -24,29 +24,4 @@ export function json(res: ServerResponse, status: number, body: unknown): void {
     'referrer-policy': 'no-referrer',
   })
   res.end(payload)
-}
-
-/** 从 Cookie 头解析会话 token。 */
-export function cookieToken(req: IncomingMessage): string | undefined {
-  const raw = req.headers.cookie
-  if (!raw) return undefined
-  for (const seg of raw.split(';')) {
-    const i = seg.indexOf('=')
-    if (i < 0) continue
-    if (seg.slice(0, i).trim() !== SESSION_COOKIE) continue
-    const v = seg.slice(i + 1).trim()
-    if (v === '') return undefined
-    try { return decodeURIComponent(v) } catch { return v }
-  }
-  return undefined
-}
-
-/** 取请求携带的会话 token：Bearer 优先，回退 Cookie。 */
-export function tokenOf(req: IncomingMessage): string | undefined {
-  const h = req.headers.authorization
-  if (h) {
-    const m = /^Bearer\s+(.+)$/i.exec(h)
-    if (m) return m[1]
-  }
-  return cookieToken(req)
 }

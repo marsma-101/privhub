@@ -317,8 +317,11 @@ http {
             #     任何数据接口都要重新校验会话，拿不到一个字节的用户数据。
             #   · 缓存键不含 Host/URI（全是静态 JS 校验，同一会话同一次判定），
             #     带 Authorization 的也进键，避免 Bearer 与会话串味。
+            # 11.2：缓存键拼入当前发布版本。切槽换版后，旧版本下产生的校验结论
+            # 不再被复用（新版本渲染的页面不会读到按旧版本算出的身份结论）。
+            # 注意改的是模板（源）：config/nginx.conf 由控制层从本模板渲染覆盖。
             proxy_cache privhub_auth;
-            proxy_cache_key "$cookie_privhub_sid$http_authorization";
+            proxy_cache_key "$cookie_privhub_sid$http_authorization|{{ACTIVE_VERSION_ESC}}";
             proxy_cache_valid 204 60s;
             proxy_cache_valid 401 0s;
             proxy_ignore_headers Cache-Control Expires Set-Cookie;

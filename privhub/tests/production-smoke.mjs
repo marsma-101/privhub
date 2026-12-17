@@ -96,6 +96,19 @@ export function build() {
     ok(notPost.status === 405 || notPost.status >= 400, 'GET 修复接口应被拒（实际 ' + notPost.status + '）')
   })
 
+  /* 2026-12-17 安全处置：三个高危修复必须前后端双保险禁用。
+   * 前端隐藏按钮不够 —— 这里是独立 HTTP 路由，仍可被直接 POST。
+   * 本用例只验证「请求被拒、不落任何写」，对被拒的 id 不会改动数据。 */
+  s.test('修复接口拒绝三个高危动作（PRIVHUB_REPAIR_DISABLED）', async () => {
+    const admin = await loginOk('admin', 'admin123')
+    for (const id of ['index-pool', 'pool-orphan', 'legacy-source']) {
+      const r = await POST('/privhub/api/doctor/repair', { token: admin, body: { id } })
+      ok(r.status >= 400, id + ' 的修复请求必须被拒（实际 ' + r.status + '）')
+      ok(String((r.json && r.json.error) || '').includes('PRIVHUB_REPAIR_DISABLED'),
+        id + ' 的拒绝原因应点名 PRIVHUB_REPAIR_DISABLED（实际 ' + JSON.stringify(r.json && r.json.error) + '）')
+    }
+  })
+
   s.test('上传后索引登记的大小 = 明文字节数（不是密文长度）', async () => {
     const admin = await loginOk('admin', 'admin123')
     await POST('/privhub/api/projects', { token: admin, body: { name: PROJ } }).catch(() => null)

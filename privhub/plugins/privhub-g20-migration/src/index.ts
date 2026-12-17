@@ -46,7 +46,7 @@ import { open as fsOpen, readdir as fsReaddir, stat as fsStat } from 'node:fs/pr
 import { join, resolve as resolvePath, relative } from 'node:path'
 import { json, roleAtLeast } from '../../privhub-core/src/index'
 import { msgOf } from '../../privhub-core/src/json-store'
-import { MigrationEngine } from './migration'
+import { MigrationEngine, parseScanRootsEnv } from './migration'
 
 export const name = 'privhub-g20-migration'
 /* 不 inject 具体服务：L3 自动发现装配期就能挂载；依赖全部运行期 reflect 探测，
@@ -184,8 +184,12 @@ function indexedPhysicalNames(fi: FileIndexLike): Set<string> {
   return out
 }
 
-/** 扫描根集合：默认库根 + 各卷根（去重、存在性由 walk 内部兜底）。 */
-function scanRoots(fi: FileIndexLike | null, vols: VolumesLike | null): string[] {
+/**
+ * 扫描根集合：已配置卷根 + 文件库根 + 运维配置的额外根（bp-data §8.3 跨卷根兜底范式）。
+ * 兼容式：老库在哪由生产侧配置（extraRoots），程序遍历全部已知根，不依赖主人先给具体路径。
+ * 去重、存在性由 walk 内部兜底（不存在的根静默跳过，不影响其它根）。
+ */
+function scanRoots(fi: FileIndexLike | null, vols: VolumesLike | null, extraRoots: readonly string[] = []): string[] {
   const out: string[] = []
   const push = (p: unknown): void => {
     if (typeof p !== 'string' || p.trim() === '') return
@@ -197,6 +201,7 @@ function scanRoots(fi: FileIndexLike | null, vols: VolumesLike | null): string[]
   if (vols && typeof vols.roots === 'function') {
     try { for (const r of vols.roots()) push(r) } catch { /* 卷服务故障不影响默认根扫描 */ }
   }
+  for (const r of extraRoots) push(r) // 运维配置的额外根（老库挂载点），后于已配置卷根
   return out
 }
 
@@ -243,14 +248,19 @@ interface ScanInternal {
 /**
  * 执行只读扫描。返回清单 + 三类统计；**不写任何文件/索引/账本**。
  *
- * 扫描范围：每个根的 `.pool`（递归，含 tiered 子目录）+ 根下项目目录（非 .pool/.trash/隐藏目录）。
- * 跳过：符号链接、隐藏目录、`.trash`、`.library-view`（与 fileindex.scanRoot 同口径）。
+ * 扫描范围：每个根的 `.pool`（递归，含 tiered 子目录）+ 根下项目目录（非 .pool/隐藏目录）。
+ * 跳过：符号链接、隐藏目录、`.library-view`；系统库根的 `.trash` 跳过（那是本系统的回收站），
+ * 但运维配置的【额外老库根】下的 `.trash` 要扫——蓝图 3-C §6.2"所有文件含回收站都在迁移范围"。
+ *
+ * extraRoots 未传时回落到 ENV（PRIVHUB_G20_SCAN_ROOTS），保证被直接 import 调用时也兼容式发现。
  */
-export async function scanCandidates(ctx: Context): Promise<ScanReport> {
+export async function scanCandidates(ctx: Context, extraRoots?: readonly string[]): Promise<ScanReport> {
   const startedAt = Date.now()
   const fi = svcOf<FileIndexLike>(ctx, 'fileindex')
   const vols = svcOf<VolumesLike>(ctx, 'volumes')
-  const roots = scanRoots(fi, vols)
+  const extra = extraRoots ?? parseScanRootsEnv()
+  const roots = scanRoots(fi, vols, extra)
+  const oldRoots = new Set(extra.map((r) => resolvePath(r)))
   const pools = poolDirs(fi, vols, roots)
   const indexed = fi ? indexedPhysicalNames(fi) : new Set<string>()
   const report: ScanInternal = {
@@ -261,7 +271,7 @@ export async function scanCandidates(ctx: Context): Promise<ScanReport> {
 
   let sinceYield = 0
   /** 扫一个目录（递归）。depth 用于判 nested-path；池根第一层是平层，更深是 tiered。 */
-  const walk = async (dir: string, root: string, poolRoot: string | null, depth: number): Promise<void> => {
+  const walk = async (dir: string, root: string, poolRoot: string | null, depth: number, allowTrash: boolean): Promise<void> => {
     let ents
     try {
       ents = await fsReaddir(dir, { withFileTypes: true })
@@ -269,12 +279,16 @@ export async function scanCandidates(ctx: Context): Promise<ScanReport> {
       return // 目录不存在/无权限：跳过（只读扫描绝不因此报错中断）
     }
     for (const ent of ents) {
-      if (ent.name.startsWith('.')) continue
-      if (ent.name === '.trash' || ent.name === '.library-view') continue
+      if (ent.name.startsWith('.')) {
+        /* 额外老库根的 .trash 纳入扫描（蓝图 3-C §6.2：回收站文件也在迁移范围）；
+         * 系统库根自身的 .trash 跳过，避免把本系统已入回收站的条目当孤儿重复收编。 */
+        if (!(ent.name === '.trash' && allowTrash)) continue
+      }
+      if (ent.name === '.library-view') continue
       const abs = join(dir, ent.name)
       if (ent.isSymbolicLink()) continue // 不跟随链接，防止扫出卷根
       if (ent.isDirectory()) {
-        await walk(abs, root, poolRoot, depth + 1)
+        await walk(abs, root, poolRoot, depth + 1, allowTrash)
         continue
       }
       if (!ent.isFile()) continue
@@ -333,11 +347,11 @@ export async function scanCandidates(ctx: Context): Promise<ScanReport> {
     /* 项目目录：根下第一层非隐藏目录（项目名），排除 .pool/.trash 由 walk 的 startsWith('.') 处理。
      * 这里直接扫根本身：根下的普通文件（理论上没有）也会被看见；项目目录递归 depth 从 0 起，
      * 即项目根下的文件算平层（与 legacy 平层布局一致）。 */
-    await walk(root, root, null, 0)
+    await walk(root, root, null, 0, oldRoots.has(root))
 
     /* 池目录：递归扫，池根第一层 depth=0（平层），子目录 depth>=1（tiered → 非平层候选）。 */
     const pr = poolOf(join(root, '.pool'), pools) !== null ? join(root, '.pool') : null
-    if (pr) await walk(pr, root, pr, 0)
+    if (pr) await walk(pr, root, pr, 0, oldRoots.has(root))
   }
 
   return {
@@ -381,7 +395,9 @@ export function apply(ctx: Context): void {
     if (running) return json(res, 409, { ok: false, error: '已有扫描进行中' })
     running = true
     try {
-      const report = await scanCandidates(ctx)
+      /* 等配置落盘读取完成，再用运行期 /config 配的 extraRoots（老库挂载点）兜底扫描。 */
+      await engine.ready
+      const report = await scanCandidates(ctx, engine.getConfig().extraRoots ?? [])
       last = report
       json(res, 200, report)
     } catch (e) {

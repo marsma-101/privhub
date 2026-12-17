@@ -113,6 +113,14 @@ export interface MigrationConfig {
    *  与 legacyKey 互斥：本字段优先（蓝图 3-C §7.6）。存路径而非 Buffer，避免落盘 JSON 后
    *  Buffer 反序列化成普通对象导致重启后解不开。configFromEnv 与运行时 /config 都支持。 */
   legacyKeyFile?: string
+  /** 兼容式（不依赖主人确认"是否同一把"）：多把老密钥，按顺序试解直到成功。
+   *  每项可为 32 字节 secret.key 文件路径或字符串密钥；单把 legacyKeyFile / legacyKey 仍保留且优先。
+   *  空数组 = 未配置老密钥 → 用 I6 当前密钥（无密钥场景）。ENV: PRIVHUB_G20_LEGACY_KEYS。 */
+  legacyKeys?: string[]
+  /** 兼容式（不依赖主人给老库根路径）：额外扫描根。老库可能在其它机器/未登记为卷的挂载点，
+   *  运维在此列出即可；扫描时与"已配置卷根 + 文件库根"一起兜底遍历（同 bp-data §8.3 范式）。
+   *  空数组 = 只扫已配置卷根 + 文件库根。ENV: PRIVHUB_G20_SCAN_ROOTS。 */
+  extraRoots?: string[]
   /** 启动后是否自动进入闲时调度（默认手动 start）。 */
   autoStart: boolean
   /** 每批间隔（ms）。 */
@@ -136,6 +144,8 @@ const DEFAULT_CONFIG: MigrationConfig = {
   defaultProject: 'privhub',
   sourcePolicy: 'keep',
   keepDays: 7,
+  legacyKeys: [],
+  extraRoots: [],
   autoStart: false,
   intervalMs: 200,
   maxFileBytes: 32 * 1024 * 1024,
@@ -144,6 +154,28 @@ const DEFAULT_CONFIG: MigrationConfig = {
   uploadActiveMs: 5 * 60 * 1000,
   maxRetries: 3,
   batchLimit: 10,
+}
+
+/**
+ * 解析"可配置清单"环境变量：JSON 数组优先，否则按逗号/分号/换行分隔。
+ * 运维在生产侧填多少个根/多少把密钥都行，程序不假设具体值、也不需要主人先给。
+ */
+function parseListEnv(raw?: string): string[] {
+  if (!raw) return []
+  const t = raw.trim()
+  if (!t) return []
+  if (t.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(t)
+      if (Array.isArray(parsed)) return parsed.map(String).map((s) => s.trim()).filter(Boolean)
+    } catch { /* 不是合法 JSON 数组 → 回落分隔符解析 */ }
+  }
+  return t.split(/[,;\r\n]+/).map((s) => s.trim()).filter(Boolean)
+}
+
+/** 扫描侧独立取额外根（index.ts 的 scanCandidates 在未走 engine.config 时也能兼容式发现）。 */
+export function parseScanRootsEnv(): string[] {
+  return parseListEnv(process.env.PRIVHUB_G20_SCAN_ROOTS)
 }
 
 function configFromEnv(base: MigrationConfig): MigrationConfig {
@@ -168,6 +200,9 @@ function configFromEnv(base: MigrationConfig): MigrationConfig {
     if (isLegacyKeyFile(key)) c.legacyKeyFile = key
     else c.legacyKey = key
   }
+  /* 兼容式：多把老密钥 + 额外扫描根，生产侧自己配、程序逐个适配，无需主人给具体值。 */
+  c.legacyKeys = parseListEnv(s('PRIVHUB_G20_LEGACY_KEYS'))
+  c.extraRoots = parseListEnv(s('PRIVHUB_G20_SCAN_ROOTS'))
   c.keepDays = n('PRIVHUB_G20_KEEP_DAYS', c.keepDays, 1)
   c.autoStart = ['1', 'true', 'yes'].includes((s('PRIVHUB_G20_AUTO_START') ?? '').toLowerCase())
   c.intervalMs = n('PRIVHUB_G20_INTERVAL_MS', c.intervalMs, 1)
@@ -243,17 +278,43 @@ function isPhenc1(b: Buffer): boolean {
 function isLegacyKeyFile(v: string): boolean {
   try { return existsSync(v) && readFileSync(v).length === 32 } catch { return false }
 }
-/** F2-01：把当前配置的 legacyKey 解析成 I6 可接受的 key 入参——
- * legacyKeyFile 优先（读 32 字节原始 Buffer），否则返回字符串密钥（I6 sha256 派生）。 */
-function legacyKeyOf(cfg: MigrationConfig): Buffer | string | undefined {
-  if (cfg.legacyKeyFile) {
-    try {
-      const buf = readFileSync(cfg.legacyKeyFile)
-      if (buf.length === 32) return buf
-      throw new Error('老密钥文件长度不是 32 字节：' + cfg.legacyKeyFile)
-    } catch (e) { throw new Error('读取老密钥文件失败：' + msgOf(e)) }
+/** 把一条老密钥配置值解析成 I6 可接受的 key 入参：
+ * 指向存在的文件 → 读 32 字节原始 Buffer（不 sha256）；否则按字符串密钥（I6 sha256 派生）。 */
+function keySpecToKey(spec: string): Buffer | string {
+  if (existsSync(spec)) {
+    const buf = readFileSync(spec)
+    if (buf.length !== 32) throw new Error('老密钥文件长度不是 32 字节：' + spec)
+    return buf
   }
-  return cfg.legacyKey
+  return spec
+}
+
+/** 兼容式：把当前配置的【所有】老密钥解析成 I6 可接受的 key 入参列表。
+ * 顺序：单把 legacyKeyFile → legacyKey（保留原优先级）→ legacyKeys[]；去重。
+ * 返回空数组 = 未配置老密钥 → 调用方回落到 I6 当前密钥（无密钥场景，明文/同密钥老密文照常迁）。
+ * 生产侧有多少把就配多少把，程序逐个试解，不写死一把、也不要求主人确认"是否同一把"。 */
+function legacyKeySpecsOf(cfg: MigrationConfig): Array<Buffer | string> {
+  const out: Array<Buffer | string> = []
+  const seen = new Set<string>()
+  const push = (k: Buffer | string): void => {
+    const id = Buffer.isBuffer(k) ? 'b:' + k.toString('hex') : 's:' + k
+    if (seen.has(id)) return
+    seen.add(id)
+    out.push(k)
+  }
+  if (cfg.legacyKeyFile) {
+    let buf: Buffer
+    try { buf = readFileSync(cfg.legacyKeyFile) } catch (e) { throw new Error('读取老密钥文件失败：' + msgOf(e)) }
+    if (buf.length !== 32) throw new Error('老密钥文件长度不是 32 字节：' + cfg.legacyKeyFile)
+    push(buf)
+  }
+  if (cfg.legacyKey) push(cfg.legacyKey)
+  for (const spec of cfg.legacyKeys ?? []) {
+    if (typeof spec !== 'string') continue
+    const t = spec.trim()
+    if (t) push(keySpecToKey(t))
+  }
+  return out
 }
 
 function md5Of(b: Buffer): string { return createHash('md5').update(b).digest('hex') }
@@ -559,11 +620,18 @@ export class MigrationEngine {
         if (!crypto || typeof crypto.decryptAsync !== 'function') {
           preflightWarning = '老密钥预检跳过：I6 解密服务未就绪，PHENC1 条目将逐条失败'
         } else {
-          /* 用完整密文试解（GCM 需完整 tag，不能只喂头 64 字节）：成功即密钥正确。 */
-          try {
-            await crypto.decryptAsync(bytes, legacyKeyOf(this.cfg))
-          } catch {
-            preflightWarning = '老密钥预检失败：无法用当前 legacyKey 解开老库 PHENC1 密文（请确认 PRIVHUB_G20_LEGACY_KEY 指向正确的 32 字节 secret.key 或字符串密钥）；本批密文条目将逐条失败，明文条目继续'
+          /* 用完整密文试解（GCM 需完整 tag，不能只喂头 64 字节）：逐把试，任一把成功即密钥可用。
+           * 不写死一把、不要求主人确认"是否同一把"——未配置时回落 I6 当前密钥。 */
+          const keys = legacyKeySpecsOf(this.cfg)
+          let okKey = false
+          for (const k of (keys.length ? keys : [undefined])) {
+            try { await crypto.decryptAsync(bytes, k); okKey = true; break } catch { /* 试下一把 */ }
+          }
+          if (!okKey) {
+            preflightWarning = '老密钥预检：已尝试 ' + keys.length + ' 把配置密钥'
+              + (keys.length ? '' : '（未配置，用 I6 当前密钥）')
+              + '均无法解开本批 PHENC1 密文；明文条目继续、密文条目逐条记失败。'
+              + '可通过 /config 的 legacyKeys 增补密钥后对失败条目 retry，无需停机。'
           }
         }
         if (preflightWarning) console.warn('[g20-migration] ' + preflightWarning)
@@ -695,13 +763,20 @@ export class MigrationEngine {
       let plain: Buffer = raw
       if (isPhenc1(raw)) {
         if (!crypto || typeof crypto.decryptAsync !== 'function') throw new Error('I6 解密服务未就绪，无法处理 PHENC1 密文')
-        try {
-          /* F2-01：legacyKeyFile 优先读 32B 原始 Buffer（不 sha256）；否则字符串密钥或当前密钥。 */
-          const key = legacyKeyOf(this.cfg)
-          plain = key !== undefined ? await crypto.decryptAsync(raw, key) : await crypto.decryptAsync(raw)
-        } catch (der) {
-          throw new Error('解密失败（密钥不匹配）：' + msgOf(der))
+        /* 兼容式：逐把试解；未配置任何老密钥时用 I6 当前密钥（无密钥场景）。
+         * 无 PHENC1 头的数据在上面保持明文透传（兼容更老的数据，蓝图 3-C §6.7）。 */
+        const keys = legacyKeySpecsOf(this.cfg)
+        let decrypted: Buffer | null = null
+        let lastErr: unknown
+        for (const k of (keys.length ? keys : [undefined])) {
+          try { decrypted = await crypto.decryptAsync(raw, k); break } catch (e) { lastErr = e }
         }
+        if (!decrypted) {
+          throw new Error('解密失败：已尝试 ' + keys.length + ' 把老密钥'
+            + (keys.length ? '' : '（未配置，用 I6 当前密钥）') + '均不匹配'
+            + (lastErr ? '：' + msgOf(lastErr) : ''))
+        }
+        plain = decrypted
       }
       e.contentMd5 = md5Of(plain)
       await atom('decrypt', e.sourcePath)

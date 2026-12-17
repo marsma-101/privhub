@@ -456,8 +456,27 @@ function depsFingerprint(appRoot) {
     optionalDependencies: pkg.optionalDependencies || {},
     devDependencies: pkg.devDependencies || {},
   })
-  const lock = sha256File(join(appRoot, 'package-lock.json'))
-  return createHash('sha256').update(deps + '|' + lock).digest('hex')
+  /* E1 修复：不能把整个 package-lock 逐字节算进指纹。
+   * 锁文件顶部有「本项目版本号」（version 与 packages[''].version），正常升版
+   * 只改这两个字段、依赖树一字未动；旧实现连它们一起哈希，导致默认（瘦包复用
+   * node_modules）路径对任何正常升版都判 PRIVHUB_DEPS_CHANGED、永远拒更。
+   * 这里把这两个版本字段剔掉后再哈希锁文件其余部分：依赖真实变化仍会改指纹，
+   * 单纯升版不会。读不到/解析失败时回退整文件哈希（保守，不放松安全）。 */
+  let lockHash = sha256File(join(appRoot, 'package-lock.json'))
+  const lock = readJson(join(appRoot, 'package-lock.json'))
+  if (lock && typeof lock === 'object') {
+    const normalized = { ...lock }
+    delete normalized.version
+    if (normalized.packages && typeof normalized.packages === 'object') {
+      normalized.packages = { ...normalized.packages }
+      if (normalized.packages[''] && typeof normalized.packages[''] === 'object') {
+        normalized.packages[''] = { ...normalized.packages[''] }
+        delete normalized.packages[''].version
+      }
+    }
+    lockHash = createHash('sha256').update(JSON.stringify(normalized)).digest('hex')
+  }
+  return createHash('sha256').update(deps + '|' + lockHash).digest('hex')
 }
 
 function modulesSource(active, candidateRoot) {
@@ -624,7 +643,9 @@ function controlRequest(path, body, timeoutMs) {
 }
 
 async function switchTo(releaseDir, version) {
-  const r = await controlRequest('/control/switch', { releaseDir }, 240_000)
+  /* observe:true 告诉稳定层：本次切槽后启动观察窗口 + 异常自动回退（蓝图十之二功能三）。
+   * 观察任务由控制层持有，不随发布槽停机消失。 */
+  const r = await controlRequest('/control/switch', { releaseDir, observe: true }, 240_000)
   if (r?.version !== version) {
     fail('PRIVHUB_SWITCH_MISMATCH', `控制层返回版本 ${r?.version || '?'}，期望 ${version}`)
   }

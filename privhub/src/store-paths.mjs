@@ -83,6 +83,20 @@ function pick(envName, key, fallback) {
   return fallback
 }
 
+/**
+ * 控制槽启动纪律（蓝图一章:19/21）：由控制层拉起的槽必须拿到同一份系统数据根，
+ * 不得自行假定数据位置。有 PRIVHUB_SLOT 却没有显式 DATA_ROOT（env 或 store.json）
+ * 时立即拒绝启动 —— 否则新槽会回落到 codeRoot，读到另一份会话库而静默断登录。
+ * dev 直连（无 SLOT）保留原有的 codeRoot 回落，不影响本地开发。
+ */
+const slotFlag = env('PRIVHUB_SLOT')
+const dataRootEnvOrFile = env('PRIVHUB_DATA_ROOT') || (typeof fileConfig.dataRoot === 'string' && fileConfig.dataRoot.trim())
+if (slotFlag && !dataRootEnvOrFile) {
+  throw new Error(
+    '控制槽（PRIVHUB_SLOT=' + slotFlag + '）缺少 PRIVHUB_DATA_ROOT / config.store.json 的 dataRoot：'
+    + '拒绝以 codeRoot 冒充数据根启动。请由控制层在拉起槽时注入 PRIVHUB_DATA_ROOT。',
+  )
+}
 const dataRoot = pick('PRIVHUB_DATA_ROOT', 'dataRoot', codeRoot)
 const dataFilesExplicit = Boolean(
   env('PRIVHUB_DATA_FILES')
