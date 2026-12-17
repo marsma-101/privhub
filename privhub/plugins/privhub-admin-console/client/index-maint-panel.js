@@ -94,6 +94,10 @@ const IndexMaintPanel = {
       try { return new Date(n).toLocaleString() } catch { return '—' }
     },
     stopPoll() { if (this._timer) { clearTimeout(this._timer); this._timer = null } },
+    /**
+     * 管理员可见性：运维操作的进度和结果必须对管理员可见，不能静默、不能黑盒。
+     * 轮询容错——单次取数失败只是显示提示并重试，绝不 stopPoll 让进度"停住"。
+     */
     async load() {
       this.loading = true
       const [st, sm] = await Promise.all([
@@ -112,13 +116,30 @@ const IndexMaintPanel = {
       this.stopPoll()
       this._timer = setTimeout(() => { void this.poll() }, 1500)
     },
+    /** 轮询直到后端明确 building=false；中途某次失败继续轮询，不让界面卡在假进度。 */
     async poll() {
       const r = await vget('/privhub/api/index/hash/status')
-      if (!r.ok) { this.stopPoll(); return }
+      if (!r.ok) {
+        /* 取数失败：显示瞬时提示，1.5 秒后重试（不再直接停表）。 */
+        this.error = '刷新进度失败，正在重试：' + (r.error || '未知错误')
+        this.schedulePoll()
+        return
+      }
+      this.error = ''
       this.status = r.data
-      if (r.data.building) this.schedulePoll()
-      else if (r.data.lastError) adminToast('建表结束但有异常：' + r.data.lastError, 'error')
-      else adminToast('建表完成', 'ok')
+      if (r.data.building) { this.schedulePoll(); return }
+      /* building=false ⇒ 真正结束。缺失/失败进汇总，不弹红色异常框。 */
+      this.stopPoll()
+      adminToast(this.buildSummary(r.data), 'success')
+    },
+    /** 完成汇总：成功新算 / 跳过(已有哈希) / 缺失跳过 / 失败。缺失不是整体异常。 */
+    buildSummary(s) {
+      const p = (s && s.progress) || {}
+      if (s && s.lastError) return '建表结束（含失败）：' + s.lastError
+      const miss = Number(p.missing) || 0
+      const suffix = miss ? '（' + miss + ' 个物理文件缺失已跳过）' : ''
+      return '建表完成：新算 ' + (Number(p.computed) || 0) + ' · 跳过 ' + (Number(p.skipped) || 0)
+        + ' · 缺失 ' + miss + ' · 失败 ' + (Number(p.failed) || 0) + suffix
     },
     async build() {
       if (this.building) return
@@ -128,8 +149,13 @@ const IndexMaintPanel = {
       catch (e) { r = { ok: false, error: (e && e.message) || '网络错误' } }
       this.busy = false
       if (!r || !r.ok) { adminToast((r && r.error) || '启动建表失败', 'error'); return }
-      adminToast('已开始建表（后台逐文件算哈希，进度见下方）', 'ok')
+      adminToast('已开始建表（后台逐文件算哈希，进度见下方）', 'success')
+      /* 立即取一次状态：既显示实时进度，也覆盖"瞬间完成"的情况（后端已 building=false）。 */
       await this.load()
+      if (this.status && !this.status.building) {
+        this.stopPoll()
+        adminToast(this.buildSummary(this.status), 'success')
+      }
     },
     refresh() { void this.load() },
   },
@@ -177,7 +203,11 @@ const IndexMaintPanel = {
             <span v-if="pct !== null">（{{ pct }}%）</span>
             · 新算 {{ (status.progress && status.progress.computed) || 0 }}
             · 跳过 {{ (status.progress && status.progress.skipped) || 0 }}
+            · 缺失跳过 {{ (status.progress && status.progress.missing) || 0 }}
             · 失败 {{ (status.progress && status.progress.failed) || 0 }}
+          </div>
+          <div v-if="status && !building && status.summary" class="ad-hint-block" style="margin-bottom:8px">
+            {{ status.summary }}
           </div>
           <div v-if="status && status.lastError" class="ad-warn-block" style="margin-bottom:8px">
             上次建表异常：{{ status.lastError }}

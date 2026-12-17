@@ -332,6 +332,12 @@ export class FileService {
     if (!ledger?.jobOpen) return null
     try { return await ledger.jobOpen({ actor, action, target }) } catch { return null }
   }
+  /** I4 jobClose：成功/失败都收口，终态原子落定（供蓝绿"排空在途写入"判断）。判空吞错不阻断业务。 */
+  private async jobClose(jobId: string | null, status: 'done' | 'failed', error?: string): Promise<void> {
+    const ledger = this.ledger()
+    if (!jobId || !ledger?.jobClose) return
+    try { await ledger.jobClose(jobId, { status, ...(error ? { error } : {}) }) } catch { /* 记账不阻断业务 */ }
+  }
   /** I5 事件发布（file:written/deleted/moved/uploaded；publish 同步返回不阻塞）。 */
   private emit(type: string, payload: unknown): void {
     const bus = this.bus()
@@ -391,6 +397,8 @@ export class FileService {
 
     /* ②③ J1.store.write：领名+定位+落盘读回+MD5 双保险+登记+I4 记账（六步原子链）。 */
     const jobId = await this.jobOpen(input.actor ?? 'system', 'file:create', project + '/' + logicalPath)
+    let succeeded = false
+    let failErr = ''
     try {
       const w = await store.write(bytes, project, input.isEncrypted === true, {
         ext: this.extOf(logicalPath), volumeId: input.volumeId ?? null, md5Expected: md5, jobId,
@@ -411,10 +419,14 @@ export class FileService {
       await this.ledgerEntry(input.actor ?? 'system', 'file:created', reg.value.snowflake_id,
         JSON.stringify({ project, logicalPath, size: bytes.length, md5 }))
       this.emit('file:uploaded', { snowflake_id: reg.value.snowflake_id, project_id: project, logical_path: logicalPath })
+      succeeded = true
       return { ok: true, value: { snowflake_id: reg.value.snowflake_id, physicalName: w.physicalName } }
     } catch (e) {
-      await this.jobAtom(jobId, 'file:create', project + '/' + logicalPath, '', 'fail', String(e))
+      failErr = String(e)
+      await this.jobAtom(jobId, 'file:create', project + '/' + logicalPath, '', 'fail', failErr)
       return this.bad('E_WRITE', '文件写入失败：' + (e instanceof Error ? e.message : String(e)))
+    } finally {
+      await this.jobClose(jobId, succeeded ? 'done' : 'failed', succeeded ? undefined : failErr)
     }
   }
 
@@ -453,6 +465,8 @@ export class FileService {
     /* 旧物理路径必须在 repoint **之前**取（repoint 后条目指向新版本，resolve 会返回新路径）。 */
     const oldPhysicalPath = fi.resolvePhysical(entry)
     const md5 = this.md5(bytes)
+    let succeeded = false
+    let failErr = ''
     try {
       /* ② 领新 M 名 + 写新字节 + 读回比对 MD5（J1.store.write 六步一次完成）。
        * 2026-12-10 P0 暗门 D2：旧判据用 md5 是否存在判加密，而每个正常登记的文件
@@ -493,10 +507,14 @@ export class FileService {
        * 这里再发一条同名事件只会造成「一次保存两条投递、且第一条不合契约」。
        * file:written 正是 J2 自己的词汇（「写入/落盘完成」），观测面不丢。 */
       this.emit('file:written', { snowflake_id: id, old_name: oldName, new_name: w.physicalName, project_id: project })
+      succeeded = true
       return { ok: true, value: { snowflake_id: id, physicalName: w.physicalName } }
     } catch (e) {
-      await this.jobAtom(jobId, 'file:save', id, '', 'fail', String(e))
+      failErr = String(e)
+      await this.jobAtom(jobId, 'file:save', id, '', 'fail', failErr)
       return this.bad('E_SAVE', '保存失败：' + (e instanceof Error ? e.message : String(e)))
+    } finally {
+      await this.jobClose(jobId, succeeded ? 'done' : 'failed', succeeded ? undefined : failErr)
     }
   }
 
@@ -1034,11 +1052,39 @@ export function apply(ctx: Context): void {
     const project = url.searchParams.get('project') ?? '', path = url.searchParams.get('path') ?? ''
     if (!privhub.canAccess(u, project)) return json(res, 403, { ok: false, error: '无权限' })
     const r = await privhub.readFileForPreview(project, path)
-    if (!r) return json(res, 404, { ok: false, error: '文件不存在、已丢失或被移走，无法预览' })
-    const body: { ok: true; type: string; data: string; size?: number; limit?: number } = { ok: true, type: r.type, data: r.data }
-    if (typeof r.size === 'number') body.size = r.size
-    if (typeof r.limit === 'number') body.limit = r.limit
-    json(res, 200, body)
+    if (r) {
+      const body: { ok: true; type: string; data: string; size?: number; limit?: number } = { ok: true, type: r.type, data: r.data }
+      if (typeof r.size === 'number') body.size = r.size
+      if (typeof r.limit === 'number') body.limit = r.limit
+      json(res, 200, body)
+      return
+    }
+    /* 原路径读不到（索引行悬空 / 字节已不在那个位置）。
+     *
+     * 2026-12-13（小白实测 P0）：此前这里直接把「读不到」说成
+     * 「文件不存在、已丢失或被移走」，使用者会以为**数据丢了**。
+     * 但索引是派生数据，扁平化后整理/移动会让旧虚拟路径的行悬空 —— 文件本体
+     * 往往还在同一项目的别的路径下。所以这里做两件事，都不写库：
+     *   ① 只读回退：同项目内找「同名 + 原始字节数相等」的**唯一**活条目，命中就以它作答；
+     *   ② 回退也找不到时，给中性文案（预览暂不可用），绝不出现「丢失/被移走」。
+     * 回退要求「恰好一个候选」：多个同名同大小的候选有歧义，宁可说不可用也不猜。 */
+    const twin = await findTwinPreview(ctx, privhub, u, project, path)
+    if (twin) {
+      const body: { ok: true; type: string; data: string; size?: number; limit?: number; via: string; note: string } = {
+        ok: true, type: twin.type, data: twin.data, via: 'twin',
+        note: '原位置读取不到，这里显示的是同一项目内的同内容副本（' + twin.virtualPath + '）；文件本体未丢失。',
+      }
+      if (typeof twin.size === 'number') body.size = twin.size
+      if (typeof twin.limit === 'number') body.limit = twin.limit
+      json(res, 200, body)
+      return
+    }
+    json(res, 404, {
+      ok: false,
+      error: '预览暂不可用：这份文件的内容当前读取不到。文件列表中的条目仍在，'
+        + '可能是存储索引需要整理；可到「管理控制台 → 系统运维 → 系统自检」查看并处理。',
+      code: 'E_PREVIEW_UNAVAILABLE',
+    })
   }, 'preview')
 
   /* 预览原始字节（图片/PDF/音视频，HTTP Range） */
@@ -1383,6 +1429,97 @@ function suggestName(fi: FileIndexLike | null | undefined, project: string, subP
     }
   } catch { /* 用原名兜底 */ }
   return name
+}
+
+/**
+ * 预览失败时的**只读同内容回退**（2026-12-13 小白实测 P0）。
+ *
+ * 场景：索引是派生数据，扁平化后整理/移动会让旧虚拟路径的行悬空；文件本体往往
+ * 还在同一项目的别的路径下。这里只在**同一项目**内找「同名 + 非目录 + 非回收站 +
+ * 原始磁盘字节数完全相等」的活条目，且**必须恰好一个候选**才回退。
+ *
+ * 为什么这么严：
+ *   · 跨项目 = 越权风险；跨名 = 把另一个文件当成原文件（语义错误）；
+ *   · 「大小相近 / ±36」是猜存在，蓝图 3-C 明令禁止；
+ *   · 多个同名同大小的候选有歧义 → 宁可说「预览暂不可用」也不猜。
+ *
+ * 安全：候选同样过文件级 ACL（view）。根目录可见、子目录被 deny 时不得从副本泄露。
+ * 副作用：**零写入**。不建索引行、不搬字节、不改任何状态。
+ */
+async function findTwinPreview(
+  ctx: Context,
+  privhub: PrivHubLike,
+  u: PrivHubUser,
+  project: string,
+  failedPath: string,
+): Promise<{ data: string; type: string; size?: number; limit?: number; virtualPath: string } | null> {
+  const fi = getSvc<FileIndexLike>(ctx, 'fileindex')
+  /* 没有主索引就无从找副本（单卷老部署）：直接走中性文案。 */
+  const index = fi ?? null
+  if (!index || typeof index.listDirItems !== 'function') return null
+  const targetName = String(failedPath ?? '').split('/').pop() ?? ''
+  if (targetName === '') return null
+  /* 目标行在索引里记录的**原始磁盘字节数**。
+   * 注意：老条目的 `size` 记的是磁盘原始大小（密文含 36 字节头），而新条目的 `size`
+   * 是明文大小。两者语义不统一，所以回退匹配一律按**候选在磁盘上的实际字节数**比，
+   * 不拿索引 `size` 互比（实测：悬空行 4380 vs 归档副本索引 4344，差 36 会漏配）。 */
+  let wantSize: number | null = null
+  try {
+    const self = typeof index.getByPath === 'function' ? index.getByPath(project, failedPath) as FileIndexEntry | null : null
+    if (self && typeof self.size === 'number' && Number.isFinite(self.size)) wantSize = self.size
+  } catch { /* 索引异常 → 放弃回退 */ }
+  if (wantSize === null) return null
+
+  /* 递归收集同项目内全部「活条目」（listDirItems 只给直接子项，这里按目录树自走）。
+   * 目录层级不深，且只在预览失败这一条冷路径上发生，不进热路径。 */
+  const candidates: Array<{ virtualPath: string; dir: string; entry: FileIndexEntry }> = []
+  const seen = new Set<string>()
+  const walk = async (dir: string): Promise<void> => {
+    if (seen.has(dir)) return
+    seen.add(dir)
+    let items: ReadonlyArray<{ name?: unknown; isDir?: unknown }> = []
+    try { items = index.listDirItems(project, dir) } catch { return }
+    for (const it of items) {
+      const nm = typeof it.name === 'string' ? it.name : ''
+      if (nm === '' || nm.startsWith('.')) continue
+      const vp = dir === '' ? nm : dir + '/' + nm
+      if (it.isDir === true) { await walk(vp); continue }
+      if (nm !== targetName) continue
+      let entry: FileIndexEntry | null = null
+      try { entry = typeof index.getByPath === 'function' ? index.getByPath(project, vp) as FileIndexEntry | null : null } catch { entry = null }
+      if (!entry || entry.trashed === true) continue
+      /* 按候选在磁盘上的**实际字节数**与目标行的原始磁盘字节数比 —— 不用索引 `size` 互比
+       * （老条目记密文大小、新条目记明文大小，差 36 会漏配；实测三个样本全踩中）。 */
+      let diskSize: number | null = null
+      try {
+        const abs = await privhub.resolveReal(project, vp)
+        if (!abs) continue
+        const st = await stat(abs)
+        if (st.isDirectory()) continue
+        diskSize = st.size
+      } catch { continue }
+      if (diskSize !== wantSize) continue
+      const parentDir = vp.includes('/') ? vp.slice(0, vp.lastIndexOf('/')) : ''
+      candidates.push({ virtualPath: vp, dir: parentDir, entry })
+      /* 两个以上候选就有歧义，提前收工（不必扫完）。 */
+      if (candidates.length > 1) return
+    }
+  }
+  await walk('')
+  if (candidates.length !== 1) return null
+  const pick = candidates[0]!
+
+  /* 文件级 ACL：候选目录必须对该用户可读，否则不得用副本作答。 */
+  try {
+    const acl = getSvc<{ can?: (u: PrivHubUser, action: string, project: string, rel?: string) => { allow?: boolean } | undefined }>(ctx, 'acl')
+    const d = acl?.can?.(u, 'view', project, pick.dir)
+    if (d && d.allow === false) return null
+  } catch { /* ACL 未就绪：与其它只读面同口径（未命中规则即放行） */ }
+
+  let r: { data: string; type: string; size?: number; limit?: number } | null = null
+  try { r = await privhub.readFileForPreview(project, pick.virtualPath) } catch { r = null }
+  if (!r) return null
+  return { ...r, virtualPath: pick.virtualPath }
 }
 
 /* ============ HTTP Range / MIME（就地实现，零相对 import） ============ */

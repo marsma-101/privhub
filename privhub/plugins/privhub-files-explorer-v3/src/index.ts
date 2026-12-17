@@ -193,6 +193,11 @@ class G1Orchestrator {
     if (!this.ledger || !jobId) return
     try { await this.ledger.jobAtom(jobId, { action, target, status, detail: detail ?? '' }) } catch { /* 忽略 */ }
   }
+  /** I4 jobClose：成功/失败都收口，终态原子落定（供蓝绿"排空在途写入"判断）。判空吞错不阻断业务。 */
+  async jobClose(jobId: string, status: 'done' | 'failed', error?: string): Promise<void> {
+    if (!jobId || !this.ledger?.jobClose) return
+    try { await this.ledger.jobClose(jobId, { status, ...(error ? { error } : {}) }) } catch { /* 审计不阻断 */ }
+  }
 
   /** I5 广播。 */
   emit(type: string, payload: unknown): void {
@@ -210,15 +215,22 @@ class G1Orchestrator {
     if (!this.check(u, 'upload', project, path)) return { ok: false, code: 'E_FORBIDDEN', error: '无上传权限' }
     if (!this.files) return this.noJ2()
     const jobId = await this.jobOpen(u.username, 'g1:upload', project + '/' + path)
+    let succeeded = false
+    let failErr = ''
     try {
       const r = await this.files.create({ bytes, md5, logicalPath: path, project, actor: u.username })
+      succeeded = r.ok === true
+      failErr = r.ok ? '' : String(r.error ?? r.code ?? 'J2.create 失败')
       await this.jobAtom(jobId, 'g1:uploaded', r.value?.snowflake_id ?? path, r.ok ? 'ok' : 'fail', r.ok ? JSON.stringify({ dedup: !!r.value?.dedup }) : r.error)
       await this.entry(u.username, 'g1:file:created', r.value?.snowflake_id ?? project + '/' + path, JSON.stringify({ project, path, size: bytes.length, dedup: !!r.value?.dedup }))
       if (r.ok) this.emit('file:uploaded', { project, path, snowflake_id: r.value?.snowflake_id, actor: u.username })
       return r
     } catch (e) {
-      await this.jobAtom(jobId, 'g1:upload', path, 'fail', String(e))
+      failErr = String(e)
+      await this.jobAtom(jobId, 'g1:upload', path, 'fail', failErr)
       return { ok: false, code: 'E_WRITE', error: '上传失败：' + (e instanceof Error ? e.message : String(e)) }
+    } finally {
+      await this.jobClose(jobId, succeeded ? 'done' : 'failed', succeeded ? undefined : failErr)
     }
   }
 
@@ -235,15 +247,22 @@ class G1Orchestrator {
   async chunkFinish(u: User, sessionId: string, md5?: string): Promise<J2Result> {
     if (!this.files) return this.noJ2()
     const jobId = await this.jobOpen(u.username, 'g1:chunk-upload', sessionId)
+    let succeeded = false
+    let failErr = ''
     try {
       const r = await this.files.chunkFinish({ sessionId, user: u.username, actor: u.username, md5 })
+      succeeded = r.ok === true
+      failErr = r.ok ? '' : String(r.error ?? r.code ?? 'J2.chunkFinish 失败')
       await this.jobAtom(jobId, 'g1:chunk-finished', r.value?.snowflake_id ?? sessionId, r.ok ? 'ok' : 'fail', r.ok ? '' : r.error)
       await this.entry(u.username, 'g1:file:created', r.value?.snowflake_id ?? sessionId, JSON.stringify({ sessionId, dedup: !!r.value?.dedup }))
       if (r.ok) this.emit('file:uploaded', { snowflake_id: r.value?.snowflake_id, actor: u.username })
       return r
     } catch (e) {
-      await this.jobAtom(jobId, 'g1:chunk-upload', sessionId, 'fail', String(e))
+      failErr = String(e)
+      await this.jobAtom(jobId, 'g1:chunk-upload', sessionId, 'fail', failErr)
       return { ok: false, code: 'E_WRITE', error: '合并失败：' + (e instanceof Error ? e.message : String(e)) }
+    } finally {
+      await this.jobClose(jobId, succeeded ? 'done' : 'failed', succeeded ? undefined : failErr)
     }
   }
 
@@ -259,15 +278,22 @@ class G1Orchestrator {
     if (!this.check(u, 'delete', project, path)) return { ok: false, code: 'E_FORBIDDEN', error: '无删除权限' }
     if (!this.files) return this.noJ2()
     const jobId = await this.jobOpen(u.username, 'g1:delete', id)
+    let succeeded = false
+    let failErr = ''
     try {
       const r = await this.files.delete(id, u.username)
+      succeeded = r.ok === true
+      failErr = r.ok ? '' : String(r.error ?? r.code ?? 'J2.delete 失败')
       await this.jobAtom(jobId, 'g1:deleted', id, r.ok ? 'ok' : 'fail', r.ok ? '' : r.error)
       await this.entry(u.username, 'g1:file:deleted', id, JSON.stringify({ project, path }))
       if (r.ok) this.emit('file:deleted', { id, project, path, actor: u.username })
       return r
     } catch (e) {
-      await this.jobAtom(jobId, 'g1:delete', id, 'fail', String(e))
+      failErr = String(e)
+      await this.jobAtom(jobId, 'g1:delete', id, 'fail', failErr)
       return { ok: false, code: 'E_FAIL', error: '删除失败：' + (e instanceof Error ? e.message : String(e)) }
+    } finally {
+      await this.jobClose(jobId, succeeded ? 'done' : 'failed', succeeded ? undefined : failErr)
     }
   }
 
@@ -470,14 +496,27 @@ export function apply(ctx: Context): void {
     if (!orch.check(u, 'edit', q.get('project') ?? '')) return json(res, 403, { ok: false, error: '无编辑权限' })
     if (!files) return okOrErr(res, { ok: false, code: 'E_NOT_READY', error: 'J2 未就绪' })
     const jobId = await orch.jobOpen(u.username, 'g1:save', q.get('id') ?? '')
-    const r = await files.save({
-      id: q.get('id') ?? '', bytes: await readBodyBytes(req),
-      expectedUpdatedAt: q.get('expectedUpdatedAt') === null ? undefined : Number(q.get('expectedUpdatedAt')), actor: u.username,
-    })
-    await orch.jobAtom(jobId, 'g1:saved', r.value?.snowflake_id ?? (q.get('id') ?? ''), r.ok ? 'ok' : 'fail', r.ok ? '' : r.error)
-    await orch.entry(u.username, 'g1:file:saved', r.value?.snowflake_id ?? (q.get('id') ?? ''), JSON.stringify({ project: q.get('project'), expectedUpdatedAt: q.get('expectedUpdatedAt') }))
-    if (r.ok) orch.emit('file:saved', { id: r.value?.snowflake_id, actor: u.username })
-    okOrErr(res, r)
+    let r
+    let succeeded = false
+    let failErr = ''
+    try {
+      r = await files.save({
+        id: q.get('id') ?? '', bytes: await readBodyBytes(req),
+        expectedUpdatedAt: q.get('expectedUpdatedAt') === null ? undefined : Number(q.get('expectedUpdatedAt')), actor: u.username,
+      })
+      succeeded = r.ok === true
+      failErr = r.ok ? '' : String(r.error ?? r.code ?? 'J2.save 失败')
+      await orch.jobAtom(jobId, 'g1:saved', r.value?.snowflake_id ?? (q.get('id') ?? ''), r.ok ? 'ok' : 'fail', r.ok ? '' : r.error)
+      await orch.entry(u.username, 'g1:file:saved', r.value?.snowflake_id ?? (q.get('id') ?? ''), JSON.stringify({ project: q.get('project'), expectedUpdatedAt: q.get('expectedUpdatedAt') }))
+      if (r.ok) orch.emit('file:saved', { id: r.value?.snowflake_id, actor: u.username })
+    } catch (e) {
+      failErr = String(e)
+      throw e // 保持原有异常传播语义不变；finally 只负责 job 收口
+    } finally {
+      /* 收口在响应之前完成：response 返回即 job 已终态，蓝绿排空判断可信。 */
+      await orch.jobClose(jobId, succeeded ? 'done' : 'failed', succeeded ? undefined : failErr)
+    }
+    okOrErr(res, r) // 响应体/状态与改动前逐字一致，仅在 job 收口后发送
   }, 'g1-save')
 
   /* ---- 单文件形态查询：I1 → I2(view) → 索引 ----

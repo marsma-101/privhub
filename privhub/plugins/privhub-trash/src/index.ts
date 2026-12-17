@@ -114,6 +114,8 @@ interface TrashRecordLike {
   relPath: string
   name: string
   isDir: boolean
+  /** 这条记录是「整个项目被删」（而非项目里的某个文件/文件夹）。前端据此渲染 📦 图标与「项目本身」。 */
+  isProject?: boolean
   deletedBy: string
   deletedAt: number
 }
@@ -192,9 +194,14 @@ export function apply(ctx: Context, config: Config): void {
     const dir = from.includes('/') ? from.slice(0, from.lastIndexOf('/')) : ''
     const at = typeof e.trashedAt === 'number' && Number.isFinite(e.trashedAt) ? e.trashedAt
       : (typeof e.deleted_at === 'number' && Number.isFinite(e.deleted_at) ? e.deleted_at : 0)
+    /* 「整个项目被删」= 目录条目且虚拟路径为空（项目根目录本身）。
+     * 注意：项目根下的普通文件 virtualPath 也可能是 ''（如 'G7FIX_验证.txt'），
+     * 所以**不能**用 relPath==='' 判断「整个项目」—— 那是本次 P2-2 的根因之一。 */
+    const isProject = e.isDir === true && str(e.virtualPath) === ''
     return {
       id, fileId: id, project, relPath: dir, name,
       isDir: e.isDir === true,
+      ...(isProject ? { isProject: true } : {}),
       deletedBy: str(e.trashedBy),
       deletedAt: at,
     }
@@ -250,7 +257,11 @@ export function apply(ctx: Context, config: Config): void {
     const list = await svc.loadTrash()
     let filtered = isManagerRole(u.role) ? list : list.filter((r) => r.deletedBy === u.username)
     if (projectParam !== '') {
-      filtered = filtered.filter((r) => r.project === projectParam || r.relPath === '')
+      /* 只按项目过滤。此前多带一个 `|| r.relPath === ''`，本意是「整个项目被删」，
+       * 但项目根下普通文件的 relPath 也是 '' —— 会把别的项目根目录的已删文件串进来
+       * （实测 dsh-tag-memory 回收站里冒出 15 条 privhub 的文件）。整个项目被删的记录
+       * project 本身就是该项目，已被 `r.project === projectParam` 覆盖。 */
+      filtered = filtered.filter((r) => r.project === projectParam)
     }
     filtered = filtered.filter((r) => {
       const d = ctx.acl.can(u, 'view', r.project, r.relPath ?? '')

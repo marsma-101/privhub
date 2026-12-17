@@ -145,8 +145,12 @@ const AuditPanel = {
     await this.load()
     const pr = await api('/privhub/api/projects')
     if (pr.ok) this.projects = pr.projects
-    // 10s 轮询实时刷新（组件卸载时清除，零残留）
-    this._timer = setInterval(() => { void this.refresh() }, 10000)
+    /* 2026-12-09 止血（蓝图前端篇 6.1「轮询只看前台」）：10 秒 → 30 秒，
+     * 且页面不可见时不轮询（切走/最小化时停手）。组件卸载时清除，零残留。 */
+    this._timer = setInterval(() => {
+      if (document.visibilityState !== 'visible') return
+      void this.refresh()
+    }, 30000)
   },
   beforeUnmount() { if (this._timer) clearInterval(this._timer) },
   template: `

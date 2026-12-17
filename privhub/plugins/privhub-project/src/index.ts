@@ -452,7 +452,10 @@ export class ProjectService {
   async trashList(user: UserLike, project?: string): Promise<TrashRecord[]> {
     const list = await this.loadTrash()
     let out = isManager(user.role ?? '') ? list : list.filter((r) => r.deletedBy === user.username)
-    if (project) out = out.filter((r) => r.project === project || r.relPath === '')
+    /* 只按项目过滤：整个项目被删的记录 project 就是该项目，已被 `r.project === project`
+     * 覆盖；不再带 `|| r.relPath === ''`（项目根下普通文件的 relPath 也是 ''，
+     * 会把别的项目根目录的已删文件串进来）。 */
+    if (project) out = out.filter((r) => r.project === project)
     return out
   }
 

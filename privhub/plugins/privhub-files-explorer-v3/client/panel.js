@@ -933,6 +933,9 @@ const PanelV3 = {
           <!-- 大文件只读说明（content.js 判定后给出；不弹窗、不加按钮、不改布局，
                只是内容区顶部一行克制的话，滚走即不可见） -->
           <div v-if="content.readonlyHint" class="v3-readonly-hint">{{ content.readonlyHint }}</div>
+          <!-- 同内容回退说明（2026-12-13 P0）：原位置读取不到、后端用了同项目内的同内容副本。
+               只一行中性说明，不拦编辑、不改布局；没有回退时这块不渲染，界面一字未变。 -->
+          <div v-if="content.twinNote" class="v3-readonly-hint">{{ content.twinNote }}</div>
           <div v-if="content.state === 'loading'" class="v3-loading">正在加载…</div>
           <div v-else-if="content.state === 'error'" class="v3-loading">{{ content.error }}</div>
           <!-- ref="mdRoot"：这个节点就是「md 渲染根」，宿主在渲染完成后经 bus v3:md-root

@@ -28,7 +28,12 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const MIME_MAP_PATH = join(HERE, '..', '..', '..', 'runtime', 'mime-map.json')
+/* 与 nginx-types.ts 同源：稳定层优先。蓝绿下 PRIVHUB_HOME 指向含 runtime/ 的稳定层，
+ * 而模块相对路径上溯三级只到 release 槽（release 从不带 runtime/）。直连 / --spawn
+ * 下无该变量，回退到模块相对路径。 */
+const MIME_MAP_PATH = process.env.PRIVHUB_HOME?.trim()
+  ? join(process.env.PRIVHUB_HOME.trim(), 'runtime', 'mime-map.json')
+  : join(HERE, '..', '..', '..', 'runtime', 'mime-map.json')
 
 function readMimeTable(): Record<string, string> {
   try {

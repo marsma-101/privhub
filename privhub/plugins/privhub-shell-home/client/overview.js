@@ -169,10 +169,10 @@ const Overview = {
         const r = await api(url)
         if (asked !== this.q.trim()) return   // 已被更新的输入取代，丢弃这次回包
         if (r && r.ok) this.ov = r
-        else this.err = (r && r.error) || '项目总览读取失败'
+        else this.err = (r && r.error) || '全局总览读取失败'
       } catch (e) {
         if (asked !== this.q.trim()) return
-        this.err = (e && e.message) || '项目总览读取失败'
+        this.err = (e && e.message) || '全局总览读取失败'
       } finally {
         if (asked === this.q.trim()) this.loading = false
       }
@@ -257,7 +257,7 @@ const Overview = {
   template: `
     <section class="ov-root">
       <div class="ov-head">
-        <span class="big">项目总览</span>
+        <span class="big">全局总览</span>
         <span class="sub" v-if="userName">{{ userName }} · 只统计你有权访问的项目</span>
         <span class="acts">
           <button class="btn" style="width:auto" :disabled="loading" @click="load">{{ loading ? '刷新中…' : '刷新' }}</button>

@@ -36,10 +36,13 @@ const TrashView = {
   data() { return { nav, renameFor: null, renameValue: '', renameBusy: false, renameError: '' } },
   computed: {
     isAdmin() { return !!(window.PrivHub && window.PrivHub.isManager && window.PrivHub.isManager()) },
-    // 项目上下文：只显示当前项目内的回收条目（整个项目删除的条目视为该项目）
+    // 项目上下文：只显示当前项目内的回收条目。
+    // 「整个项目被删」的条目 project 就是当前项目，已被 `t.project === nav.project` 覆盖；
+    // 不再带 `|| t.relPath === ''`（项目根下普通文件的 relPath 也是 ''，会把别的项目的
+    // 已删文件串进来 —— 实测 dsh-tag-memory 里冒出 15 条 privhub 的文件）。
     shown() {
       if (!this.nav.project) return []
-      return this.nav.trashList.filter((t) => t.project === this.nav.project || t.relPath === '')
+      return this.nav.trashList.filter((t) => t.project === this.nav.project)
     },
   },
   methods: {
@@ -98,14 +101,14 @@ const TrashView = {
     async purge(t) { await nav.purgeTrash(t) },
     async clean() { await nav.cleanExpiredTrash() },
     /* 角标口径与骨架 loadTrash 保持一致：
-     * 已选项目 → 该项目条目数（含整项目删除的条目）；未选项目 → 全部可见条目数。
-     * 两处必须用同一规则，否则切换项目时角标会互相覆盖。 */
+     * 已选项目 → 该项目条目数（整个项目被删的条目 project 就是该项目，天然计入）；
+     * 未选项目 → 全部可见条目数。两处必须用同一规则，否则切换项目时角标会互相覆盖。 */
     updateBadge() {
       if (!window.PrivHub.badges) return
       const cur = this.nav.project
       const list = this.nav.trashList || []
       window.PrivHub.badges.trash = cur
-        ? list.filter((t) => t.project === cur || t.relPath === '').length
+        ? list.filter((t) => t.project === cur).length
         : list.length
     },
   },
@@ -148,8 +151,8 @@ const TrashView = {
           </div>
           <template v-for="t in shown" :key="t.id">
             <div class="file-table-row" style="grid-template-columns:1fr 110px 130px 140px 170px;cursor:default">
-              <span class="col-name" :title="t.relPath === '' ? '整个项目' : ('原路径：' + (t.relPath || '项目根目录'))"><span class="tico">{{ t.relPath === '' ? '📦' : (t.isDir ? '📁' : '📄') }}</span>{{ t.name }}</span>
-              <span class="col-size">{{ t.relPath === '' ? '（项目本身）' : t.project }}</span>
+              <span class="col-name" :title="t.isProject ? '整个项目' : ('原路径：' + (t.relPath || '项目根目录'))"><span class="tico">{{ t.isProject ? '📦' : (t.isDir ? '📁' : '📄') }}</span>{{ t.name }}</span>
+              <span class="col-size">{{ t.isProject ? '（项目本身）' : t.project }}</span>
               <span class="col-type">{{ t.deletedBy }}</span>
               <span class="col-time">{{ nav.fmtTime(t.deletedAt) }}</span>
               <span>

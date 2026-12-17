@@ -51,13 +51,14 @@ interface BuildState {
   computed: number
   skipped: number
   failed: number
+  missing: number          // 物理文件缺失（悬空条目）：正常跳过口径，不算异常
   lastError: string
 }
 
 function emptyBuild(): BuildState {
   return {
     building: false, startedAt: 0, finishedAt: 0,
-    total: 0, done: 0, computed: 0, skipped: 0, failed: 0, lastError: '',
+    total: 0, done: 0, computed: 0, skipped: 0, failed: 0, missing: 0, lastError: '',
   }
 }
 
@@ -65,18 +66,25 @@ export function registerIndexAdminRoutes(ctx: Context, svc: FileIndexService): v
   const privhub = ctx.privhub
   const build: BuildState = emptyBuild()
 
-  const guard = (req: IncomingMessage, res: ServerResponse, method: 'GET' | 'POST'): boolean => {
+  /** 校验通过返回用户（供审计记账取 actor），失败已写好响应并返回 null。 */
+  const guard = (req: IncomingMessage, res: ServerResponse, method: 'GET' | 'POST'): ReturnType<typeof privhub.requireUser> => {
     const u = privhub.requireUser(req, res)
-    if (!u) return false
+    if (!u) return null
     if (!roleAtLeast(u.role, 'system_admin')) {
       json(res, 403, { ok: false, error: '仅系统管理员可管理索引' })
-      return false
+      return null
     }
     if ((req.method ?? 'GET').toUpperCase() !== method) {
       json(res, 405, { ok: false, error: 'method not allowed' })
-      return false
+      return null
     }
-    return true
+    return u
+  }
+
+  /** I4 账本惰性探针（与 index-api.ts:549 同款；fileindex 的 inject 不含 ledger，别加 inject）。 */
+  const ledgerOf = (): { entry(e: { actor?: string; action: string; target?: string; detail?: string }): Promise<unknown> } | null => {
+    const r = (ctx as unknown as { reflect?: { get?: (k: string, d?: unknown) => unknown } }).reflect
+    return (r?.get?.('ledger', false) ?? r?.get?.('audit', false) ?? null) as never
   }
 
   const cryptoOf = (): CryptoLike | null => {
@@ -101,7 +109,13 @@ export function registerIndexAdminRoutes(ctx: Context, svc: FileIndexService): v
 
   /* ---------------- 建表（202 异步） ---------------- */
 
-  const runBuild = (): void => {
+  /** ENOENT（物理字节不在盘上）= 悬空条目，属正常跳过口径，不算建表异常。 */
+  const isMissing = (err: unknown): boolean => {
+    const code = (err as { code?: string } | null)?.code
+    return code === 'ENOENT' || /ENOENT/.test(msgOf(err))
+  }
+
+  const runBuild = (actor: string): void => {
     void (async () => {
       try {
         /* 待命槽不跑后台写任务（蓝绿纪律：与 storeinfo/storeops 同口径）。 */
@@ -121,13 +135,17 @@ export function registerIndexAdminRoutes(ctx: Context, svc: FileIndexService): v
           const existing = (e.contentHash ?? e.sha256 ?? '').trim().toLowerCase()
           if (/^[0-9a-f]{64}$/.test(existing)) { build.skipped++; continue }
           const abs = svc.resolvePhysical(e)
-          if (!abs) { build.failed++; continue }
+          /* 解析不到物理路径 = 悬空条目，按缺失跳过（管理员可见 missing 汇总）。 */
+          if (!abs) { build.missing++; continue }
           try {
             const bytes = await storage.readBuffer(abs) // 透明解密，明文哈希口径
             const h = await hashOf(bytes)
             svc.setContentHash(e.id, h)
             build.computed++
           } catch (err) {
+            /* 物理字节不在盘上（老布局/悬空）→ 缺失跳过，不写 lastError、不弹异常框。
+             * 不在这里补老布局回退：那会改变哈希口径，属更大改动。 */
+            if (isMissing(err)) { build.missing++; continue }
             build.failed++
             if (!build.lastError) build.lastError = e.project + '/' + e.virtualPath + '：' + msgOf(err)
           }
@@ -138,21 +156,38 @@ export function registerIndexAdminRoutes(ctx: Context, svc: FileIndexService): v
         svc.hashSidecar.replaceAll(snap, Date.now())
         await svc.hashSidecar.flush()
         build.finishedAt = Date.now()
+        /* 管理员可见性：运维操作的进度与结果必须让管理员看到（不静默、不黑盒）。
+         * 落盘后写一条审计流水；记账失败不影响建表主流程。 */
+        const ledger = ledgerOf()
+        if (ledger) {
+          try {
+            await ledger.entry({
+              actor, action: 'index:hash-build', target: 'all',
+              detail: JSON.stringify({
+                total: build.total, computed: build.computed, skipped: build.skipped,
+                failed: build.failed, missing: build.missing, lastError: build.lastError,
+              }),
+            })
+          } catch { /* 记账失败不阻断业务（与 index-api.ts:129 同口径） */ }
+        }
       } catch (e) {
         build.lastError = '建表异常：' + msgOf(e)
       } finally {
+        /* 无论成功/异常，任务态必须收尾：building=false 让前端轮询能终止并显示汇总，
+         * 后续建表请求也不会被永久 409 挡住。 */
         build.building = false
       }
     })()
   }
 
   privhub.route('/privhub/api/index/hash/build', async (req, res) => {
-    if (!guard(req, res, 'POST')) return
+    const u = guard(req, res, 'POST')
+    if (!u) return
     if (build.building) { json(res, 409, { ok: false, error: '已有建表任务在进行中', ...build }); return }
     Object.assign(build, emptyBuild())
     build.building = true
     build.startedAt = Date.now()
-    runBuild()
+    runBuild(String(u.username ?? u.id ?? 'system'))
     json(res, 202, { ok: true, started: true, building: true, total: build.total })
   }, 'index-hash-build')
 
@@ -160,6 +195,11 @@ export function registerIndexAdminRoutes(ctx: Context, svc: FileIndexService): v
     if (!guard(req, res, 'GET')) return
     const stats = svc.hashTableStats()
     const info = svc.hashSidecar.info()
+    const { total, done, computed, skipped, failed, missing } = build
+    /* 完成后的汇总文案：缺失/失败如实计入，但只有真实异常才标 error。 */
+    const summary = build.finishedAt && !build.building
+      ? `建表完成：新算 ${computed} · 跳过 ${skipped} · 缺失跳过 ${missing} · 失败 ${failed}`
+      : ''
     json(res, 200, {
       ok: true,
       building: build.building,
@@ -167,7 +207,8 @@ export function registerIndexAdminRoutes(ctx: Context, svc: FileIndexService): v
       entries: stats.entries,
       builtAt: info.builtAt || build.finishedAt || 0,
       corrupt: info.corrupt,
-      progress: { done: build.done, total: build.total, computed: build.computed, skipped: build.skipped, failed: build.failed },
+      progress: { done, total, computed, skipped, failed, missing },
+      summary,
       lastError: build.lastError || null,
     })
   }, 'index-hash-status')

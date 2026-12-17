@@ -298,8 +298,10 @@ export function apply(ctx: Context): void {
     const pathParam = String(url.searchParams.get('path') ?? '')
     const featureParam = String(url.searchParams.get('feature') ?? '').trim()
 
-    /* 总览层：未进项目，只回单段「总览」。 */
-    const crumbs: Crumb[] = [{ level: 'overview', name: '总览', route: '/overview' }]
+    /* 总览层：未进项目，只回单段「全局总览」。
+     * 2026-12-13（小白实测 P2）：全局层统一叫「全局总览」，与 rail / 位置链 / 首页标题一致，
+     * 不再出现第三个「总览」。 */
+    const crumbs: Crumb[] = [{ level: 'overview', name: '全局总览', route: '/overview' }]
     if (project === '') { json(res, 200, crumbs); return }
 
     /* I2 判权：文件级 view 命中拒绝规则即 403（项目级归属由 J3.list 保证）。 */

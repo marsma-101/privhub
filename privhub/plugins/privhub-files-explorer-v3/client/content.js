@@ -172,15 +172,19 @@ async function loadContent(key) {
     }
     const r = await api('/privhub/api/preview?project=' + encodeURIComponent(tab.project) + '&path=' + encodeURIComponent(tab.path))
     if (r.ok) {
+      /* 只读同内容回退（2026-12-13 P0）：后端在原路径读不到时，可能在同项目内找到
+       * 同内容副本作答（via='twin'）。这不是错误，但要让使用者知道「看的不是原位置那一份」，
+       * 否则改名/移动后的人会困惑内容从哪来。只加一行中性说明，不改渲染与编辑行为。 */
+      const twinNote = r.via === 'twin' && typeof r.note === 'string' ? r.note : ''
       if (r.type === 'text') {
         const raw = r.data || ''
         if (tab.kind === 'md') {
-          store.content = { key, state: 'ready', markdown: raw }
+          store.content = { key, state: 'ready', markdown: raw, twinNote }
         } else {
           /* 结构化子模式（表格 / 美化 JSON）：只影响这一分支【怎么画】。
            * `structuredView` 解析不出来就回 null ⇒ 渲染走原来的 `<pre>`，与改动前逐字一致；
            * `content.text` 仍是**原文**（不改写），子模式结果另放 `structured`，互不污染。 */
-          store.content = { key, state: 'ready', text: raw, structured: structuredView(tab.name, raw) }
+          store.content = { key, state: 'ready', text: raw, structured: structuredView(tab.name, raw), twinNote }
         }
         /* md / txt 等文本文件：打开即进入内嵌编辑（edit-md 监听，VS Code/Trae 式）。
          * 体积闸：超过 AUTO_EDIT_MAX_BYTES 的文件【不】自动进编辑态 —— 自动编辑会
@@ -191,13 +195,17 @@ async function loadContent(key) {
         const readonlyHint = bytes > AUTO_EDIT_MAX_BYTES
           ? '文件较大（' + fmtSize(bytes) + '），已以只读方式打开；需要编辑请先在文件列表里右键该文件，选「⬇ 下载」后用本地编辑器打开'
           : ''
-        if (!readonlyHint) {
+        /* 同内容回退（via='twin'）时**不自动进编辑**：编辑器保存会写回「原路径」，
+         * 而原路径此刻读不到 —— 一旦保存就会在悬空行上再写一份，语义更乱。
+         * 这里给一句中性说明并保持只读，编辑仍可经「下载」后在本地做（与只读闸同一出路）。 */
+        const twinReadonly = twinNote !== '' && readonlyHint === ''
+        if (!readonlyHint && !twinReadonly) {
           bus.emit('md:auto-edit', { entry: { name: tab.name, isDir: false }, project: tab.project, path: tab.path.includes('/') ? tab.path.slice(0, tab.path.lastIndexOf('/')) : '' })
         }
         /* 把实际字节数与「是否已自动进编辑」带进 state：
          * 面板据此显示只读说明；后续若要在别处（详情面板等）复用，也读同一处事实。 */
         store.content.size = bytes
-        store.content.autoEdit = !readonlyHint
+        store.content.autoEdit = !readonlyHint && !twinReadonly
         store.content.readonlyHint = readonlyHint
       } else if (r.type === 'image') store.content = { key, state: 'ready', ...contentUrls(tab.project, tab.path, tab.id, tab.name) }
       else if (r.type === 'pdf') store.content = { key, state: 'ready', ...contentUrls(tab.project, tab.path, tab.id, tab.name) }

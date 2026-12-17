@@ -1429,6 +1429,16 @@
     const PROJECT_LANDING = ['files', 'dashboard', 'taskboard']   // 文件 → 项目看板 → 任务看板（2026-11-13：进项目先看见文件）
     /* loadTrash 的 in-flight 去重句柄（非响应式：只是「同一帧别发两次」的锁）。 */
     let trashInflight = null
+    /* 回收站角标口径（2026-12-13 P2-2）：已选项目 → 该项目条目数；未选 → 全部。
+     * 抽成一处，让「列表刷新」与「切换项目」用同一规则；此前切项目的重算挂在
+     * trash-ui 组件的 watch 上，组件没挂载（没打开回收站）时角标停在登录时的全局数，
+     * 与页内「当前项目：X（N 项）」对不上（实测角标 20 vs 列表 15）。 */
+    function syncTrashBadge() {
+      if (!window.PrivHub.badges) return
+      const cur = nav.project
+      const list = nav.trashList || []
+      window.PrivHub.badges.trash = cur ? list.filter((t) => t.project === cur).length : list.length
+    }
     const nav = reactive({
       project: null,          // 当前项目名（null = 欢迎页）
       path: '',               // 项目内相对路径
@@ -1829,12 +1839,7 @@
           if (r.ok) {
             nav.trashList = r.trash
             // 角标需在列表刷新后同步（回收站视图未挂载时也要更新，例如登录后首次加载）
-            if (window.PrivHub.badges) {
-              const cur = nav.project
-              window.PrivHub.badges.trash = cur
-                ? r.trash.filter((t) => t.project === cur || t.relPath === '').length
-                : r.trash.length
-            }
+            syncTrashBadge()
           }
           /* 无论成功失败都算「已尝试加载」：失败时列表为空 + 空态文案，比永久转圈可诊断。 */
           nav.trashLoaded = true
@@ -2229,6 +2234,9 @@
         'nav.inputState'(st) {
           if (st) this.inputValue = st.value || ''
         },
+        /* 2026-12-13 P2-2：切换项目时按当前项目重算回收站角标（不依赖 trash-ui 是否挂载）。
+         * 与 loadTrash / trash-ui 共用 syncTrashBadge，保证角标数 = 页内「当前项目（N 项）」。 */
+        'nav.project'() { syncTrashBadge() },
       },
       methods: {
         /* P2-3：内联输入模态确认/取消 */
@@ -2488,7 +2496,7 @@
           <!-- L0 顶栏（原型）：品牌 · 项目选择 · 当前身份+角色徽标 · 全局偏好（主题等）。
                品牌/身份/偏好是骨架与 user-area 的既有能力，这里换成原型的 .ph-top 视觉。 -->
           <div class="ph-top">
-            <div class="ph-logo" @click="goHome" title="回到项目总览">
+            <div class="ph-logo" @click="goHome" title="回到全局总览">
               <span class="mark">▣</span>PrivHub <small>· 项目驾驶舱</small>
             </div>
             <component v-for="c in slotComps['project-tabs']" :is="c" :key="c.name"></component>

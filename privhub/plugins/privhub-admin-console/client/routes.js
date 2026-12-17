@@ -54,7 +54,7 @@ const ROUTES = [
   { key: 'access/features', label: '功能权限', short: '功能权限', section: 'access', icon: '🔐', view: 'admin-cap', slot: 'admin-cap', entryOf: 'admin-cap', implemented: true, deprecated: true, deprecatedReason: '功能权限开关已停用，后续开放时间以系统内公告为准。',
     hint: '按功能给不同人开不同开关（当前已停用，保留入口仅作兼容）。' },
   { key: 'access/agents', label: '智能体密钥', short: '智能体密钥', section: 'access', icon: '🔌', view: 'agent', slot: 'agent-view', entryOf: 'agent', implemented: true,
-    hint: '给外部程序或 AI 签发「钥匙」，让它不用账号密码也能读文件；可随时作废。' },
+    hint: '智能体密钥管理后续开放，当前暂不可用。' },
 
   /* G16 槽位裁剪：标签 / 模板 / 水印属废弃功能入口（蓝图修订批次1：水印挂点不实现、
    * 模板由知识域承载），第一期从概览卡「直达按钮」里撤下并标记 deprecated；

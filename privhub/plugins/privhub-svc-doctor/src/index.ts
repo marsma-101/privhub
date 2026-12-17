@@ -235,6 +235,12 @@ export class DoctorService {
     const sizeBad: string[] = []
     /** 索引标 pool、字节却在老布局目录里的条目（能正常读，只是没进池）。 */
     const legacyLayout: string[] = []
+    /* 2026-12-13：样本数组只保留前 MAX_SAMPLES 条，**真实总数单独累计**。
+     * 此前 detail 直接写 `missing.length`，而它被截断在 20 —— 实测 262 条悬空却报「有 20 个」，
+     * 管理员会以为只有 20 个问题、修完就干净了。样本仍是前 20 条，总数如实。 */
+    let missingTotal = 0
+    let sizeBadTotal = 0
+    let legacyTotal = 0
     let checked = 0
     for (const e of fi.all() as any[]) {
       if (e.isDir || e.source !== 'pool' || !e.physicalId) continue
@@ -251,9 +257,11 @@ export class DoctorService {
          * 数据丢了，进而点「修复」把好文件从索引里摘掉 —— 那才是真的丢。 */
         const legacyAbs = this.legacyFallbackPath(e)
         if (legacyAbs && existsSync(legacyAbs)) {
+          legacyTotal++
           if (legacyLayout.length < MAX_SAMPLES) legacyLayout.push(`${e.project}/${e.virtualPath}`)
           continue
         }
+        missingTotal++
         if (missing.length < MAX_SAMPLES) missing.push(`${e.project}/${e.virtualPath}`)
         continue
       }
@@ -262,25 +270,28 @@ export class DoctorService {
         /* 索引里的 size 是**明文**大小；密文条目磁盘上会多 36 字节，
          * 所以只在「磁盘比索引小」时判定异常（解密后不可能变小以外的偏差）。 */
         if (st.size < e.size) {
+          sizeBadTotal++
           if (sizeBad.length < MAX_SAMPLES) sizeBad.push(`${e.project}/${e.virtualPath}（索引 ${e.size}，磁盘 ${st.size}）`)
         }
       } catch (e2) {
+        missingTotal++
         if (missing.length < MAX_SAMPLES) missing.push(`${e.project}/${e.virtualPath}（stat 失败：${msgOf(e2)}）`)
       }
     }
-    if (missing.length > 0) {
+    if (missingTotal > 0) {
       return {
         status: 'error',
-        detail: `有 ${missing.length} 个索引条目指向的物理文件已不存在（页面能看见但打开会 404）`,
+        detail: `有 ${missingTotal} 个索引条目指向的物理文件已不存在（页面能看见但打开会 404）`,
         samples: missing,
         fixable: true,
-        advice: '可自动修复：把这些条目从索引里摘除（字节已经不在了，无法恢复）。',
+        advice: '可自动修复：把这些条目从索引里摘除（字节已经不在了，无法恢复）。'
+          + '注意：摘除只是清理索引，不会找回内容；摘除前请先确认这些文件在别处没有副本。',
       } as any
     }
-    if (sizeBad.length > 0) {
+    if (sizeBadTotal > 0) {
       return {
         status: 'warn',
-        detail: `有 ${sizeBad.length} 个文件的磁盘大小小于索引登记值（可能被截断）`,
+        detail: `有 ${sizeBadTotal} 个文件的磁盘大小小于索引登记值（可能被截断）`,
         samples: sizeBad,
         fixable: false,
         advice: '这些文件可能不完整。从备份恢复，或重新上传。',
@@ -288,10 +299,10 @@ export class DoctorService {
     }
     /* 未进池（老布局）：不是错误，但值得提示 —— 用「库搬迁」跑一次即可收敛。
      * 放在 missing 之后判断，所以真的缺失优先报 error（那才需要人管）。 */
-    if (legacyLayout.length > 0) {
+    if (legacyTotal > 0) {
       return {
         status: 'warn',
-        detail: `有 ${legacyLayout.length} 个文件仍在老布局目录里（能正常打开，只是还没进扁平池）`,
+        detail: `有 ${legacyTotal} 个文件仍在老布局目录里（能正常打开，只是还没进扁平池）`,
         samples: legacyLayout,
         fixable: false,
         advice: '这不是数据损坏：文件读路径有回退，内容完好。到「存储 → 🚚 库搬迁」跑一次，'
@@ -339,20 +350,23 @@ export class DoctorService {
       if (e.physicalId) referenced.add(String(e.physicalId))
     }
     const orphans: string[] = []
+    /* 真实孤儿总数单独累计（samples 截断在 MAX_SAMPLES，不能拿它当总数）。 */
+    let orphanTotal = 0
     let bytes = 0
     for (const nm of names) {
       /* `.part` 是迁移/上传的临时文件，启动时会清；这里单独提示。 */
       const id = nm.replace(/\.[^.]*$/, '')
       if (nm.endsWith('.part')) continue
       if (!referenced.has(id)) {
+        orphanTotal++
         if (orphans.length < MAX_SAMPLES) orphans.push(nm)
         try { bytes += statSync(join(pool, nm)).size } catch { /* 竞态下文件可能刚被删 */ }
       }
     }
-    if (orphans.length > 0) {
+    if (orphanTotal > 0) {
       return {
         status: 'warn',
-        detail: `池里有 ${orphans.length} 个文件没有任何索引条目引用（约 ${Math.round(bytes / 1024)} KB 纯占盘）`,
+        detail: `池里有 ${orphanTotal} 个文件没有任何索引条目引用（约 ${Math.round(bytes / 1024)} KB 纯占盘）`,
         samples: orphans,
         fixable: true,
         advice: '可自动修复：删除这些孤儿字节。它们已经不在任何目录里，删掉不影响用户可见内容。',
@@ -462,17 +476,20 @@ export class DoctorService {
     const list = fi.listTrash() as any[]
     if (list.length === 0) return { status: 'ok', detail: '回收站为空', fixable: false } as any
     const broken: string[] = []
+    /* 真实断链总数单独累计（samples 截断在 MAX_SAMPLES）。 */
+    let brokenTotal = 0
     for (const e of list) {
       if (e.isDir) continue
       const abs = typeof fi.resolvePhysical === 'function' ? fi.resolvePhysical(e) : null
       if (!abs || !existsSync(abs)) {
+        brokenTotal++
         if (broken.length < MAX_SAMPLES) broken.push(`${e.project}/${e.virtualPath}`)
       }
     }
-    if (broken.length > 0) {
+    if (brokenTotal > 0) {
       return {
         status: 'warn',
-        detail: `回收站里有 ${broken.length} 个文件已无物理字节（无法恢复，到期会被清掉）`,
+        detail: `回收站里有 ${brokenTotal} 个文件已无物理字节（无法恢复，到期会被清掉）`,
         samples: broken,
         fixable: true,
         advice: '可自动修复：把这些无法恢复的条目从回收站移除。',
@@ -484,8 +501,16 @@ export class DoctorService {
   /** nginx 直读链路：二进制是否就位、当前是否真的在 nginx 后面。 */
   private async checkNginx(): Promise<Omit<CheckResult, 'id' | 'title' | 'fixable' | 'ms'>> {
     const behind = process.env.PRIVHUB_BEHIND_NGINX === '1'
+    const nginxName = process.platform === 'win32' ? 'nginx.exe' : 'nginx'
+    /* 稳定层优先：蓝绿下 codeRoot 指向 release 槽，runtime/ 从不随 release 发布，
+     * 真正的 nginx 在 <PRIVHUB_HOME>/runtime/nginx/（control.mjs:53 用的就是它）。
+     * 优先级：PRIVHUB_NGINX_DIR（让 advice 真正生效）> 稳定层 > codeRoot 回退。 */
+    const home = process.env.PRIVHUB_HOME?.trim()
     const codeRoot = String((this.ctx as any).privhub?.codeRoot ?? process.cwd())
-    const exe = join(codeRoot, 'runtime', 'nginx', process.platform === 'win32' ? 'nginx.exe' : 'nginx')
+    const nginxDir = process.env.PRIVHUB_NGINX_DIR?.trim()
+      || (home ? join(home, 'runtime', 'nginx') : '')
+      || join(codeRoot, 'runtime', 'nginx')
+    const exe = join(nginxDir, nginxName)
     const hasBin = existsSync(exe)
     if (behind && hasBin) {
       return { status: 'ok', detail: 'nginx 已就位且当前运行在它后面（文件由 nginx 直读发送）', fixable: false } as any
@@ -524,11 +549,14 @@ export class DoctorService {
    * 所以正常情况下这里恒为 ok；报错说明有人绕过了生成器或删了表。
    */
   private async checkMimeTypes(): Promise<Omit<CheckResult, 'id' | 'title' | 'fixable' | 'ms'>> {
-    /* ⚠ 路径必须由**本模块自身位置**推出，不能用 ctx.privhub.codeRoot。
-     * 后者是「数据/运行根」，会被 --spawn 测试根、蓝绿槽位目录、
-     * PRIVHUB_ROOT 环境变量改到别处；而 runtime/ 是**代码**，永远跟着源码走。
-     * 踩过：测试根下没有 runtime/mime-map.json，自检于是误报"映射表缺失"。 */
-    const nginxDir = process.env.PRIVHUB_NGINX_DIR?.trim() || join(CODE_ROOT, 'runtime', 'nginx')
+    /* ⚠ 稳定层优先：蓝绿下 PRIVHUB_HOME 是可靠锚点（control.mjs:687 注入每个槽），
+     * runtime/ 从不随 release 发布，所以 release 槽里 join(CODE_ROOT,'runtime') 落空。
+     * 先认 PRIVHUB_NGINX_DIR，再认 <PRIVHUB_HOME>/runtime/nginx，最后才回退到
+     * 本模块相对路径（直连开发模式 / --spawn 测试根下用）。 */
+    const home = process.env.PRIVHUB_HOME?.trim()
+    const nginxDir = process.env.PRIVHUB_NGINX_DIR?.trim()
+      || (home ? join(home, 'runtime', 'nginx') : '')
+      || join(CODE_ROOT, 'runtime', 'nginx')
     const mapFile = MIME_MAP_PATH
     if (!existsSync(mapFile)) {
       return {

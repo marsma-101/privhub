@@ -31,9 +31,11 @@ import { tabOfView } from './ia.js'
 
 const { nav, barItems, AUTH } = window.PrivHub
 
-/** 视图 → 中文名（只用于位置链的末级标签；找不到就退回视图键本身）。 */
+/** 视图 → 中文名（只用于位置链的末级标签；找不到就退回视图键本身）。
+ *  2026-12-13（小白实测 P2）：「总览」一词只指一件事。全局层统一叫「全局总览」，
+ *  与 rail / 面包屑 / 首页标题一致；项目层用项目名、功能层用 tab 名，三层各一个词。 */
 const VIEW_LABELS = {
-  home: '项目总览', me: '我的', admin: '管理控制台', settings: '设置',
+  home: '全局总览', me: '我的', admin: '管理控制台', settings: '设置',
   files: '文件', search: '搜索', favorites: '我的收藏', trash: '回收站',
   dashboard: '项目看板', taskboard: '任务看板', calendar: '任务日历',
   wiki: '知识库', kg: '知识图谱', tags: '标签', template: '新建文档',
@@ -132,10 +134,10 @@ const LayerBar = {
         v-if="hasHome"
         class="ph-tnode" :class="{ root: layer !== 'home', here: layer === 'home' }" type="button"
         :disabled="layer === 'home'"
-        :title="layer === 'home' ? '你在这里：项目总览' : '回到项目总览（整个盘子怎么样）'"
-        aria-label="项目总览"
+        :title="layer === 'home' ? '你在这里：全局总览' : '回到全局总览（所有项目的整体情况）'"
+        aria-label="全局总览"
         @click="goHome"
-      ><span class="ti">📊</span><span class="ell">总览</span></button>
+      ><span class="ti">📊</span><span class="ell">全局总览</span></button>
 
       <!-- 第二层：项目 或 族 -->
       <template v-if="layer === 'project'">

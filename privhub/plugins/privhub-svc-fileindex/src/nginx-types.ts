@@ -47,8 +47,17 @@ const RUNTIME_DIR = join(HERE, '..', '..', '..', 'runtime')
 /** 代码根（`plugins/`、`frontend/`、`runtime/` 的父目录），由本模块位置推出。 */
 export const CODE_ROOT = join(HERE, '..', '..', '..')
 
-/** `runtime/mime-map.json` 的绝对路径。 */
-export const MIME_MAP_PATH = join(RUNTIME_DIR, 'mime-map.json')
+/**
+ * `runtime/mime-map.json` 的绝对路径。
+ *
+ * 稳定层优先：蓝绿下 PRIVHUB_HOME 是可靠锚点（control.mjs:687 注入每个槽），
+ * runtime/ 从不随 release 发布，插件模块上溯三级只会落到空的 release/runtime。
+ * 有 PRIVHUB_HOME 就认 <home>/runtime/mime-map.json；直连开发模式 / --spawn
+ * 下没有该变量，回退到模块相对路径（此时源码与 runtime 确实在一起）。
+ */
+export const MIME_MAP_PATH = process.env.PRIVHUB_HOME?.trim()
+  ? join(process.env.PRIVHUB_HOME.trim(), 'runtime', 'mime-map.json')
+  : join(RUNTIME_DIR, 'mime-map.json')
 
 interface MimeMapFile {
   exts: Record<string, string>

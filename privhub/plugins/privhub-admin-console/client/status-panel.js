@@ -69,8 +69,15 @@ const StatusPanel = {
   },
   mounted() {
     this.load()
-    // 10s 轮询（与审计面板同口径）：任务状态会变，停在一屏静态数字没有意义。
-    this.timer = setInterval(() => { if (!this.busyId) this.load(true) }, 10000)
+    /* 2026-12-09 止血（蓝图前端篇 6.1「轮询只看前台」）：
+     *   ① 10 秒 → 30 秒：任务状态不需要 10 秒粒度，旧频率在生产上等于每 10 秒
+     *      把 68 MB 账本整本解 20 遍（B1 修好后已不痛，但仍是无意义的常驻负载）；
+     *   ② 页面不可见就不轮询：切到别的标签页/最小化时停手，回到前台再补一次。
+     * 两处都是「少做事」而非「改行为」——手动刷新按钮、切页重挂都不受影响。 */
+    this.timer = setInterval(() => {
+      if (document.visibilityState !== 'visible') return
+      if (!this.busyId) this.load(true)
+    }, 30000)
   },
   beforeUnmount() { if (this.timer) { clearInterval(this.timer); this.timer = null } },
   methods: {

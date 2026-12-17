@@ -1370,6 +1370,16 @@ export class StorageService extends Service {
         } catch { /* 卷服务异常 → 维持原解析结果 */ }
       }
     }
+    /* 与 storeops/resolve.ts:81-85 同口径：扫描登记写入的物理路径快照兜底。
+     * 老库条目 physicalId 指向不存在的池名、只有 physicalPath 指对真实字节时，
+     * 上面两路都会落空；读取链必须认这路，否则预检判「可搬移」而读源整批失败。 */
+    if (!physical || !existsSync(physical)) {
+      const snap = (e as { physicalPath?: string }).physicalPath
+      if (snap) {
+        const alt = resolve(snap)
+        if (existsSync(alt)) physical = alt
+      }
+    }
     if (!physical || !existsSync(physical)) {
       throw new Error('J1.store.read 失败：物理路径解析为空或不存在 ' + id)
     }
