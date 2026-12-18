@@ -52,6 +52,10 @@ const MODE_HINT = {
   keep: '保持不变：源是密文就仍密文、源是明文就仍明文，原样字节复制。',
 }
 
+/* 「地址需校正的文件 N 个」的完整解释——只进 ? 图标的悬停/点击，不铺首屏。
+ * 蓝图前端显示篇 rev31「地址需校正」：不说「漂移」、不制造丢文件的恐慌。 */
+const DRIFT_HELP = '有些文件在系统里记的位置，和磁盘上现在的位置对不上了（通常是文件被挪过盘）。这不代表文件丢了——系统仍按记录找得到它们。扫描登记会自动重新校对；校对后仍打不开的，会列在下面「没成」的明细里。'
+
 const StoreOpsPanel = {
   name: 'admin-storeops',
   data() {
@@ -63,6 +67,7 @@ const StoreOpsPanel = {
       scanVolumeId: SO_DEFAULT,
       scanBusy: false,
       scanStatus: null,       // storeinfo/status：entries/pathDrift/sample*/run
+      driftHelp: DRIFT_HELP,  // ? 图标承载的完整解释（不铺首屏）
       scanMsg: '',
       /* 面板 A：文件清单（entries 路由分页） */
       listEntries: [],
@@ -147,6 +152,35 @@ const StoreOpsPanel = {
     failedRecent() {
       const s = this.mvStatus
       return (s && Array.isArray(s.failedRecent)) ? s.failedRecent : []
+    },
+    /* 结果凭证三组：成功 / 跳过 / 没成，互不重叠（后端已分组，前端只消费）。 */
+    movedRecent() {
+      const s = this.mvStatus
+      return (s && Array.isArray(s.movedRecent)) ? s.movedRecent : []
+    },
+    skippedRecent() {
+      const s = this.mvStatus
+      return (s && Array.isArray(s.skippedRecent)) ? s.skippedRecent : []
+    },
+    /** 地址需校正的逐条明细（点短标签展开）。 */
+    driftList() {
+      const s = this.scanStatus
+      return (s && Array.isArray(s.driftRecent)) ? s.driftRecent : []
+    },
+    /**
+     * 搬完结果徽标：图标＋文字＋颜色三重，去掉颜色也读得懂。
+     * 部分成功绝不画成单一绿色，必须指向「没成」那组与只重试。
+     */
+    resultBadge() {
+      const s = this.mvStatus
+      if (!s || (!s.running && !s.finishedAt)) return null
+      if (s.running) return { icon: '⏳', text: '进行中', cls: 'running', hint: '正在搬，完成后这里给出结果' }
+      if (s.cancelRequested) return { icon: '⏸', text: '已停', cls: 'stopped', hint: '已停止，剩下的没动' }
+      const moved = Number(s.moved) || 0
+      const fail = Number(s.failed) || 0
+      if (fail === 0 && moved > 0) return { icon: '✅', text: '都搬好了', cls: 'ok', hint: '这次要搬的都搬好了' }
+      if (fail > 0 && moved > 0) return { icon: '⚠️', text: '大部分搬好了，有几个没成', cls: 'partial', hint: '下面「没成」那组可以只重试这几条' }
+      return { icon: '❌', text: '这次没搬成', cls: 'fail', hint: '看下面「没成」的原因' }
     },
     mirrorFailed() {
       const s = this.mvStatus
@@ -505,6 +539,68 @@ const StoreOpsPanel = {
       if (!r.ok) { soToast(r.error || '取消失败', 'error'); return }
       soToast('已请求停止，当前文件搬完后会停下', 'warn')
     },
+    /* 只重试「没成」的那几条：ids 只取 failedRecent，已成功的绝不重复搬。
+     * 目标卷/形态沿用上次结果（不重读用户可能改过的当前下拉）；失败项按全量真重搬，
+     * 不再走查重跳过，否则会「重试了却什么都没做」。 */
+    async retryFailed() {
+      const ids = (this.failedRecent || []).map((f) => f && f.id).filter(Boolean)
+      if (!ids.length) { soToast('没有可重试的失败项', 'warn'); return }
+      const yes = await this.soConfirm({
+        title: '只重试没搬成的',
+        message: '只重试这 ' + ids.length + ' 个没搬成的文件，已经搬好的不会重复搬。目标盘和形态沿用上次。',
+        confirmText: '只重试这几条',
+      })
+      if (!yes || this.mvRunning) return
+      const s = this.mvStatus || {}
+      const target = s.targetVolumeId === undefined ? this.toApiVolumeId(this.mvTargetId) : (s.targetVolumeId || null)
+      this.mvBusy = true
+      const r = await vsend('/privhub/api/storeops/move', {
+        ids,
+        targetVolumeId: target,
+        migrationMode: 'full',
+        mode: s.mode || this.mvMode,
+        includePersonal: true,
+        deleteSource: this.mvDeleteSource,
+        setDefault: false,
+      })
+      this.mvBusy = false
+      if (!r.ok || !(r.data && r.data.started)) {
+        soToast((r.data && r.data.message) || r.error || '重试未能启动', 'error')
+        return
+      }
+      this.mvMsg = '已只重试 ' + ids.length + ' 个没搬成的文件（已成功的不动）'
+      soToast(this.mvMsg)
+      this.refreshMove()
+      this.pollMove()
+    },
+    /** 导出本次搬移凭证（纯前端 Blob，不新增接口）：系统动过哪些文件可回看核对。 */
+    exportResult() {
+      const s = this.mvStatus || {}
+      const rows = [['类别', '文件', '项目', '原来在哪', '搬到哪', '大小(字节)', '原因/形态', '耗时(ms)']]
+      for (const m of this.movedRecent) {
+        rows.push(['成功', m.virtualPath || '', m.project || '', m.sourcePath || '', m.targetPath || '', m.size || 0, m.encryptedTo || '', m.ms || 0])
+      }
+      for (const k of this.skippedRecent) {
+        rows.push(['跳过', k.virtualPath || '', k.project || '', k.sourcePath || '', k.targetPath || '', '', k.reason || '', ''])
+      }
+      for (const f of this.failedRecent) {
+        rows.push(['没成', f.sourcePath || f.path || '', '', f.sourcePath || '', '', '', f.reason || f.error || '', ''])
+      }
+      const csv = '\ufeff' + rows.map((r) => r.map((c) => '"' + String(c == null ? '' : c).replace(/"/g, '""') + '"').join(',')).join('\r\n')
+      try {
+        const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
+        const a = document.createElement('a')
+        a.href = url
+        a.download = '搬移结果凭证-' + (s.jobId || new Date().toISOString().slice(0, 10)) + '.csv'
+        document.body.appendChild(a)
+        a.click()
+        a.remove()
+        window.setTimeout(() => URL.revokeObjectURL(url), 0)
+        soToast('凭证已导出（浏览器下载）')
+      } catch (e) {
+        soToast('导出失败：' + ((e && e.message) || '未知错误'), 'error')
+      }
+    },
     /* ---------- 本地确认框（Promise 式；不跨插件借用 admin-console 的） ---------- */
     soConfirm(opts) {
       return new Promise((resolve) => {
@@ -562,12 +658,14 @@ const StoreOpsPanel = {
           <!-- ═══ 面板 A：扫描与建库 ═══ -->
           <div class="ad-section-card">
             <div class="ad-section-card-head">
-              <span class="ad-section-card-title">🧬 面板 A · 扫描登记（数据源：storeinfo/entries + status；只登记不搬字节）</span>
-              <span class="ad-chip" :class="scanRunning ? 'on' : 'off'">{{ scanRunning ? '扫描中' : '空闲' }}</span>
+              <span class="ad-section-card-title">① 先扫一遍：看看这块盘上有哪些文件</span>
+              <span class="ad-chip" :class="scanRunning ? 'on' : 'off'">{{ scanRunning ? '正在扫' : '空闲' }}</span>
             </div>
-            <div class="ad-dim" style="line-height:1.7;margin-bottom:10px">
-              对选定卷做<strong>全量扫描登记</strong>：递归扫出卷上实际存在的全部文件（含个人空间条目，仅本页可见），
-              按实际存储位置登记进主索引并写入 physicalPath 快照。扫描只登记、不搬字节。
+            <div class="ad-dim" style="line-height:1.6;margin-bottom:10px">
+              只登记、不搬动任何文件。扫完下面就能看到文件清单。
+              <details class="so-details" style="display:inline"><summary class="so-inline-sum">这是什么</summary>
+                <div style="line-height:1.7;margin-top:6px">系统会把盘上实际存在的文件数一遍、记进花名册；文件本身一个字节都不动。技术细节：这一步只写索引，不搬文件字节。</div>
+              </details>
             </div>
 
             <div class="ad-field">
@@ -580,37 +678,74 @@ const StoreOpsPanel = {
             </div>
 
             <div class="ad-actions">
-              <button class="ad-btn ad-btn-primary ad-btn-sm" :disabled="scanBusy || scanRunning || buildBusy || mvRunning" @click="startScan">扫描登记</button>
-              <button class="ad-btn ad-btn-sm" v-if="scanRunning" @click="cancelScan">停止扫描</button>
-              <button class="ad-btn ad-btn-sm" :disabled="scanBusy || scanRunning || buildBusy || mvRunning" @click="startScanBuild" title="先扫描登记、再单独发起搬移（旧入口，只扫描不搬）">一键扫描+建库+搬移（旧入口·只扫描）</button>
-              <span v-if="buildBusy || mvRunning" class="ad-dim">（扫描登记进行中；要搬移请在下方「物理搬移」单独发起）</span>
+              <button class="ad-btn ad-btn-primary ad-btn-sm" :disabled="scanBusy || scanRunning || buildBusy || mvRunning" @click="startScan">开始扫描</button>
+              <button class="ad-btn ad-btn-sm" v-if="scanRunning" @click="cancelScan">停止</button>
+              <details class="so-details" style="display:inline"><summary class="so-inline-sum">这是什么 · 旧入口</summary>
+                <div style="line-height:1.7;margin-top:6px">
+                  旧入口「一键扫描+建库+搬移」现在只做扫描登记、不搬文件；原先说的「连做两步」已废弃。要搬文件请到下面的「再挑着搬」。
+                  <button class="ad-btn ad-btn-sm" style="display:block;margin-top:6px" :disabled="scanBusy || scanRunning || buildBusy || mvRunning" @click="startScanBuild">仅重新扫描（不搬移文件）</button>
+                </div>
+              </details>
             </div>
             <div class="ad-dim" style="margin-top:8px;line-height:1.6;color:var(--ad-primary)">
-              ✅ 先扫描登记、再单独发起搬移：本面板只做登记（"扫到并登记了什么"见下方 entries 清单）；
-              要搬哪些请到下方「物理搬移」点「预览候选」核对。
+              扫完在下面看清单；要搬文件到下面的「再挑着搬」逐条勾选。
             </div>
 
-            <div v-if="scanStatus" style="margin-top:12px">
-              <div class="ad-dim" style="margin-bottom:6px">
-                该卷登记统计：条目 <strong>{{ scanStatus.entries }}</strong>
-                · 路径漂移 <strong>{{ scanStatus.pathDrift }}</strong>
-                · 抽样 {{ scanStatus.sampled }} 条中密文 <strong>{{ scanStatus.sampledEncrypted }}</strong>
-                <span v-if="scanStatus.run && scanStatus.run.lastError" style="color:var(--ad-warn)"> · 上次异常：{{ scanStatus.run.lastError }}</span>
-              </div>
-              <div v-if="scanStatus.run && scanStatus.run.lastResult" class="ad-dim" style="line-height:1.7">
-                最近一次扫描（{{ fmtTime(scanStatus.run.lastVolumeId === undefined ? 0 : 0) }}口径见审计）：
-                扫到 {{ scanStatus.run.lastResult.scanned }} · 新建 <strong>{{ scanStatus.run.lastResult.created }}</strong>
-                · 更新 {{ scanStatus.run.lastResult.updated }} · 失败 {{ scanStatus.run.lastResult.failed }}
-              </div>
-              <div v-if="!scanStatus.run || (!scanStatus.run.lastResult && !scanStatus.run.running)" class="ad-dim" style="margin-top:4px">
-                该卷还没有扫描结果：点「扫描登记」开始。
-              </div>
-              <!-- 文件清单 / 开放对象列：GET /storeinfo/entries 分页只读清单。 -->
-              <div class="so-list" style="margin-top:12px">
-                <div class="ad-dim" style="margin-bottom:6px;color:var(--ad-primary)">
-                  口径：这里是「这次扫到并登记了什么」（status.scanned 只数文件、created+updated 含目录行，两者不等）；
-                  与下方搬移候选不是同一个集合，请勿混用（190/213/444/642 各有口径）。
+            <div v-if="scanStatus" style="margin-top:12px" data-role="scan-result">
+              <!-- 扫描结果：四个数字卡，每个数字旁 ? 只说人话；内部口径数字不进首屏。 -->
+              <div class="so-cards">
+                <div class="so-card">
+                  <span class="so-card-n">{{ scanStatus.run && scanStatus.run.lastResult ? scanStatus.run.lastResult.scanned : (scanStatus.entries || 0) }}</span>
+                  <span class="so-card-t">扫到 <span class="so-help" title="这次在这块盘上数到的文件数">?</span></span>
                 </div>
+                <div class="so-card">
+                  <span class="so-card-n">{{ (scanStatus.run && scanStatus.run.lastResult) ? scanStatus.run.lastResult.created : 0 }}</span>
+                  <span class="so-card-t">新发现 <span class="so-help" title="上次扫描后新登记的文件">?</span></span>
+                </div>
+                <div class="so-card">
+                  <span class="so-card-n">{{ (scanStatus.run && scanStatus.run.lastResult) ? scanStatus.run.lastResult.updated : 0 }}</span>
+                  <span class="so-card-t">有变化 <span class="so-help" title="这次登记时发现位置或信息变了的文件">?</span></span>
+                </div>
+                <div class="so-card">
+                  <span class="so-card-n">{{ (scanStatus.run && scanStatus.run.lastResult && Array.isArray(scanStatus.run.lastResult.failed)) ? scanStatus.run.lastResult.failed.length : ((scanStatus.run && scanStatus.run.lastResult && scanStatus.run.lastResult.failed) || 0) }}</span>
+                  <span class="so-card-t">没找到 <span class="so-help" title="扫描时没能登记上的文件">?</span></span>
+                </div>
+              </div>
+              <div class="ad-dim" style="margin-top:6px">上次扫描：{{ fmtTime(scanStatus.run && scanStatus.run.lastFinishedAt) }}</div>
+              <!-- 路径漂移 → 人话短标签 + ? 图标；N=0 明示都正常；数字可点开逐条。 -->
+              <div class="so-drift" style="margin-top:8px">
+                <span v-if="scanStatus.pathDrift > 0" class="ad-chip off">
+                  地址需校正的文件 <strong>{{ scanStatus.pathDrift }}</strong> 个
+                </span>
+                <span v-else class="ad-chip on">地址都正常</span>
+                <span class="so-help" :title="driftHelp" tabindex="0">?</span>
+                <details class="so-details" style="margin-top:6px" v-if="scanStatus.pathDrift > 0" data-role="drift-details">
+                  <summary>点开看这 {{ scanStatus.pathDrift }} 个文件</summary>
+                  <div class="so-table-wrap" style="margin-top:6px">
+                    <table class="so-table">
+                      <thead><tr><th>文件</th><th>项目</th><th>原记位置</th><th>现在解析到</th></tr></thead>
+                      <tbody>
+                        <tr v-for="(d, i) in driftList" :key="i">
+                          <td class="so-td-path" :title="d.virtualPath">{{ d.virtualPath }}</td>
+                          <td>{{ d.project || '—' }}</td>
+                          <td class="so-td-path" :title="d.recordedPath"><code>{{ d.recordedPath }}</code></td>
+                          <td class="so-td-path" :title="d.resolvedPath"><code>{{ d.resolvedPath }}</code></td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </details>
+              </div>
+              <div v-if="scanStatus.run && scanStatus.run.lastError" class="ad-warn-block" style="margin-top:6px">上次扫描异常：{{ scanStatus.run.lastError }}</div>
+              <div v-if="!scanStatus.run || (!scanStatus.run.lastResult && !scanStatus.run.running)" class="ad-dim" style="margin-top:4px">
+                还没有扫描结果：点「开始扫描」。
+              </div>
+              <!-- 文件清单 / 谁能看到列：分页只读清单。 -->
+              <div class="so-list" style="margin-top:12px">
+                <details class="so-details" style="margin-bottom:6px">
+                  <summary>为什么上面的数字和下面的清单对不上？</summary>
+                  <div style="line-height:1.7;margin-top:6px">上面的「扫到」只数文件；下面清单还会包含文件夹这一行，所以数量不同。再往下的「搬移候选」是另一件事：它列的是可以搬哪些文件。</div>
+                </details>
                 <div class="ad-dim" style="margin-bottom:6px">
                   文件清单（不含已删除/目录行；共 <strong>{{ listTotal }}</strong> 条
                   · 本页 {{ listEntries.length }} 条 · 第 {{ listTotal === 0 ? 0 : listOffset + 1 }}–{{ listOffset + listEntries.length }} 条）
@@ -621,9 +756,10 @@ const StoreOpsPanel = {
                 <div v-else class="so-table-wrap">
                   <table class="so-table">
                     <thead>
+                      <!-- 人话表头：原「开放对象」列改为「谁能看到」，原「形态」列改为「加密了吗」。 -->
                       <tr>
-                        <th>文件名</th><th>项目</th><th>类型</th><th>大小</th><th>所在卷</th>
-                        <th>实际位置</th><th>开放对象</th><th>形态</th>
+                        <th>文件</th><th>项目</th><th>类型</th><th>大小</th><th>所在盘</th>
+                        <th>实际位置</th><th>谁能看到</th><th>加密了吗</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -658,12 +794,14 @@ const StoreOpsPanel = {
           <!-- ═══ 面板 B：物理搬移 ═══ -->
           <div class="ad-section-card">
             <div class="ad-section-card-head">
-              <span class="ad-section-card-title">🚚 面板 B · 物理搬移（数据源：move-preview 候选 + move/move-status；只搬勾选条目）</span>
+              <span class="ad-section-card-title">② 再挑着搬：只搬你勾中的文件</span>
               <span class="ad-chip" :class="mvRunning ? 'on' : 'off'">{{ mvRunning ? mvPhase : '空闲' }}</span>
             </div>
-            <div class="ad-dim" style="line-height:1.7;margin-bottom:10px">
-              超管操作：先「预览候选」核对要搬什么，再勾选条目单独发起搬移（<strong>先扫描登记、再单独发起搬移</strong>）。
-              前端始终传 ids = 勾选条目，只搬勾选的，不搬全库；可选解密 / 加密 / 保持不变。
+            <div class="ad-dim" style="line-height:1.6;margin-bottom:10px">
+              先点「预览候选」看要搬哪些，勾上，再开始。没勾的不会动。
+              <details class="so-details" style="display:inline"><summary class="so-inline-sum">这是什么</summary>
+                <div style="line-height:1.7;margin-top:6px">这一步叫物理搬移，只搬你勾中的文件，不搬全库；搬过去可以是明文、密文或保持原样。技术细节见下方「技术详情」。</div>
+              </details>
             </div>
 
             <div class="ad-field">
@@ -728,8 +866,10 @@ const StoreOpsPanel = {
             <!-- I7：候选明细预览（GET move-preview）——"用户看到的就是要搬的" -->
             <div class="so-preview" data-role="preview-block" style="margin-top:12px;border:1px solid var(--admin-border);border-radius:8px;padding:10px">
               <div class="ad-dim" style="margin-bottom:6px;color:var(--ad-primary)">
-                口径：这里是「要搬什么」（GET /storeops/move-preview 的候选明细，P-RESOLVE 逐条定位），
-                与面板 A 的 entries 清单不是同一集合；候选可含 movable / dangling / orphan-failure，排除项单列。
+                先核对：要搬的是这些。点「预览候选」列出准备搬的文件，不勾就不会搬。
+                <details class="so-details" style="display:inline"><summary class="so-inline-sum">技术详情</summary>
+                  <div style="line-height:1.7;margin-top:6px">候选来自 GET /storeops/move-preview，按 P-RESOLVE 逐条定位；可含 movable / dangling / orphan-failure，排除项单列。它与上面「先扫一遍」的清单不是同一组。</div>
+                </details>
               </div>
               <div class="ad-actions">
                 <button class="ad-btn ad-btn-sm" :disabled="pvBusy || mvBusy || mvRunning" @click="previewCandidates" data-role="preview-btn">预览候选</button>
@@ -741,9 +881,11 @@ const StoreOpsPanel = {
               <div v-if="pvDedupSkip > 0" class="ad-dim" style="margin-top:4px;color:var(--ad-primary)" data-role="dedup-precheck">
                 🔍 查重预检：将跳过 <strong>{{ pvDedupSkip }}</strong> 个已存在文件（内容相同，不重复搬运）
               </div>
-              <div v-if="pvExcluded" class="ad-dim" style="margin-top:4px">
-                排除项：悬空 {{ pvExcluded.dangling || 0 }} · 孤儿失败 {{ pvExcluded.orphanFailure || 0 }} · 未归属 {{ pvExcluded.unattributed || 0 }}
-              </div>
+              <details class="so-details" v-if="pvExcluded"><summary>技术详情 · 没进候选的</summary>
+                <div class="ad-dim" style="margin-top:4px">
+                  悬空 {{ pvExcluded.dangling || 0 }} · 孤儿失败 {{ pvExcluded.orphanFailure || 0 }} · 未归属 {{ pvExcluded.unattributed || 0 }}
+                </div>
+              </details>
               <div v-if="pvCandidates.length" style="margin-top:8px">
                 <div class="ad-actions" style="margin-bottom:6px">
                   <label class="ad-dim" style="margin-right:8px">按状态过滤：</label>
@@ -789,59 +931,122 @@ const StoreOpsPanel = {
             <div v-if="mvMsg" class="ad-dim" style="margin-top:8px;line-height:1.6">{{ mvMsg }}</div>
             <div v-if="mvStatus && mvStatus.lastError" class="ad-warn-block" style="margin-top:8px;line-height:1.6">{{ mvStatus.lastError }}</div>
 
-            <div v-if="mvStatus && (mvStatus.running || mvStatus.finishedAt)" style="margin-top:12px">
-              <div class="ad-dim" style="margin-bottom:4px">
-                {{ mvRunning
-                  ? (mvPhase + '：' + mvStatus.done + ' / ' + mvStatus.target + '（成功 ' + mvStatus.moved + '，跳过 ' + mvStatus.skipped + '，失败 ' + mvStatus.failed + '）')
-                  : '上次搬移：成功 ' + mvStatus.moved + '，跳过 ' + mvStatus.skipped + (mvStatus.dedupSkipped ? '（查重 ' + mvStatus.dedupSkipped + '）' : '') + '，失败 ' + mvStatus.failed + (mvStatus.target ? '（共 ' + mvStatus.target + '）' : '')
-                    + (cipherNote ? '（' + cipherNote + '）' : '') }}
+            <!-- 本次搬移结果：徽标（图标＋文字＋颜色三重）→ 数字卡 → 三组默认收起明细 → 只重试失败项/导出凭证 -->
+            <div v-if="mvStatus && (mvStatus.running || mvStatus.finishedAt)" style="margin-top:12px" data-role="result-block">
+              <div v-if="resultBadge" class="so-badge" :class="resultBadge.cls" data-role="result-badge">
+                <span class="so-badge-ic">{{ resultBadge.icon }}</span>
+                <span class="so-badge-tx">{{ resultBadge.text }}</span>
+                <span class="so-badge-hint">{{ resultBadge.hint }}</span>
               </div>
               <div class="ad-progress"><div class="ad-progress-bar" :style="{ width: mvPct + '%' }"></div></div>
-              <div v-if="mvRunning && mvStatus.lastPath" class="ad-dim" style="margin-top:4px">正在搬：{{ mvStatus.lastPath }}</div>
-              <div v-if="!mvRunning && cipherNote" class="ad-dim" style="margin-top:6px">{{ cipherNote }}</div>
-              <div v-if="mvStatus.personalTotal" class="ad-dim" style="margin-top:4px">
-                个人空间：本轮包含 {{ mvStatus.personalIncluded || 0 }} / 候选共 {{ mvStatus.personalTotal }} 条
+              <div v-if="mvRunning && mvStatus.lastPath" class="ad-dim" style="margin-top:4px">正在搬第 {{ mvStatus.done }} / {{ mvStatus.target }} 个：{{ mvStatus.lastPath }}</div>
+
+              <div class="so-cards" style="margin-top:8px">
+                <div class="so-card ok">
+                  <span class="so-card-n">{{ mvStatus.moved || 0 }}</span>
+                  <span class="so-card-t">已搬到目标盘 <span class="so-help" title="字节真正写到目标盘的文件数">?</span></span>
+                </div>
+                <div class="so-card skip">
+                  <span class="so-card-n">{{ mvStatus.skipped || 0 }}</span>
+                  <span class="so-card-t">无需重复搬 <span class="so-help" title="本来就在目标盘，或目标盘已有相同内容、已改指向不重复占空间">?</span></span>
+                </div>
+                <div class="so-card fail">
+                  <span class="so-card-n">{{ mvStatus.failed || 0 }}</span>
+                  <span class="so-card-t">没搬成 <span class="so-help" title="这次没能搬过去的文件，下面「没成」那组逐条写了原因">?</span></span>
+                </div>
               </div>
-              <div v-if="mvStatus.candidateCount != null" class="ad-dim" style="margin-top:4px">
-                本批候选 <strong>{{ mvStatus.candidateCount }}</strong> 条
-                <span v-if="mvStatus.excludedCounts">（排除：悬空 {{ mvStatus.excludedCounts.dangling || 0 }} · 孤儿失败 {{ mvStatus.excludedCounts.orphanFailure || 0 }} · 未归属 {{ mvStatus.excludedCounts.unattributed || 0 }}）</span>
-                <span v-if="mvStatus.stagePhase"> · 阶段：<strong>{{ phaseLabel(mvStatus.stagePhase) }}</strong></span>
+
+              <!-- 三组明细默认收起，点开才显示 -->
+              <details class="so-details" style="margin-top:8px" data-role="moved-details">
+                <summary>成功搬到目标盘的 {{ movedRecent.length }} 个（点开看清单）</summary>
+                <div class="so-table-wrap" style="margin-top:6px">
+                  <table class="so-table">
+                    <thead><tr><th>文件</th><th>项目</th><th>原来在哪 → 搬到哪</th><th>大小</th><th>形态变化</th><th>耗时</th></tr></thead>
+                    <tbody>
+                      <tr v-for="(m, i) in movedRecent" :key="i">
+                        <td class="so-td-path" :title="m.virtualPath">{{ m.virtualPath }}</td>
+                        <td>{{ m.project || '—' }}</td>
+                        <td class="so-td-path">{{ m.sourcePath || '未找到' }} → {{ m.targetPath || '—' }}</td>
+                        <td>{{ soSize(m.size) }}</td>
+                        <td>{{ m.encryptedTo || '保持不变' }}</td>
+                        <td>{{ m.ms != null ? m.ms + ' ms' : '—' }}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </details>
+              <details class="so-details" data-role="skipped-details">
+                <summary>无需重复搬的 {{ skippedRecent.length }} 个（点开看原因）</summary>
+                <div class="so-table-wrap" style="margin-top:6px">
+                  <table class="so-table">
+                    <thead><tr><th>文件</th><th>项目</th><th>原因</th></tr></thead>
+                    <tbody>
+                      <tr v-for="(k, i) in skippedRecent" :key="i">
+                        <td class="so-td-path" :title="k.virtualPath">{{ k.virtualPath }}</td>
+                        <td>{{ k.project || '—' }}</td>
+                        <td>{{ k.reason || '无需重复搬' }}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </details>
+              <details class="so-details" data-role="failed-block">
+                <summary>没成的 {{ failedRecent.length }} 个（点开看为什么）</summary>
+                <div class="so-table-wrap" style="margin-top:6px">
+                  <table class="so-table" data-role="failed-table">
+                    <thead>
+                      <!-- 人话表头：原字段名 sourcePath/via/phase/reason 退到单元格 title 作悬浮补充。 -->
+                      <tr><th title="sourcePath">原来在哪</th><th title="via">怎么找到的</th><th title="phase">停在哪一步</th><th title="reason">为什么没搬成</th></tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="(f, i) in failedRecent" :key="i">
+                        <td class="so-td-path" :title="f.sourcePath || f.path"><code>{{ f.sourcePath || f.path || '未找到' }}</code></td>
+                        <td>{{ candViaLabel(f.via) }}</td>
+                        <td>{{ phaseLabel(f.phase) }}</td>
+                        <td class="so-td-path" :title="f.reason || f.error">{{ f.reason || f.error || '—' }}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </details>
+
+              <div class="ad-actions" style="margin-top:8px">
+                <button class="ad-btn ad-btn-sm" :disabled="!failedRecent.length || mvRunning" @click="retryFailed" data-role="retry-failed">只重试这几条</button>
+                <button class="ad-btn ad-btn-sm" @click="exportResult" data-role="export-result">导出凭证</button>
               </div>
+
+              <details class="so-details" style="margin-top:8px" data-role="result-tech">
+                <summary>技术详情</summary>
+                <div class="ad-dim" style="line-height:1.7;margin-top:6px">
+                  本批候选 {{ mvStatus.candidateCount != null ? mvStatus.candidateCount : '—' }} 条
+                  <span v-if="mvStatus.excludedCounts">（排除：悬空 {{ mvStatus.excludedCounts.dangling || 0 }} · 孤儿失败 {{ mvStatus.excludedCounts.orphanFailure || 0 }} · 未归属 {{ mvStatus.excludedCounts.unattributed || 0 }}）</span>
+                  <span v-if="mvStatus.stagePhase"> · 阶段：{{ phaseLabel(mvStatus.stagePhase) }}</span>
+                  <span v-if="mvStatus.personalTotal"> · 个人空间：本轮包含 {{ mvStatus.personalIncluded || 0 }} / 候选共 {{ mvStatus.personalTotal }}</span>
+                  <span v-if="mvStatus.dedupSkipped"> · 查重命中 {{ mvStatus.dedupSkipped }}</span>
+                  <span v-if="cipherNote"> · {{ cipherNote }}</span>
+                  <br />逐原子进度可用 jobId={{ mvStatus.jobId || '—' }} 在任务页核对。
+                </div>
+              </details>
+
               <div v-if="mvStatus.dangling" class="ad-warn-block" style="margin-top:8px;line-height:1.7">
-                检测到 <strong>{{ mvStatus.dangling }}</strong> 个条目的字节不在索引记录的位置（中断所致）。
-                这些条目<strong>不会自动跳过或修复</strong>，请到上方「预览候选」按 status=dangling 核对，并到 G10 对账页逐条人工确认（找回字节或删索引）。
+                有 <strong>{{ mvStatus.dangling }}</strong> 个文件找不到原来的位置，需要你确认一下（不是自动跳过）。
+                <details class="so-details" style="display:inline"><summary>怎么确认？</summary>
+                  <div style="line-height:1.7;margin-top:6px">逐条看：要么把文件放回原位置，要么删掉这条记录。不会自动改你的文件。</div>
+                </details>
               </div>
             </div>
             <div v-else-if="mvStatus" class="ad-dim" style="margin-top:10px">
-              本批候选：{{ mvStatus.candidateCount != null ? mvStatus.candidateCount : '—' }} 条（池内共 {{ mvStatus.poolTotal != null ? mvStatus.poolTotal : '—' }} 个；池内计数与候选口径不同，勿混用）
-            </div>
-
-            <!-- I8：失败明细四列展开（sourcePath/via/phase/reason） -->
-            <div v-if="failedRecent.length" style="margin-top:10px" data-role="failed-block">
-              <div class="ad-dim" style="margin-bottom:4px">失败明细（最近 {{ failedRecent.length }} 条）：</div>
-              <div class="so-table-wrap">
-                <table class="so-table" data-role="failed-table">
-                  <thead>
-                    <tr><th>源位置 sourcePath</th><th>定位方式 via</th><th>阶段 phase</th><th>原因 reason</th></tr>
-                  </thead>
-                  <tbody>
-                    <tr v-for="(f, i) in failedRecent" :key="i">
-                      <td class="so-td-path" :title="f.sourcePath || f.path"><code>{{ f.sourcePath || f.path || '未找到' }}</code></td>
-                      <td>{{ candViaLabel(f.via) }}</td>
-                      <td>{{ phaseLabel(f.phase) }}</td>
-                      <td class="so-td-path" :title="f.reason || f.error">{{ f.reason || f.error || '—' }}</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
+              还没有搬移结果。先点「预览候选」勾选要搬的文件，再开始搬移；搬完的结果会留在这里。
             </div>
 
             <!-- I8/N10：镜像失败单列，文案明确"不影响搬移" -->
             <div v-if="mirrorFailed.length" style="margin-top:10px" data-role="mirror-failed-block">
-              <div class="ad-dim" style="margin-bottom:4px;color:var(--ad-warn)">可见镜像建立失败（不影响搬移，最近 {{ mirrorFailed.length }} 条）：</div>
-              <div v-for="(f, i) in mirrorFailed" :key="i" class="so-fail">
-                <code>{{ f.path }}</code> — {{ f.error }}
-              </div>
+              <div class="ad-dim" style="margin-bottom:4px;color:var(--ad-warn)">有 {{ mirrorFailed.length }} 个文件的「目录照片」没建好，不影响这次搬移。</div>
+              <details class="so-details"><summary>查看详情</summary>
+                <div v-for="(f, i) in mirrorFailed" :key="i" class="so-fail">
+                  <code>{{ f.path }}</code> — {{ f.error }}
+                </div>
+              </details>
             </div>
           </div>
         </template>
@@ -872,6 +1077,42 @@ export default {
 /* ── 自带样式：import 即注入（只插一次） ── */
 const STORE_OPS_CSS = `
 .so-wrap { display: flex; flex-direction: column; gap: 14px; }
+/* 说明图标 ? / i：解释性文字只在悬停/点开时出现，不铺首屏（蓝图术语规范）。 */
+.so-help {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 15px; height: 15px; margin-left: 4px; border-radius: 50%;
+  border: 1px solid var(--admin-border); font-size: 11px; line-height: 1;
+  cursor: help; color: var(--ad-primary); opacity: .9;
+}
+/* 折叠区默认收起；标题自带信息气味，不点也知道里面是什么。 */
+.so-details { margin: 4px 0; font-size: 12.5px; }
+.so-details > summary { cursor: pointer; color: var(--ad-primary); }
+.so-inline-sum { cursor: pointer; color: var(--ad-primary); text-decoration: underline dotted; }
+/* 结果数字卡：图标旁 ? 解释 + 人话短标签。 */
+.so-cards { display: flex; flex-wrap: wrap; gap: 8px; }
+.so-card {
+  min-width: 108px; padding: 8px 12px; border: 1px solid var(--admin-border);
+  border-radius: 8px; display: flex; flex-direction: column; gap: 2px;
+}
+.so-card-n { font-size: 20px; font-weight: 700; line-height: 1.1; }
+.so-card-t { font-size: 12px; opacity: .75; }
+.so-card.ok .so-card-n { color: #1f9d55; }
+.so-card.skip .so-card-n { color: #d98b00; }
+.so-card.fail .so-card-n { color: #d1332e; }
+/* 结果徽标：图标＋文字＋颜色三重，去掉颜色仍可读。 */
+.so-badge {
+  display: flex; align-items: center; gap: 8px; padding: 8px 12px;
+  border-radius: 8px; border: 1px solid var(--admin-border);
+  font-size: 13px; flex-wrap: wrap;
+}
+.so-badge-ic { font-size: 17px; }
+.so-badge-tx { font-weight: 700; }
+.so-badge-hint { opacity: .75; font-size: 12px; }
+.so-badge.ok { background: rgba(31,157,85,.10); border-color: #1f9d55; color: #1f9d55; }
+.so-badge.partial { background: rgba(217,139,0,.10); border-color: #d98b00; color: #b36f00; }
+.so-badge.fail { background: rgba(209,51,46,.10); border-color: #d1332e; color: #d1332e; }
+.so-badge.running { background: rgba(60,120,216,.10); border-color: #3c78d8; color: #3c78d8; }
+.so-badge.stopped { background: rgba(120,120,120,.10); border-color: #888; color: #666; }
 .so-modes { display: flex; gap: 8px; flex-wrap: wrap; }
 .so-mode {
   display: inline-flex; align-items: center; gap: 6px;

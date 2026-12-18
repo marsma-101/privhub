@@ -103,6 +103,20 @@ export interface RunState {
     id: string; path: string; error: string
     sourcePath?: string; via?: string; phase?: string; reason?: string
   }>
+  /**
+   * 本轮成功搬移的逐条清单（move-status 结果展示/导出用；与 failedRecent 对称）。
+   * 只记「实际搬到目标盘」的条目，跳过/失败分别进 skippedRecent / failedRecent，三者不重叠。
+   */
+  movedRecent: Array<{
+    id: string; virtualPath: string; project: string
+    sourcePath: string; targetPath: string
+    size: number; via: string; encryptedTo: string; ms: number
+  }>
+  /** 本轮跳过的逐条清单：本来就在目标盘 / 目标盘已有相同内容并已改指向。 */
+  skippedRecent: Array<{
+    id: string; virtualPath: string; project: string
+    reason: string; sourcePath: string; targetPath: string; via: string
+  }>
   /** 镜像失败单列（N10：不报「源字节不存在」混淆搬移结果）。 */
   mirrorFailed: Array<{ path: string; error: string }>
   /** 本轮镜像链接数 / 包含的个人条目数（G13/前端面板展示）。 */
@@ -121,7 +135,7 @@ function emptyRun(): RunState {
     lastPath: '', lastError: '', requestedTargetVolumeId: null, targetVolumeId: null, mode: null,
     stagePhase: null, candidateCount: 0,
     excludedCounts: { dangling: 0, orphanFailure: 0, unattributed: 0 },
-    failedRecent: [], mirrorFailed: [],
+    failedRecent: [], movedRecent: [], skippedRecent: [], mirrorFailed: [],
     mirrored: 0, personalIncluded: 0, dedupSkipped: 0, scanResult: null,
   }
 }
@@ -140,6 +154,10 @@ interface FileResult {
   reason?: string
   physicalName?: string
   targetPath?: string
+  /** 跳过标记：已达成目标、无需重复搬（与 moved 分开，供逐条清单消费）。 */
+  skipped?: boolean
+  skipReason?: string
+  dedup?: boolean
 }
 
 export class StoreOpsOrchestrator {
@@ -376,9 +394,36 @@ export class StoreOpsOrchestrator {
     for (const entry of queue) {
       if (this.run.cancelRequested) break
       this.run.lastPath = entry.virtualPath
+      const t0 = Date.now()
       const r = await this.moveOne(deps, jobId, entry, input)
-      if (r.ok) okCount++
-      else {
+      const ms = Date.now() - t0
+      if (r.ok) {
+        okCount++
+        /* 结果凭证：成功/跳过/失败三组分开记，互不重叠（主人 2026-12-18 生产实测要看到「迁了哪些」）。 */
+        if (r.skipped) {
+          if (this.run.skippedRecent.length < 200) this.run.skippedRecent.push({
+            id: entry.id,
+            virtualPath: entry.virtualPath,
+            project: entry.project || '',
+            reason: r.skipReason || (r.dedup ? '目标盘已有相同内容，已改指向，不重复占空间' : '无需重复搬'),
+            sourcePath: r.sourcePath || '',
+            targetPath: r.targetPath || r.physicalName || '',
+            via: r.via || '',
+          })
+        } else if (this.run.movedRecent.length < 200) {
+          this.run.movedRecent.push({
+            id: entry.id,
+            virtualPath: entry.virtualPath,
+            project: entry.project || '',
+            sourcePath: r.sourcePath || '',
+            targetPath: r.targetPath || '',
+            size: Number((entry as unknown as { size?: number }).size) || 0,
+            via: r.via || '',
+            encryptedTo: input.mode === 'decrypt' ? '明文' : input.mode === 'encrypt' ? '密文' : '保持不变',
+            ms,
+          })
+        }
+      } else {
         this.run.failedCount++
         this.run.lastError = entry.virtualPath + '：' + (r.reason ?? '未知错误')
         if (this.run.failedRecent.length < 200) {
@@ -565,7 +610,13 @@ export class StoreOpsOrchestrator {
     const resume = await this.resumeInfo(deps, input.originJobId ?? jobId, entry.id)
 
     /* 续跑捷径：repoint 已 ok ⇒ 整条链已完成，直接跳过（幂等）。 */
-    if (resume.from >= ATOM_ORDER.length) return { ok: true, physicalName: resume.physicalName ?? undefined }
+    /* 续跑捷径：原子链已齐 = 上次已完整搬过，标为跳过（不再计 moved），
+     * 这样「只重试失败项」不会把已完成条目又搬到 movedRecent 里重复记账。 */
+    if (resume.from >= ATOM_ORDER.length) return {
+      ok: true, physicalName: resume.physicalName ?? undefined,
+      skipped: true, skipReason: '上次已完成，无需重复搬',
+      sourcePath: resume.sourcePath || '', via: 'resume-atom',
+    }
 
     /* 目标目录可由续跑细节还原，无需源文件在场。 */
     const targetDir = resume.physicalName
@@ -600,7 +651,10 @@ export class StoreOpsOrchestrator {
       && (entry.volumeId ?? null) === targetVolumeId
       && snap !== null && snap.sourceEncrypted === false) {
       this.run.skipped++
-      return { ok: true }
+      return {
+        ok: true, skipped: true, skipReason: '本来就在目标盘，无需搬',
+        sourcePath: snap?.sourcePath || '', via,
+      }
     }
 
     /* 源字节可能已被上一轮删掉（续跑点 ≥ 删源）——用原子记录里的 sourcePath 兜底。 */
@@ -735,7 +789,11 @@ export class StoreOpsOrchestrator {
             this.run.dedupSkipped++
             this.run.skipped++
             this.run.stagePhase = 'phase-three'
-            return { ok: true, physicalName: hit.physical_name ?? hit.physicalId ?? undefined, ...srcInfo, phase: 'phase-three' }
+            return {
+              ok: true, physicalName: hit.physical_name ?? hit.physicalId ?? undefined, ...srcInfo, phase: 'phase-three',
+              /* 查重命中：跳过搬运、改指向已存在副本，不重复占空间。 */
+              skipped: true, dedup: true, skipReason: '目标盘已有相同内容，已改指向，不重复占空间',
+            }
           }
         }
       }

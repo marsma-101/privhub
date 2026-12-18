@@ -108,6 +108,16 @@ export interface StatusResult {
   /** 抽样密文数（≤200 条 isEncrypted，采样口径：设计稿 §三「不逐条入库」）。 */
   sampledEncrypted: number
   sampled: number
+  /** 地址需校正的逐条明细（前端点开「地址需校正的文件 N 个」用；最多 200 条）。
+   *  主人在生产端看到的「路径漂移 203」必须能点开核对：这是内部快照口径，
+    * 界面只用人话标签呈现，字段本身不改名。 */
+  driftRecent: Array<{
+    id: string
+    project: string
+    virtualPath: string
+    recordedPath: string
+    resolvedPath: string
+  }>
 }
 
 export class StoreInfoService extends Service {
@@ -243,9 +253,20 @@ export class StoreInfoService extends Service {
     const volId = volumeId || null
     const files = fi.all().filter((e) => !e.isDir && !e.trashed && (e.volumeId ?? null) === volId)
     let pathDrift = 0
+    const driftRecent: NonNullable<StatusResult['driftRecent']> = []
     for (const e of files) {
       const cur = fi.resolvePhysical(e)
-      if (e.physicalPath && cur && resolvePath(e.physicalPath) !== resolvePath(cur)) pathDrift++
+      if (e.physicalPath && cur && resolvePath(e.physicalPath) !== resolvePath(cur)) {
+        pathDrift++
+        /* 与计数同一次遍历顺带收集明细，不额外扫盘；上限 200 与抽样口径一致。 */
+        if (driftRecent.length < 200) driftRecent.push({
+          id: e.id,
+          project: e.project,
+          virtualPath: e.virtualPath,
+          recordedPath: e.physicalPath,
+          resolvedPath: cur,
+        })
+      }
     }
     /* 抽样 ≤200 条判密文：设计稿 §三 —— 落盘形态按需抽样，不逐条入库。 */
     const sample = files.slice(0, 200)
@@ -267,6 +288,7 @@ export class StoreInfoService extends Service {
       volumeId: volId,
       entries: files.length,
       pathDrift,
+      driftRecent,
       sampledEncrypted,
       sampled: sample.length,
     }
@@ -313,6 +335,8 @@ export function registerRoutes(ctx: Context, svc: StoreInfoService, hooks: Store
   let lastError = ''
   let lastResult: ScanResult | null = null
   let lastVolumeId: string | null = null
+  /** 上次扫描结束时刻（前端「上次扫描：今天 HH:MM」用；此前界面恒传 0 显示「—」）。 */
+  let lastFinishedAt = 0
 
   const runState = () => ({
     running,
@@ -320,6 +344,7 @@ export function registerRoutes(ctx: Context, svc: StoreInfoService, hooks: Store
     lastError,
     lastResult,
     lastVolumeId,
+    lastFinishedAt,
   })
 
   ph.route('/privhub/api/storeinfo/scan', async (req, res) => {
@@ -367,6 +392,7 @@ export function registerRoutes(ctx: Context, svc: StoreInfoService, hooks: Store
       } finally {
         running = false
         busy = null
+        lastFinishedAt = Date.now()
       }
     })()
     json(res, 202, { ok: true, started: true, ...runState() })

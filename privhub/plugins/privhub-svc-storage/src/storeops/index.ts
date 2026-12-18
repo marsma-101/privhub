@@ -397,6 +397,10 @@ export function registerRoutes(ctx: Context, _svc: StoreOpsService, _hooks?: unk
       poolCipherSample: null,
       healed: 0, mirrored: st.mirrored, srcMirrorRebuilt: 0, scanResult: st.scanResult,
       failedRecent: st.failedRecent.slice(-20),
+      /* 主人 2026-12-18 要的「成功搬了哪些」凭证：成功/跳过明细与 failedRecent 对称。
+       * 只暴露展示所需字段；逐原子进度仍走 G13，职责分离口径不变。 */
+      movedRecent: st.movedRecent.slice(-200),
+      skippedRecent: st.skippedRecent.slice(-200),
       defaultVolumeId: deps?.volumes.defaultVolumeId ?? null,
       dataFiles: deps ? resolvePath(deps.dataRoot) : null,
       mirrorRoot: deps ? resolvePath((st.targetVolumeId && deps.volumes.get?.(st.targetVolumeId)?.root) || deps.volumes.defaultRoot || deps.dataRoot) + '\\.library-view' : null,
