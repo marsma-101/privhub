@@ -169,6 +169,16 @@ function writeState(patch) {
   ensureDir(CONFIG_DIR)
   const prev = readJson(UPDATE_STATE) || {}
   const next = { ...prev, ...patch, at: new Date().toISOString() }
+  /* issue#12 二次修复（3182 真点抓出）：interruptedFrom 只表示「上次停了、还没重新处理」。
+   * 任何命令把 phase 推进到新阶段（且调用方没有显式重设本标记）都算已恢复，
+   * 必须清掉标记，否则「上次更新中途停了」卡/重试按钮会永久残留。
+   * 启动复位 reconcileStaleState() 显式带本标记，故不受影响；只清标记，
+   * 不动 phase / error / 已完成或失败记录（蓝图 §4.1 的保留要求）。 */
+  if (patch.phase && patch.phase !== prev.phase
+      && !Object.prototype.hasOwnProperty.call(patch, 'interruptedFrom')) {
+    delete next.interruptedFrom
+    delete next.interruptedAt
+  }
   try { writeFileSync(UPDATE_STATE, JSON.stringify(next, null, 2) + '\n', 'utf8') } catch { /* 状态失败不影响更新 */ }
   return next
 }
@@ -726,6 +736,47 @@ function acquireLock() {
   }
 }
 
+/* ============ 启动兜底复位（issue#12 僵尸态） ============ */
+
+/* 上次更新中途被 kill / 崩溃 / 机器重启，phase 会永久停在非终态 → 前端 active=true、
+ * 按钮永久 disabled，且提示被 !active 隐藏。这里在每次命令启动时保守复位。
+ * 绝不能误伤真在跑的任务，所以分三种情况：
+ *   - 终态 done/error/idle：一律不动（完成/失败记录原样保留）；
+ *   - 锁文件在且 pid 还活着：活进程持锁，不动（复用 acquireLock 的 pid 机制）；
+ *   - 锁在但 pid 已死：明确的中止（apply/rollback 被 kill），立即复位；
+ *   - 无锁文件（check/daemon 残留）：只在 state.at 超过 10 分钟才复位，
+ *     避免把刚启动、还没拿到锁的 check 误判成僵尸。 */
+const NON_TERMINAL_PHASES = ['checking', 'preparing', 'downloading', 'extracting', 'staging', 'switching']
+const STALE_AFTER_MS = 10 * 60 * 1000
+
+function pidAlive(pid) {
+  if (!pid) return false
+  try { process.kill(pid, 0); return true } catch { return false }
+}
+
+function reconcileStaleState() {
+  try {
+    const state = readJson(UPDATE_STATE)
+    if (!state || typeof state !== 'object') return
+    const phase = String(state.phase || '')
+    if (!NON_TERMINAL_PHASES.includes(phase)) return
+    const lock = readJson(LOCK_FILE)
+    if (lock && pidAlive(Number(lock.pid))) return
+    const t = Date.parse(state.at)
+    if (!lock && Number.isFinite(t) && Date.now() - t < STALE_AFTER_MS) return
+    writeState({
+      phase: 'error',
+      error: `上次更新在「${phase}」阶段中途停了（网络断开、程序意外退出或机器重启），已自动复位到可重试状态；可以重新检查后重试。已完成或已失败的更新记录都保留着，不用改配置文件。`,
+      errorCode: 'PRIVHUB_UPDATE_INTERRUPTED',
+      interruptedFrom: phase,
+      interruptedAt: state.at || null,
+    })
+    log(`复位陈旧更新态：${phase} → error（锁 pid=${lock?.pid ?? '无'}，state.at=${state.at || '无'}）`)
+  } catch (e) {
+    log(`陈旧态复位失败（不影响本次命令）：${e?.message || e}`)
+  }
+}
+
 /* ============ 命令 ============ */
 
 function summary(cand, current) {
@@ -932,6 +983,8 @@ const run = {
   check: cmdCheck, apply: cmdApply, rollback: cmdRollback, daemon: cmdDaemon, status: cmdStatus, prune: cmdPrune,
 }[cmd]
 if (!run) { usage(); process.exit(cmd ? 1 : 0) }
+/* 所有恢复入口（status/check/apply/rollback/daemon）启动前先兜底复位陈旧态。 */
+reconcileStaleState()
 run().then((code) => {
   /* daemon 是常驻进程：它的函数只是装好定时器就返回，不能跟着 process.exit ——
    * 否则控制层拉起的守护会在启动后 0ms 退出（日志里一条「退出 code=0」），

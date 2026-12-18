@@ -2066,6 +2066,24 @@ function startUpdaterTask(command, label) {
       updateApplyChild = null
       updateApplyStartedAt = 0
       log(`${label}进程退出 code=${code} signal=${signal ?? ''}`)
+      /* issue#12 P0 兜底：子进程非终态、异常退出时复位 update-state.json。
+       * 正常完成时 phase 已是 done/error/idle，条件不成立，绝不覆写成功/失败记录。 */
+      try {
+        const st = readJson(UPDATE_STATE)
+        const phase = st && String(st.phase || '')
+        if (phase && !['done', 'error', 'idle'].includes(phase) && (code !== 0 || signal)) {
+          writeJsonAtomic(UPDATE_STATE, {
+            ...st,
+            phase: 'error',
+            error: `上次更新在「${phase}」阶段中途停了（进程退出 code=${code ?? '?'} signal=${signal || '无'}），已自动复位，可以重新检查并重试；已完成或已失败的更新记录都保留着，不用改配置文件。`,
+            errorCode: 'PRIVHUB_UPDATE_INTERRUPTED',
+            interruptedFrom: phase,
+            interruptedAt: st.at || null,
+            at: new Date().toISOString(),
+          })
+          log(`${label}异常退出，已复位陈旧更新态：${phase} → error`)
+        }
+      } catch (e) { log(`${label}复位 update-state 失败（不影响控制层）：${e?.message || e}`) }
     })
     log(`${label}已启动 pid=${child.pid}`)
     return { started: true, pid: child.pid ?? null }

@@ -42,6 +42,7 @@ const UpdatePanel = {
       msgKind: 'info',
       status: null,
       drain: null,        // G13 同源排空状态：未完成数=0 才可切换
+      showDrainTasks: false, // 「查看未完成任务」明细展开开关
       health: null,       // 备槽健康摘要（观察窗口实时显示）
       observeMs: 0,       // 观察窗口倒计时（秒）
       observeTimer: null,
@@ -83,7 +84,20 @@ const UpdatePanel = {
     state() { return (this.status && this.status.state) || {} },
     phase() { return this.state.phase || 'idle' },
     phaseText() { return PHASE_LABEL[this.phase] || this.phase },
-    active() { return ['checking', 'preparing', 'downloading', 'extracting', 'staging', 'switching'].includes(this.phase) },
+    /* issue#12：非终态但状态很久没动、且没有真正在跑的更新 → 上次中途停了的僵尸态。
+     * 终态（done/error/idle）不算；applying/busy 不算，避免误伤正在进行的更新。 */
+    stale() {
+      if (this.applying || this.busy) return false
+      if (!['checking', 'preparing', 'downloading', 'extracting', 'staging', 'switching'].includes(this.phase)) return false
+      const t = Date.parse(this.state && this.state.at)
+      return Number.isFinite(t) && (Date.now() - t) > 10 * 60 * 1000
+    },
+    /* 后端复位留下的现场（interruptedFrom）也算僵尸态余波，重试入口要继续可见。 */
+    interrupted() { return !!(this.state && this.state.interruptedFrom) },
+    active() {
+      if (this.stale) return false
+      return ['checking', 'preparing', 'downloading', 'extracting', 'staging', 'switching'].includes(this.phase)
+    },
     progress() {
       const n = Number(this.state.progress)
       if (!Number.isFinite(n)) return null
@@ -100,10 +114,28 @@ const UpdatePanel = {
     drained() { return !!(this.drain && this.drain.drained) },
     drainPending() { return this.drain ? this.drain.pending : null },
     drainHint() { return (this.drain && this.drain.hint) || '正在读取排空状态…' },
+    drainTasks() { return (this.drain && Array.isArray(this.drain.tasks)) ? this.drain.tasks : [] },
+    /* issue#12 / 蓝图 §4.1：排空门禁是对的（保护数据），但要说清卡在哪几个任务、去哪处理。 */
+    drainReason() {
+      if (!this.drain || this.drained) return ''
+      const tasks = (this.drain && Array.isArray(this.drain.tasks)) ? this.drain.tasks : []
+      const sample = tasks.slice(0, 3).map((t) => `${t.action || '任务'}${t.target ? '（' + t.target + '）' : ''}`).join('、')
+      const detail = sample ? `，卡住的有：${sample}${tasks.length > 3 ? ' 等' : ''}` : ''
+      const p = this.drainPending
+      const n = (p === null || p === undefined || p < 0) ? '若干' : p
+      return `还有 ${n} 个没完成的任务挡着切换（这是为了保护数据）${detail}。请点下面的「查看未完成任务」逐个处理，处理完回来再点「立即更新」就行。`
+    },
+    /* issue#12 / 蓝图 §4.1：中途停了不能让人干等 —— 说清可重试、不用改配置文件。 */
+    staleReason() {
+      if (!this.stale && !this.interrupted) return ''
+      const from = (this.state && (this.state.interruptedFrom || this.state.phase)) || '更新'
+      return `上次更新中途停了（${from} 阶段：网络断开、程序意外退出或机器重启），已经复位到可重试状态。可以重新检查、重新试，不用去改配置文件；已完成或已失败的更新记录都保留着。`
+    },
     /* 蓝图 4.1：「立即更新」不可点时必须给人话原因，而不是只把按钮变灰。 */
     applyDisabledReason() {
       if (!this.ready) return this.notReadyReason
-      if (this.drain && !this.drained) return '还有没完成的任务要先处理：' + this.drainHint
+      if (this.staleReason) return this.staleReason
+      if (this.drain && !this.drained) return this.drainReason
       if (!this.newer) {
         return this.config.source === 'dir'
           ? '本机目录源里没有比现在更新的版本（它不联网，外网新版看不到）；要查外网新版请改用发布清单源或代码仓库源'
@@ -125,6 +157,13 @@ const UpdatePanel = {
   },
   methods: {
     say(text, kind) { this.msg = text; this.msgKind = kind || 'info' },
+
+    /** issue#12 / 蓝图 §4.1：僵尸态自救入口。重新检查会让稳定层启动时兜底复位，
+     *  之后用户可直接点「立即更新」重试 —— 不用去改配置文件。 */
+    async retry() {
+      this.say('上次更新中途停了，正在重新检查；查完可直接点「立即更新」重试。', 'info')
+      await this.check()
+    },
 
     /** 蓝图 4.1：把配置里的英文源名翻成人话，供结果文案与版本卡片复用。 */
     sourceLabel(s) {
@@ -214,10 +253,15 @@ const UpdatePanel = {
         } else {
           this.say(`发现新版本 ${r.candidate}（当前 ${r.current || this.current}，${from}），可在下方点「立即更新」查看更新步骤`, 'ok')
         }
-        await this.load()
       } catch (e) {
         this.say('检查失败：' + (e && e.message ? e.message : e), 'error')
-      } finally { this.busy = '' }
+      } finally {
+        this.busy = ''
+        /* 第三层修复（issue#12，3182 git 路径真点抓出）：check 成功 / !r.ok / 异常
+         * 三条路径都重新读 status。否则 !r.ok 早退时仍用旧 state 算 interrupted()，
+         * 「上次更新中途停了」卡要手动刷新才消失。load() 自带 try/catch，不会再抛。 */
+        await this.load()
+      }
     },
 
     async applyUpdate() {
@@ -237,7 +281,7 @@ const UpdatePanel = {
       try {
         const r = await api('/privhub/api/update/apply', { method: 'POST', body: '{}' })
         if (!r || !r.ok) {
-          if (r && r.code === 'PRIVHUB_UPDATE_NOT_DRAINED') this.drain = { drained: false, pending: r.pending, hint: r.error }
+          if (r && r.code === 'PRIVHUB_UPDATE_NOT_DRAINED') this.drain = { drained: false, pending: r.pending, hint: r.error, tasks: r.tasks || [] }
           this.say((r && r.error) || '启动更新失败', 'error')
           return
         }
@@ -362,8 +406,17 @@ const UpdatePanel = {
           </div>
         </div>
 
+        <!-- issue#12：更新中途停了 —— 人话说明 + 可点的重新检查/重试入口，不用改配置文件 -->
+        <div v-if="stale || interrupted" :style="card">
+          <div style="font-weight:600;margin-bottom:6px;color:#b7791f">上次更新中途停了</div>
+          <div style="font-size:13px;color:var(--muted);line-height:1.7">{{ staleReason }}</div>
+          <div style="margin-top:8px">
+            <button :style="btnPrimary" @click="retry" :disabled="!!busy || active">重新检查 / 重试</button>
+          </div>
+        </div>
+
         <!-- 更新进行中 / 结果 -->
-        <div v-if="active || phase === 'error' || phase === 'done'" :style="card">
+        <div v-if="active || stale || phase === 'error' || phase === 'done'" :style="card">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
             <div style="font-weight:600">{{ phaseText }}<span v-if="candidate"> → {{ candidate }}</span></div>
             <div v-if="progress !== null && active" style="font-size:12px;color:var(--muted)">{{ progress }}%</div>
@@ -388,6 +441,16 @@ const UpdatePanel = {
           <div style="margin-top:8px;font-size:13px">
             <span :style="{ color: drained ? '#1e8449' : '#c0392b' }">{{ drained ? '● 排空完成' : '● 排空未通过' }}</span>
             <span style="color:var(--muted);margin-left:8px">{{ drainHint }}<span v-if="drainPending !== null">（未完成 {{ drainPending }}）</span></span>
+            <button v-if="!drained && drainTasks.length" :style="btn" style="margin-left:8px;padding:3px 8px;font-size:12px" @click="showDrainTasks = !showDrainTasks">
+              {{ showDrainTasks ? '收起未完成任务' : '查看未完成任务' }}
+            </button>
+          </div>
+          <div v-if="!drained && showDrainTasks && drainTasks.length" style="margin-top:6px;font-size:12px;color:var(--muted);line-height:1.7">
+            <div v-for="(t, i) in drainTasks" :key="t.jobId || i">
+              {{ i + 1 }}. {{ t.action || '任务' }}<span v-if="t.target"> · {{ t.target }}</span>
+              <span v-if="t.openedAt"> · {{ fmtTime(t.openedAt) }}</span>
+            </div>
+            <div v-if="drainPending > drainTasks.length">… 另有 {{ drainPending - drainTasks.length }} 个未展示（共 {{ drainPending }} 个）</div>
           </div>
           <div style="margin-top:4px;font-size:13px">
             <span :style="{ color: targetHealthy ? '#1e8449' : '#c0392b' }">{{ targetHealthy ? '● 备槽健康' : '● 备槽未就绪' }}</span>
@@ -412,7 +475,7 @@ const UpdatePanel = {
             </button>
             <button :style="btn" @click="rollback" :disabled="!!busy || active"
                     title="回滚到上一版本（需要上一版本仍在 releases/ 中）">回滚到上一版</button>
-            <span v-if="applyDisabledReason && !busy && !active" style="font-size:12px;color:#b7791f">为什么不能更新：{{ applyDisabledReason }}</span>
+            <span v-if="applyDisabledReason && !busy" style="font-size:12px;color:#b7791f">为什么不能更新：{{ applyDisabledReason }}</span>
             <span style="font-size:12px;color:var(--muted)">切前须排空（未完成数=0）；健康不过不动活动槽；异常观察窗口自动回滚。</span>
           </div>
         </div>

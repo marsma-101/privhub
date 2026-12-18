@@ -308,19 +308,31 @@ export function apply(ctx: Context): void {
       .catch((e) => console.warn('[update] jobClose 记账失败:', e?.message || e))
   }
 
-  /** 切换前排空：与 G13 /status/drain 同源（I4.listIncomplete），未完成数=0 才放行。 */
-  const drainState = async (): Promise<{ drained: boolean; pending: number; source: string; hint: string }> => {
+  /** 切换前排空：与 G13 /status/drain 同源（I4.listIncomplete），未完成数=0 才放行。
+   *  门禁判定不动；附加 tasks 摘要（什么事/哪个文件），供前端给出人话出路（蓝图 §4.1）。 */
+  const drainState = async (): Promise<{
+    drained: boolean; pending: number; source: string; hint: string;
+    tasks: Array<{ jobId: string; action: string; target: string; openedAt: number }>;
+  }> => {
     if (!ledger) {
       // 账本未装载：保守不放行（宁可拒绝切换，也不在未知未完成数下切槽）
-      return { drained: false, pending: -1, source: 'ledger-unavailable', hint: 'I4 账本未装载，无法确认排空状态，已阻止切换' }
+      return { drained: false, pending: -1, source: 'ledger-unavailable', hint: 'I4 账本未装载，无法确认排空状态，已阻止切换', tasks: [] }
     }
     const list = await ledger.listIncomplete()
     const pending = list.length
+    /* 明细截断到 10 条 + 前端展示 pending 总数：既说清卡在哪，又不让接口无限膨胀。 */
+    const tasks = list.slice(0, 10).map((x) => ({
+      jobId: String(x.jobId || ''),
+      action: String(x.action || ''),
+      target: typeof x.target === 'string' ? x.target : '',
+      openedAt: Number(x.openedAt) || 0,
+    }))
     return {
       drained: pending === 0,
       pending,
       source: 'i4:listIncomplete',
       hint: pending === 0 ? '无未完成任务，可继续蓝绿切换' : `仍有 ${pending} 个未完成任务，请等待完成或逐任务重试后再切换`,
+      tasks,
     }
   }
 
@@ -481,7 +493,7 @@ export function apply(ctx: Context): void {
       if (!drain.drained) {
         return json(res, 409, {
           ok: false, error: drain.hint, code: 'PRIVHUB_UPDATE_NOT_DRAINED',
-          pending: drain.pending, drained: false,
+          pending: drain.pending, drained: false, tasks: drain.tasks,
         })
       }
 
