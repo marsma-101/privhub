@@ -56,6 +56,13 @@ const MODE_HINT = {
  * 蓝图前端显示篇 rev31「地址需校正」：不说「漂移」、不制造丢文件的恐慌。 */
 const DRIFT_HELP = '有些文件在系统里记的位置，和磁盘上现在的位置对不上了（通常是文件被挪过盘）。这不代表文件丢了——系统仍按记录找得到它们。扫描登记会自动重新校对；校对后仍打不开的，会列在下面「没成」的明细里。'
 
+/* 保留规则与「迁移前检查」共用一份（同一浏览器、同一 localStorage；跨插件只经全局事件）。
+ * 主人 2026-12-18：保留什么/按什么规则/保留哪个卷要能看、能设、搬移前明确确认，不许静默定向。 */
+const KEEP_RULE_KEY = 'privhub_precheck_keep_rule'
+function readKeepRule() {
+  try { return localStorage.getItem(KEEP_RULE_KEY) === 'full' ? 'full' : 'incremental' } catch { return 'incremental' }
+}
+
 const StoreOpsPanel = {
   name: 'admin-storeops',
   data() {
@@ -81,8 +88,8 @@ const StoreOpsPanel = {
       mvProject: '',
       mvIncludePersonal: false,
       mvMode: 'keep',
-      /* 迁移方式（蓝图 3-D §2.5 / §4.5）：默认增量（跳过已完成 + 查重命中跳过）。 */
-      mvMigrationMode: 'incremental',
+      /* 迁移方式（蓝图 3-D §2.5 / §4.5）：与「迁移前检查」共享的保留规则；默认增量。 */
+      mvMigrationMode: readKeepRule(),
       /* 预检：将因查重命中而跳过的条数（蓝图 §4.5「将跳过 N 个已存在文件」）。 */
       pvDedupSkip: 0,
       mvDeleteSource: false,
@@ -123,11 +130,17 @@ const StoreOpsPanel = {
       return this.scanVolumeId === SO_DEFAULT ? '默认库根' : (v ? (v.label || v.root) : this.scanVolumeId)
     },
     modeHint() { return MODE_HINT[this.mvMode] || '' },
-    /* 迁移方式差异说明（一行）。 */
+    /* 保留规则的人话说明：不再用一句「静默改指向」糊过去。 */
     migrationModeHint() {
       return this.mvMigrationMode === 'full'
-        ? '全量＝忽略已完成记录与查重，候选里的文件全部重搬一遍'
-        : '增量＝跳过已完成条目，已存在同内容文件也跳过搬运并改指向'
+        ? '不查重：每条都重新搬一遍，目标卷可能出现两份同内容文件。'
+        : '内容相同的，保留目标卷里已有的那份；源卷这份跳过搬运并改指向（不重复占空间）。'
+    },
+    /* 保留哪个卷的数据：搬移前明说，由用户在确认框里再次确认。 */
+    keepVolumeText() {
+      return this.mvMigrationMode === 'full'
+        ? '每条都搬到所选目标卷；不存在「保留谁」的取舍。'
+        : '命中重复时保留的是目标卷里已有的那份，源卷那份跳过并改指向；目标卷在上方选择。'
     },
     mvRunning() { return !!(this.mvStatus && this.mvStatus.running) },
     mvPhase() {
@@ -197,7 +210,23 @@ const StoreOpsPanel = {
     },
     scanRunning() { return !!(this.scanStatus && this.scanStatus.run && this.scanStatus.run.running) },
   },
+  watch: {
+    /* 用户在「迁移」里改了规则 → 回写同一份，保证「迁移前检查」报告与搬移一致。 */
+    mvMigrationMode(v) {
+      try { localStorage.setItem(KEEP_RULE_KEY, v === 'full' ? 'full' : 'incremental') } catch { /* 忽略 */ }
+    },
+  },
   methods: {
+    /* 「迁移前检查」里改了规则 → 同源回显，避免两处说法打架。 */
+    onKeepRule(ev) {
+      const v = ev && ev.detail
+      if (v === 'full' || v === 'incremental') this.mvMigrationMode = v
+    },
+    /* 跳到体检报告：跨插件只经全局事件（不 import 别人的模块）。 */
+    goPrecheck() {
+      try { window.dispatchEvent(new CustomEvent('privhub:go-precheck')) }
+      catch { soToast('请到 管理控制台 → 存储中心 → 迁移前检查 查看', 'warn') }
+    },
     /* ---------- 面板 A：文件清单（entries 分页） ---------- */
     async loadEntries(offset) {
       if (this.listBusy) return
@@ -434,7 +463,9 @@ const StoreOpsPanel = {
         title: '开始物理搬移 → ' + targetText,
         message: '· 范围：仅勾选的 ' + ids.length + ' 条候选（先扫描登记、再单独发起搬移）'
           + (this.mvIncludePersonal ? '，含个人空间' : '，不含个人空间') + '\n'
-          + '· 形态：' + modeText + '\n'
+          + '· 保留规则：' + this.migrationModeHint + '\n'
+           + '· 保留哪个卷：' + this.keepVolumeText + '\n'
+           + '· 形态：' + modeText + '\n'
           + '· ' + (this.mvDeleteSource ? '搬完删除源文件（真正的移动）' : '源文件保留（可回退）') + '\n'
           + (this.mvTargetId !== SO_DEFAULT
             ? '· ' + (this.mvSetDefault ? '搬完把默认写入卷切到目标卷（旧文件不跟过去，新上传落新盘）' : '不切换默认写入卷') + '\n'
@@ -634,10 +665,16 @@ const StoreOpsPanel = {
         this.canUse = !!u && u.role === 'system_admin'
       }
     } catch { this.canUse = false }
+    /* 进页面时对齐体检报告里已选好的保留规则（同一事实来源）。 */
+    this.mvMigrationMode = readKeepRule()
+    try { window.addEventListener('privhub:keep-rule', this.onKeepRule) } catch { /* 忽略 */ }
     if (this.canUse) void this.load()
     else this.loading = false
   },
-  beforeUnmount() { this.stopScanPoll(); this.stopMovePoll() },
+  beforeUnmount() {
+    this.stopScanPoll(); this.stopMovePoll()
+    try { window.removeEventListener('privhub:keep-rule', this.onKeepRule) } catch { /* 忽略 */ }
+  },
   template: `
     <div class="so-wrap">
       <!-- 非超管：整页隐藏（入口 capFeature 过滤之外的第二道拦截） -->
@@ -826,16 +863,20 @@ const StoreOpsPanel = {
             </div>
 
             <div class="ad-field" data-role="migration-mode">
-              <label class="ad-label">迁移方式（全量 / 增量）</label>
+              <label class="ad-label">保留规则：发现重复时保留哪一份</label>
               <div class="so-modes">
                 <label class="so-mode" :class="{ on: mvMigrationMode === 'incremental' }">
-                  <input type="radio" value="incremental" v-model="mvMigrationMode" data-role="mode-incremental" /> 增量迁移（默认）
+                  <input type="radio" value="incremental" v-model="mvMigrationMode" data-role="mode-incremental" /> 内容相同的，保留目标卷已有那份
                 </label>
                 <label class="so-mode" :class="{ on: mvMigrationMode === 'full' }">
-                  <input type="radio" value="full" v-model="mvMigrationMode" data-role="mode-full" /> 全量迁移
+                  <input type="radio" value="full" v-model="mvMigrationMode" data-role="mode-full" /> 不查重，每条都重新搬
                 </label>
               </div>
-              <div class="ad-dim" style="margin-top:6px;line-height:1.6">{{ migrationModeHint }}</div>
+              <div class="ad-dim" style="margin-top:6px;line-height:1.6">这条规则会怎样处理重复：{{ migrationModeHint }}</div>
+              <div class="ad-hint-block" style="margin-top:6px;line-height:1.7" data-role="keep-rule-detail">
+                保留哪个卷的数据：{{ keepVolumeText }}
+              </div>
+              <button class="ad-btn ad-btn-sm" style="margin-top:6px" @click="goPrecheck" data-role="go-precheck">看迁移前检查报告（重复文件/漂移/规则）</button>
             </div>
 
             <div class="ad-field">
@@ -879,7 +920,7 @@ const StoreOpsPanel = {
               </div>
               <div v-if="pvMsg" class="ad-dim" style="margin-top:6px" data-role="preview-msg">{{ pvMsg }}</div>
               <div v-if="pvDedupSkip > 0" class="ad-dim" style="margin-top:4px;color:var(--ad-primary)" data-role="dedup-precheck">
-                🔍 查重预检：将跳过 <strong>{{ pvDedupSkip }}</strong> 个已存在文件（内容相同，不重复搬运）
+                🔍 查重预检：按上面的保留规则，将跳过 <strong>{{ pvDedupSkip }}</strong> 份（保留的是目标卷已有的那份，源卷这份只改指向、不重复占空间）
               </div>
               <details class="so-details" v-if="pvExcluded"><summary>技术详情 · 没进候选的</summary>
                 <div class="ad-dim" style="margin-top:4px">

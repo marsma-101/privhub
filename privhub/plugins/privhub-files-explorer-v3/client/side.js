@@ -102,8 +102,15 @@ const SidePanel = {
     newPage() { newPageFile() },
     newMindmap() { newMindmapFile() },
     dupScan() {
-      if (window.PrivHub.openRagDup) window.PrivHub.openRagDup()
-      else window.PrivHub.toast('查重页面未就绪（AI 工具未加载）', 'error')
+      /* AI 查重在位就走原路径；未启用时不再把按钮灰掉让人点了没反应 ——
+       * 给明确说明 + 管理员可用的按内容指纹查重替代（迁移前检查）。 */
+      if (window.PrivHub.openRagDup) { window.PrivHub.openRagDup(); return }
+      const u = window.PrivHub && window.PrivHub.AUTH && window.PrivHub.AUTH.user
+      const admin = !!u && (u.role === 'system_admin' || u.role === 'sys_admin')
+      const msg = admin
+        ? '内容查重需要 AI 工具，当前未启用。可到「管理控制台 → 存储中心 → 迁移前检查」按文件内容指纹查看重复文件（只读，不改文件）。'
+        : '内容查重需要 AI 工具，当前未启用。请让管理员到「管理控制台 → 存储中心 → 迁移前检查」按文件内容指纹查看重复文件。'
+      window.PrivHub.toast(msg, 'warn')
     },
     go(view) { if (nav.hasBarView(view)) nav.setActiveView(view, { noToggle: true }) },
     /* ---- 详情标签：标签 / 引用链 / 文件操作（与旧详情面板同源） ---- */
@@ -240,7 +247,7 @@ const SidePanel = {
         <button class="v3-act" title="新建 HTML 页面（.html，暂不支持在线编辑）" @click="newPage"><span class="v3-act-ico">🌐</span><span class="v3-act-t">HTML 页面</span></button>
         <button class="v3-act" title="新建思维导图（.mindmap 大纲）" @click="newMindmap"><span class="v3-act-ico">🧠</span><span class="v3-act-t">思维导图</span></button>
         <div class="v3-side-sec">整理</div>
-        <button class="v3-act" :disabled="!hasRag" :title="hasRag ? '打开本项目查重（内容级，可一键清理重复）' : 'AI 工具未启用'" @click="dupScan"><span class="v3-act-ico">🔁</span><span class="v3-act-t">项目查重</span></button>
+        <button class="v3-act" :title="hasRag ? '打开本项目查重（内容级，可一键清理重复）' : 'AI 查重未启用；点开看说明与替代入口（按内容指纹查重）'" @click="dupScan"><span class="v3-act-ico">🔁</span><span class="v3-act-t">项目查重</span></button>
         <div class="v3-side-links">
           <button v-if="hasFav" class="v3-act-link" title="我的收藏" @click="go('favorites')">⭐ 收藏</button>
           <button v-if="hasTrash" class="v3-act-link" title="回收站" @click="go('trash')">🗑 回收站</button>

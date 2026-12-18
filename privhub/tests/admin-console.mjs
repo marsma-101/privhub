@@ -326,6 +326,26 @@ const API_FIXTURES = {
   '/privhub/api/audit/stats': { ok: true, entries: 3712, badBlocks: 0, healthy: true },
   '/privhub/api/trash-list': { ok: true, trash: [] },
   '/privhub/api/volumes/list': { ok: true, volumes: [{ id: 'v1', label: '主库', root: 'G:\\data-files', files: 5, bytes: 100, isSystemRoot: true }, { id: 'v2', label: '2号库', root: 'G:\\new-lib', files: 2, bytes: 50, isSystemRoot: false }], defaultVolumeId: 'v1' },
+  /* 迁移前检查（2026-12-18 适配 bug 守卫）：api() 回**扁平**响应体，面板必须经
+   * pcApi 包一层 .data 才读得到。这里刻意给非 0 真值，漏包则五卡全 0、结论卡在⏳。 */
+  '/privhub/api/storeinfo/status': {
+    ok: true, volumeId: null, entries: 203, pathDrift: 203, sampled: 10, sampledEncrypted: 0,
+    driftRecent: [{ id: 'd1', project: '公共', virtualPath: '挪过的文件.txt', recordedPath: 'G:\\old\\挪过的文件.txt', resolvedPath: 'G:\\new\\挪过的文件.txt' }],
+  },
+  '/privhub/api/index/hash/status': { ok: true, totalHashes: 183, entries: 203, builtAt: Date.now(), building: false },
+  '/privhub/api/storeinfo/duplicates': {
+    ok: true, groupCount: 2, fileCount: 4, hashedFiles: 183, unhashedFiles: 0,
+    groups: [
+      { hash: 'a1b2c3d4e5f6', count: 2, size: 1234, ext: '.txt', entries: [
+        { id: 'x1', project: '公共', virtualPath: '同一份.txt', size: 1234, ext: '.txt', volumeId: null, physicalPath: 'G:\\pool\\x1' },
+        { id: 'x2', project: 'A项目', virtualPath: '同一份.txt', size: 1234, ext: '.txt', volumeId: 'v2', physicalPath: 'G:\\new-lib\\x2' },
+      ] },
+      { hash: 'ffeeddccbbaa', count: 2, size: 5678, ext: '.md', entries: [
+        { id: 'y1', project: '公共', virtualPath: '手册.md', size: 5678, ext: '.md', volumeId: null, physicalPath: 'G:\\pool\\y1' },
+        { id: 'y2', project: 'A项目', virtualPath: '手册.md', size: 5678, ext: '.md', volumeId: 'v2', physicalPath: 'G:\\new-lib\\y2' },
+      ] },
+    ],
+  },
   '/privhub/api/publish/list': {
     ok: true,
     publishes: [
@@ -952,14 +972,15 @@ await Promise.resolve(); await vueGlobal.nextTick()
 const startBox = findByClass(mountHost, 'ad-ov-start')
 ok(!!startBox && textOf(startBox).includes('用户管理'), '概览有「新手第一步」建议（指向用户管理）')
 
-/* ══════════ 7.7 存储中心（四页合并 + 4 标签） ══════════
+/* ══════════ 7.7 存储中心（四页合并 + 5 标签） ══════════
  * 2026-12-08 系统运维 UI 重排 v1（主人拍板）：原「存储 / 存储运维（超管）/
- * 存储迁移 / 自检」四页合并为**一个存储中心主页面 + 4 个标签**
- * （卷与水位 | 迁移 | 索引运维 | 自检），系统更新也并入本页折叠区。
+ * 存储迁移 / 自检」四页合并为**一个存储中心主页面 + 4 个标签**。
+ * 2026-12-18 主人新需求：加第 5 个「迁移前检查」聚合标签（卷状态/清单/重复/
+ * 地址需校正/可搬预览一屏看完），下面按 5 个标签钉契约。系统更新仍在折叠区。
  * 旧断言（3 段页内标签 + 「搬迁与整理」引导卡）已随结构退役而改写 ——
  * 这里钉的是新结构：4 个一级标签、每个标签一句通俗说明、默认落在「卷与水位」、
  * 旧路由 key 落到对应标签。 */
-console.log('\n── 存储中心结构与 4 标签 ──')
+console.log('\n── 存储中心结构与 5 标签（2026-12-18 增「迁移前检查」） ──')
 mod.panelbus.openAdminRoute('ops/storage')
 await vueGlobal.nextTick()
 /* 存储页 load（volumes→settings 两段 await）+ 子面板各自 load，多 flush 几轮。 */
@@ -967,14 +988,32 @@ for (let i = 0; i < 8; i++) { await Promise.resolve(); await vueGlobal.nextTick(
 
 ok(!!findByClass(mountHost, 'st-hero'), '「卷与水位」标签顶部有现状摘要（先给结论）')
 const stTabs = [...(findByClass(mountHost, 'st-tabs')?.children || [])].filter((c) => String(c.className || '').split(/\s+/).includes('st-tab'))
-ok(stTabs.length === 4, '存储中心分 4 个标签（实际 ' + stTabs.length + '）')
-for (const name of ['卷与水位', '迁移', '索引运维', '自检']) {
+ok(stTabs.length === 5, '存储中心分 5 个标签（实际 ' + stTabs.length + '）')
+for (const name of ['卷与水位', '迁移前检查', '迁移', '索引运维', '自检']) {
   ok(stTabs.some((t) => textOf(t).includes(name)), `标签含「${name}」`)
 }
 /* 第 5 点：每个标签配一句通俗说明（渲染在标签下方，随标签切换）。 */
 const tabHintBox = findByClass(mountHost, 'ad-hint-block')
 ok(!!tabHintBox && textOf(tabHintBox).length > 10,
   '标签下方渲染出一句通俗说明（第 5 点）')
+
+/* 2026-12-18 前端门禁真 bug 守卫：api() 回扁平体，pcApi 必须包一层 .data。
+ * 漏包时四个接口全 undefined ⇒ status=null ⇒ 结论永远⏳、五卡全 0。
+ * 这里用**非 0 桩数据真挂载**，断言面板读到的是真值而不是 0。 */
+{
+  const tabPre = stTabs.find((t) => textOf(t).includes('迁移前检查'))
+  ok(!!tabPre, '找到「迁移前检查」标签')
+  tabPre.dispatch('click')
+  await vueGlobal.nextTick()
+  for (let i = 0; i < 8; i++) { await Promise.resolve(); await vueGlobal.nextTick() }
+  const preText = textOf(mountHost)
+  ok(preText.includes('2 块盘'), '体检报告读到 volumes/list 非0数据（2 块盘）')
+  ok(preText.includes('203 个文件'), '体检报告读到 storeinfo/status 非0数据（203 个文件）')
+  ok(preText.includes('2 组 / 4 份'), '体检报告读到 duplicates 非0数据（2 组 / 4 份）')
+  ok(preText.includes('203 个'), '地址需校正读到 203 条（不是默认 0）')
+  ok(!preText.includes('正在体检…') && preText.includes('有 205 处要先看清楚'),
+    '结论徽标按非0数据给出🟡结论（不再卡在⏳）')
+}
 
 /* 切到「自检」标签：原 ops/doctor 面板（.ad-pnl[data-state] 四态外壳）应出现 */
 const tabDoctor = stTabs.find((t) => textOf(t).includes('自检'))
@@ -1020,7 +1059,7 @@ console.log('\n── 索引运维：进度可见性 / 缺失不算异常 ──
 }
 
 /* 切到「迁移」：内嵌原『存储运维（超管）』面板（slot=admin-storeops），不重写业务 */
-const tabMigrate = stTabs.find((t) => textOf(t).includes('迁移'))
+const tabMigrate = stTabs.find((t) => textOf(t).includes('迁移') && !textOf(t).includes('迁移前检查'))
 ok(!!tabMigrate, '找到「迁移」标签')
 tabMigrate.dispatch('click')
 await vueGlobal.nextTick()

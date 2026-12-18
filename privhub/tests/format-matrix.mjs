@@ -221,8 +221,11 @@ function prepareRoot() {
   /* 上一轮的样本要先清掉：/api/upload 对同名文件返回 409（不覆盖），
    * 不清就会「这一轮全没传上去、表里全是上一轮的结果」——这种假绿最危险。 */
   rmSync(join(TEST_ROOT, 'data-files', PROJECT, SUB), { recursive: true, force: true })
-  /* /api/upload 不自动建子目录（「目标目录不存在」）——探针要测子路径，故先把目录建出来 */
-  mkdirSync(join(TEST_ROOT, 'data-files', PROJECT, SUB), { recursive: true })
+  /* v6 扁平化后「目录是否存在」只在索引里判定（core.resolveUploadTarget →
+   * fi.getByPath(project, relDir).isDir），磁盘上不再有项目/子目录的概念。
+   * 旧版这里只 mkdirSync 磁盘目录，索引里没有登记 → 上传一律 400「目标目录不存在」，
+   * 63 个样本全传不上去、产出空矩阵。真正的建目录在 main() 登录后走 /api/mkdir。
+   * 磁盘目录仍清一下（兼容任何非扁平回退路径），但不再指望它让上传通过。 */
   /* scripts 也要链进来：.doc 的兜底链是 word-extractor → scripts/doc2md.py（Python）。
    * 不链它的话，探针测到的失败原因是「脚本不存在」，而不是真实部署里的原因。
    * ⚠ 本批实测发现本机的 python.exe 只是 Microsoft Store 的占位别名（没有真 Python），
@@ -277,9 +280,18 @@ async function main() {
   const token = await lib.loginOk('admin', 'admin123')
   log('已登录隔离实例 admin@' + PORT)
 
-  /* 上传全部样本（真实接口，落盘加密） */
+  /* v6 扁平化：子目录只存在于索引里，磁盘 mkdirSync 已无效。upload 前必须
+   * 经 /api/mkdir 在索引登记「公共/矩阵样本」，否则 resolveUploadTarget 的
+   * fi.getByPath(project, relDir).isDir 不成立 → 400「目标目录不存在」。
+   * 重跑时目录可能已存在（mkdir 返回 false），此时索引条目仍在，直接复用即可。 */
+  const mk = await lib.POST('/privhub/api/mkdir', { token, body: { project: PROJECT, name: SUB } })
+  log('索引建目录 ' + PROJECT + '/' + SUB + ' → ' + mk.status + ' ' + String(mk.json && mk.json.ok))
+
+  /* 上传全部样本（真实接口，落盘加密）。overwrite=1 让重跑幂等：
+   * 磁盘子目录被清但索引旧条目还在时，同名上传会 409；覆盖分支先摘旧条目再登记。 */
   for (const s of SAMPLES) {
-    const r = await lib.uploadFile(token, PROJECT, SUB, s.name, s.buf)
+    const q = new URLSearchParams({ project: PROJECT, path: SUB, name: s.name, overwrite: '1' })
+    const r = await lib.POST('/privhub/api/upload?' + q.toString(), { token, raw: s.buf })
     if (!r.json || !r.json.ok) out('[warn] 上传失败 ' + s.name + ' → ' + r.status + ' ' + String(r.text).slice(0, 120))
   }
   const listed = await lib.listDir(token, PROJECT, SUB)

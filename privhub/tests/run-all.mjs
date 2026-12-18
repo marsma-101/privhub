@@ -237,7 +237,15 @@ async function main() {
 
   // 静态检查（不需要服务）：前端模板编译与已知显示 bug 回归
   console.log('\n[run-all] 运行静态与冷启动检查：前端模板 / 管理控制台 / 审计可靠性 / 交付完整性 / 首次部署 / 存储根与密钥安全 / A 批修复断言 / 预览上限断言 / 明文迁移 / JSON 损坏防护 / 并发写串行化 / 音视频 Range / 图谱布局 / 左栏导航 / 新层级导航 / 项目总览聚合 / 标题碰撞 / 思维导图 / 蓝绿运行时契约 / HTTP 更新源 / job 收口')
-  for (const script of ['frontend-templates.mjs', 'admin-console.mjs', 'personal-ui.mjs', 'audit-reliability.mjs', 'integrity.mjs', 'first-run.mjs', 'store-config.mjs', 'rag-resilience.mjs', 'model-parsing.mjs', 'link-parsing.mjs', 'dup-upload.mjs', 'storage-migration.mjs', 'json-corruption.mjs', 'write-serialization.mjs', 'preview-limits.mjs', 'preview-twin.mjs', 'doctor-repair-disabled.mjs', 'storeops-perf.mjs', 'mig-dedup.mjs', 'file-exts.mjs', 'nginx-direct.mjs', 'media-preview.mjs', 'office-doc.mjs', 'kg-layout.mjs', 'iconbar.mjs', 'layer-nav.mjs', 'roles.mjs', 'overview-aggregate.mjs', 'title-collision.mjs', 'mcp-protocol.mjs', 'mindmap.mjs', 'runtime-contract.mjs', 'update-source.mjs', 'migrator-verify.mjs', 'p0-stopgap.mjs', 'volumes-layer.mjs', 'migration-tools.mjs', 'job-close.mjs']) {
+  for (const script of ['frontend-templates.mjs', 'admin-console.mjs', 'personal-ui.mjs', 'audit-reliability.mjs', 'integrity.mjs', 'first-run.mjs', 'store-config.mjs', 'rag-resilience.mjs', 'model-parsing.mjs', 'link-parsing.mjs', 'dup-upload.mjs', 'storage-migration.mjs', 'json-corruption.mjs', 'write-serialization.mjs', 'preview-limits.mjs', 'preview-twin.mjs', 'doctor-repair-disabled.mjs', 'storeops-perf.mjs', 'mig-dedup.mjs', 'file-exts.mjs', 'nginx-direct.mjs', 'media-preview.mjs', 'office-doc.mjs', 'kg-layout.mjs', 'iconbar.mjs', 'layer-nav.mjs', 'roles.mjs', 'overview-aggregate.mjs', 'title-collision.mjs', 'mcp-protocol.mjs', 'mindmap.mjs', 'runtime-contract.mjs', 'update-source.mjs', 'migrator-verify.mjs', 'p0-stopgap.mjs', 'volumes-layer.mjs', 'migration-tools.mjs', 'job-close.mjs',
+      // P0-1（2026-12-18）9 个孤儿套件入闸：此前写了但从不在本清单里，等于没写。
+      // 前 4 个为纯静态源码断言；migration-ui-http 打 3190 主服务（只读 status）；
+      // 其余自 spawn 隔离实例（3197/3198/3193），串行执行端口不冲突。
+      'legacy-crossroot-fallback.mjs', 'issue9-10-fixes.mjs', 'storeops-panel-verify.mjs',
+      'migration-ui-http.mjs', 'migration-compat.mjs', 'doctor-path-stable-layer.mjs',
+      'storeinfo-verify.mjs', 'storeops-verify.mjs', 'format-matrix.mjs',
+      // 2026-12-18 迁移前探测留痕：repeat 清单/保留规则/体检聚合/查重入口四项的红绿守卫。
+      'pre-migration-probe.mjs']) {
     /* 2026-11-27：migrator-verify.mjs 随物理迁移器卸载已删除；缺文件时跳过并标注，
      * 不再让 MODULE_NOT_FOUND 打断整批回归（既有测试文件仍在则照常跑）。 */
     if (!existsSync(join(HERE, script))) {
@@ -278,8 +286,13 @@ async function main() {
      *                            （L1 总览的桶归类 / 卡点口径 / 均值分母 / null≠0），必须走 tsx。
      * 其余静态脚本不需要，保持原样调用。 */
     /*   · roles.mjs —— 进程内 `import()` 真身 `plugins/privhub-svc-cap/src/core.ts`
-     *                  （三层角色的分级判定是纯函数，直接对真身断言最可信），必须走 tsx。 */
-    const needsTsx = /(rag-resilience|file-exts|office-doc|model-parsing|link-parsing|dup-upload|storage-migration|json-corruption|media-preview|overview-aggregate|roles|volumes-layer|migration-tools|doctor-repair-disabled)\.mjs$/.test(script)
+     *                  （三层角色的分级判定是纯函数，直接对真身断言最可信），必须走 tsx。
+     * P0-1（2026-12-18）新增的 4 个（均为进程内 import .ts 真身，必须走 tsx）：
+     *   · legacy-crossroot-fallback.mjs —— import storeops/resolve.ts 与 storeinfo/index.ts
+     *   · doctor-path-stable-layer.mjs  —— import svc-fileindex/src/nginx-types.ts
+     *   · storeinfo-verify.mjs           —— import svc-storage/index.ts 与 svc-fileindex/index.ts
+     *   · storeops-verify.mjs            —— import storeops/index.ts 与 fileindex/core.ts */
+    const needsTsx = /(rag-resilience|file-exts|office-doc|model-parsing|link-parsing|dup-upload|storage-migration|json-corruption|media-preview|overview-aggregate|roles|volumes-layer|migration-tools|doctor-repair-disabled|legacy-crossroot-fallback|doctor-path-stable-layer|storeinfo-verify|storeops-verify)\.mjs$/.test(script)
     const args = needsTsx ? ['--import', 'tsx/esm', script] : [script]
     const p = spawn(process.execPath, args, { cwd: ROOT, stdio: 'inherit' })
     p.on('exit', (code) => resolve(code === 0))

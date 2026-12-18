@@ -468,6 +468,68 @@ export function registerRoutes(ctx: Context, svc: StoreInfoService, hooks: Store
     json(res, 200, { ok: true, total: all.length, offset, limit, entries })
   }, 'storeinfo-entries')
 
+  /* ---------------- 重复文件清单（迁移前检查；只读、不依赖 RAG） ----------------
+   * GET /privhub/api/storeinfo/duplicates
+   *
+   * 口径：内容指纹（SHA-256，透明解密后的明文）相同的**非个人空间、未删除**文件算一组。
+   * · 个人空间条目排除 —— 隐私边界：连管理员也不从这条全库探测口看到私人文件。
+   * · 只用索引里已有的指纹，不读字节、不建表、不搬文件；建表前如实报「未算指纹 N 个」。
+   * · 与 move-preview 的 dedupSkip 同源（同一内容哈希），但这里给的是「哪些位置/几组/每组几份」。
+   * · 路由自带 method→auth→authz（system_admin），不碰项目内文件字节，不进 admin-acl GUARD_PATHS。 */
+  ph.route('/privhub/api/storeinfo/duplicates', async (req, res) => {
+    const u = guard(req, res, 'GET')
+    if (!u) return
+    const fi = fileindexOf(ctx)
+    if (!fi) {
+      json(res, 503, { ok: false, error: '主索引服务未就绪（ctx.fileindex 不可用），重复清单暂不可用' })
+      return
+    }
+    type DupEntry = {
+      id: string; project: string; virtualPath: string; size: number; ext: string
+      volumeId: string | null; source: string; physicalPath: string
+    }
+    type DupGroup = { hash: string; count: number; size: number; ext: string; entries: DupEntry[] }
+    const byHash = new Map<string, DupEntry[]>()
+    let hashedFiles = 0
+    let unhashedFiles = 0
+    let personalSkipped = 0
+    for (const e of fi.all()) {
+      if (e.isDir || e.trashed) continue
+      if (e.personal === true || e.access?.visibility === 'personal') { personalSkipped++; continue }
+      const extras = e as unknown as { contentHash?: string; sha256?: string }
+      const h = String(extras.contentHash ?? extras.sha256 ?? '').trim().toLowerCase()
+      if (!/^[0-9a-f]{64}$/.test(h)) { unhashedFiles++; continue }
+      hashedFiles++
+      const arr = byHash.get(h) ?? []
+      arr.push({
+        id: e.id, project: e.project, virtualPath: e.virtualPath,
+        size: Number(e.size) || 0, ext: e.ext || '', volumeId: e.volumeId ?? null,
+        source: e.source || '', physicalPath: e.physicalPath || fi.resolvePhysical(e) || '',
+      })
+      byHash.set(h, arr)
+    }
+    const groups: DupGroup[] = []
+    for (const [hash, entries] of byHash) {
+      if (entries.length < 2) continue
+      entries.sort((a, b) => a.project.localeCompare(b.project) || a.virtualPath.localeCompare(b.virtualPath))
+      groups.push({ hash: hash.slice(0, 12), count: entries.length, size: entries[0].size, ext: entries[0].ext, entries })
+    }
+    groups.sort((a, b) => b.count - a.count || a.entries[0].virtualPath.localeCompare(b.entries[0].virtualPath))
+    json(res, 200, {
+      ok: true,
+      groups,
+      groupCount: groups.length,
+      fileCount: groups.reduce((n, g) => n + g.count, 0),
+      hashedFiles,
+      unhashedFiles,
+      personalSkipped,
+      rule: '内容指纹相同算重复（按文件内容算，不看文件名；改了名、换了位置也认得出来）',
+      note: unhashedFiles > 0
+        ? '还有 ' + unhashedFiles + ' 个文件没算指纹：到「索引运维」建一次指纹表，才能把这些也纳入查重。'
+        : '',
+    })
+  }, 'storeinfo-duplicates')
+
   ph.route('/privhub/api/storeinfo/cancel', async (req, res) => {
     const u = guard(req, res, 'POST')
     if (!u) return
