@@ -252,6 +252,86 @@ console.log('\n── ⑦ 更新包结构：顶层目录也能识别 ──')
     '发布包带单层目录（build-standalone 的形态），update.mjs 会向下找应用根')
 }
 
+console.log('\n── ⑧ 本机目录源：只认本机目录里放好的版本，不联网 ──')
+/* 钉现状：dir 源行为本身是对的（issue #11 确认不是代码 bug），这些断言改前改后都必须绿。 */
+{
+  const dirRoot = join(WORK, 'dirsource')
+  makeRelease(join(dirRoot, 'privhub-9.9.7'), '9.9.7')
+  makeRelease(join(dirRoot, `privhub-${CURRENT}`), CURRENT)   // 与当前同版 → newer=false
+  setConfig({ source: 'dir', path: dirRoot })
+  requests.length = 0
+  const r = await runUpdate('check')
+  const out = lastJson(r.stdout)
+  ok(r.code === 0, 'dir 源 check 退出码为 0')
+  ok(out?.source === 'dir', 'dir 源候选来源标记为 dir（前端据此分支文案）')
+  ok(out?.candidate === CURRENT, 'dir 源只认本机目录里的最高版本（9.9.8）')
+  ok(out?.newer === false, '本机目录最高版本=当前版本 → newer=false（dir 源按设计不联网）')
+  ok(requests.length === 0, 'dir 源 check 全程零 HTTP 请求（证明确实不联网）')
+  const st = readState()
+  ok(st?.source === 'dir' && st?.checkedAt, 'dir 源检查写入 state.source/checkedAt（界面显示来源+时间的数据源）')
+
+  makeRelease(join(dirRoot, `privhub-${VERSION}`), VERSION)
+  const r2 = await runUpdate('check')
+  const out2 = lastJson(r2.stdout)
+  ok(out2?.newer === true && out2?.candidate === VERSION, '目录里投放更高版本后 dir 源能发现（只认本地，不是永远发现不了）')
+}
+
+console.log('\n── ⑨ 前端展示：dir 源 !newer 给人话提示，不笼统说"已是最新" ──')
+/* 针对性回归（红→绿）：根因在前端 check() 只看 r.newer、不看 r.source。 */
+{
+  const client = readFileSync(join(ROOT, 'plugins', 'privhub-update', 'client', 'index.js'), 'utf8')
+  const checkBody = client.slice(client.indexOf('async check()'), client.indexOf('async applyUpdate()'))
+  /* 断言针对代码本身，不针对注释里对旧行为的说明——否则注释一改测试就假红。 */
+  const checkCode = checkBody.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')
+  ok(/r\.source\s*===\s*'dir'/.test(checkCode), '根因修复：check() 先看 r.source 分支（原只看 newer）')
+  const dirAt = checkCode.indexOf("r.source === 'dir'")
+  const genericAt = checkCode.indexOf('已是最新版本')
+  ok(dirAt >= 0 && genericAt >= 0 && dirAt < genericAt, 'dir 源分支优先于笼统"已是最新版本"文案')
+  ok(/只查了这台机器上的目录，没有联网/.test(checkCode), 'dir 源 !newer 显示人话提示"只查了这台机器上的目录，没有联网"')
+  ok(/请改用发布清单源或代码仓库源/.test(checkCode), '提示给出改用发布清单源/代码仓库源的指引')
+  ok(!/更新源 \$\{r\.candidate/.test(checkCode), '不再把候选版本号误称为"更新源"')
+  ok(/sourceHint\(\)[\s\S]{0,300}不联网/.test(client), 'sourceHint() dir 分支说明不联网、发现不了外网新版')
+  ok(/发布清单源/.test(client) && /代码仓库源/.test(client), '三源行为对照文案存在（发布清单源 / 代码仓库源）')
+  ok(/检查时间/.test(checkCode), '检查结果带检查时间')
+  ok(/这次从/.test(checkCode), '检查结果带来源说明')
+  ok(/没有比现在更新的版本/.test(client), '立即更新禁用时给人话原因（该源没有更高版本）')
+}
+
+console.log('\n── ⑩ drainHint 口径一致：排空未通过不报 TypeError、模板不显示函数源码 ──')
+/* 随 issue11 一起进 3.8.8 的邻缺陷：drainHint 定义在 computed 块，必须按属性用。 */
+{
+  const client = readFileSync(join(ROOT, 'plugins', 'privhub-update', 'client', 'index.js'), 'utf8')
+  const computedBlock = client.slice(client.indexOf('computed: {'), client.indexOf('methods: {'))
+  ok(/drainHint\(\)\s*\{\s*return/.test(computedBlock), 'drainHint 定义在 computed 块（按属性访问，非 method）')
+  ok(!/this\.drainHint\(\)/.test(client), '全文件无 this.drainHint() 调用（不再把字符串当函数）')
+  ok(/\{\{\s*drainHint\s*\}\}/.test(client), '模板按属性插值 {{ drainHint }}')
+  ok(!/\{\{\s*drainHint\(\)\s*\}\}/.test(client), '模板无 drainHint() 调用式插值（否则显示函数源码）')
+
+  /* 行为侧：把 applyUpdate 真身装进 vm，桩一个「排空未通过」的 this 走那条分支。
+   * 若代码写回 this.drainHint()，这里会当场抛 TypeError。 */
+  const vm = await import('node:vm')
+  const m = client.match(/async applyUpdate\(\)\s*\{[\s\S]*?\n    \},/)
+  ok(!!m, '能取出 applyUpdate 方法真身')
+  let threw = null
+  let said = ''
+  if (m) {
+    const src = m[0].replace(/,\s*$/, '').replace(/^async applyUpdate\(\)/, 'async function()')
+    const fn = vm.runInNewContext('(' + src + ')')
+    const ctx = {
+      ready: true,
+      drain: { drained: false, hint: '还有 3 个任务没完成' },
+      drained: false,
+      drainHint: '还有 3 个任务没完成',   // computed 属性在实例上就是字符串
+      candidate: '9.9.9',
+      notReadyReason: '',
+      say(t) { said = t },
+    }
+    try { await fn.call(ctx) } catch (e) { threw = e }
+  }
+  ok(!threw, '排空未通过分支执行真身不抛 TypeError' + (threw ? '：' + threw.message : ''))
+  ok(/排空未通过：还有 3 个任务没完成/.test(said), '给出人话原因（不是函数源码）')
+}
+
 server.close()
 rmSync(WORK, { recursive: true, force: true })
 

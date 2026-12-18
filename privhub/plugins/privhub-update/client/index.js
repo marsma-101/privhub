@@ -3,7 +3,7 @@
  *
  * 位置：管理控制台 → 系统运维 → 系统更新。界面只做三件事：
  *   1. 显示当前版本 / 更新源 / 最近一次检查结果；
- *   2. 检查更新（只读一个 manifest，不下载整包）；
+ *   2. 检查有没有新版本（按当前更新源只读核对：清单源读清单、Git 源读远端、本机目录源只扫本地；只查看不搬文件）；
  *   3. 一键更新（后台 apply + 蓝绿切换）与回滚。
  *
  * 所有真正的工作都在稳定层（runtime/update.mjs → runtime/control.mjs）完成；
@@ -100,19 +100,36 @@ const UpdatePanel = {
     drained() { return !!(this.drain && this.drain.drained) },
     drainPending() { return this.drain ? this.drain.pending : null },
     drainHint() { return (this.drain && this.drain.hint) || '正在读取排空状态…' },
+    /* 蓝图 4.1：「立即更新」不可点时必须给人话原因，而不是只把按钮变灰。 */
+    applyDisabledReason() {
+      if (!this.ready) return this.notReadyReason
+      if (this.drain && !this.drained) return '还有没完成的任务要先处理：' + this.drainHint
+      if (!this.newer) {
+        return this.config.source === 'dir'
+          ? '本机目录源里没有比现在更新的版本（它不联网，外网新版看不到）；要查外网新版请改用发布清单源或代码仓库源'
+          : '这次检查的发布源里没有比现在更新的版本，请先检查更新或换一个发布源'
+      }
+      return ''
+    },
     targetHealthy() { return !!(this.health && this.health.targetHealthy) },
     healthSummary() {
       if (!this.health) return '—'
       return (this.health.slots || []).map(s => `${s.id}:${s.healthy ? '健康' : '未就绪'}${s.active ? '（活动）' : ''}`).join(' · ')
     },
     sourceHint() {
-      if (this.form.source === 'http') return '清单地址（latest.json）：可放在 GitHub Release、内网静态服务器或任意能访问的 HTTP 目录。'
-      if (this.form.source === 'dir') return '共享目录：把构建好的 release 目录放到网络盘（如 \\\\nas\\privhub\\releases）。'
-      return 'Git 仓库：使用版机器需要安装 git，并能访问远端仓库。'
+      /* 蓝图运维篇 4.1：三源行为对照用大白话写清，技术叫法放括号里供管理员对照。 */
+      if (this.form.source === 'http') return '发布清单源（HTTP）：到发布清单里查最新版本，能发现外网发布的新版。清单地址（latest.json）可放在 GitHub Release、内网静态服务器或任意能访问的 HTTP 目录。'
+      if (this.form.source === 'dir') return '本机目录源：只查这台机器或共享目录里管理员提前放好的版本，不联网、发现不了外网发布的新版；要查外网新版请改用发布清单源或代码仓库源。把构建好的 release 目录放到网络盘（如 \\\\nas\\privhub\\releases）。'
+      return '代码仓库源（Git）：到设定好的代码仓库远端查有没有新版本，能发现外网新版；使用版机器需要安装 git 并能访问远端仓库。'
     },
   },
   methods: {
     say(text, kind) { this.msg = text; this.msgKind = kind || 'info' },
+
+    /** 蓝图 4.1：把配置里的英文源名翻成人话，供结果文案与版本卡片复用。 */
+    sourceLabel(s) {
+      return s === 'dir' ? '本机目录源' : (s === 'git' ? '代码仓库源' : '发布清单源')
+    },
 
     fmtTime(v) {
       if (!v) return ''
@@ -186,10 +203,16 @@ const UpdatePanel = {
       try {
         const r = await api('/privhub/api/update/check', { method: 'POST', body: '{}' })
         if (!r || !r.ok) { this.say((r && r.error) || '检查失败', 'error'); return }
-        if (!r.newer) {
-          this.say(`已是最新版本（当前 ${r.current || this.current}，更新源 ${r.candidate || '—'}）`, 'ok')
+        /* 蓝图运维篇 4.1：结果要说清查的是哪个源、什么时间查的。
+         * 根因（issue #11）：原代码只看 r.newer，dir 源不联网却打印笼统「已是最新版本」，
+         * 让用户误以为看到的就是全网最新。后端已透传 r.source，这里按源分支文案。 */
+        const from = `这次从${this.sourceLabel(r.source || this.config.source || 'http')}查的，检查时间 ${this.fmtTime(new Date().toISOString())}`
+        if (r.source === 'dir' && !r.newer) {
+          this.say(`这次只查了这台机器上的目录，没有联网（${this.config.path || '本机目录'}）；本机目录里最高是 ${r.candidate || this.current}。要查外网发布的最新版，请改用发布清单源或代码仓库源。`, 'info')
+        } else if (!r.newer) {
+          this.say(`已是最新版本（当前 ${r.current || this.current}，${from}）`, 'ok')
         } else {
-          this.say(`发现新版本 ${r.candidate}（当前 ${r.current || this.current}）`, 'ok')
+          this.say(`发现新版本 ${r.candidate}（当前 ${r.current || this.current}，${from}），可在下方点「立即更新」查看更新步骤`, 'ok')
         }
         await this.load()
       } catch (e) {
@@ -206,7 +229,7 @@ const UpdatePanel = {
       }
       /* 切换前置门禁：未完成数≠0 不允许启动（与服务端双保险）。 */
       if (this.drain && !this.drained) {
-        this.say('切换前排空未通过：' + this.drainHint(), 'error')
+        this.say('切换前排空未通过：' + this.drainHint, 'error')
         return
       }
       if (!window.confirm(`立即更新到 ${target}？\n\n蓝绿六步：部署备槽→健康检查→切换→观察窗口（异常自动回滚）→旧槽待命。\n切前会确认排空（未完成数=0）；旧版本在切换完成前继续服务。`)) return
@@ -311,7 +334,7 @@ const UpdatePanel = {
             </div>
             <div>
               <div :style="label">更新源</div>
-              <div style="font-size:13px">{{ config.source || '未配置' }}</div>
+              <div style="font-size:13px">{{ config.source ? (sourceLabel(config.source) + '（' + config.source + '）') : '未配置' }}</div>
               <div style="font-size:11px;color:var(--muted);word-break:break-all">
                 {{ config.source === 'http' ? (config.manifestUrl || '未填清单地址')
                    : (config.source === 'dir' ? (config.path || '未填目录')
@@ -328,6 +351,12 @@ const UpdatePanel = {
               <div style="font-size:13px">{{ state.checkedAt ? fmtTime(state.checkedAt) : '尚未检查' }}</div>
               <div style="font-size:11px;color:var(--muted)" v-if="candidate">
                 源上版本 {{ candidate }}（{{ newer ? '可更新' : '不高于当前' }}）
+              </div>
+              <div style="font-size:11px;color:var(--muted)" v-if="state.source">
+                这次查的是{{ sourceLabel(state.source) }}
+              </div>
+              <div v-if="config.source === 'dir'" style="font-size:11px;color:#b7791f;margin-top:4px;line-height:1.6">
+                本机目录源不联网，只看这台机器上放好的版本；外网发布的新版看不到。要查外网新版请改用发布清单源或代码仓库源。
               </div>
             </div>
           </div>
@@ -373,15 +402,17 @@ const UpdatePanel = {
         <div :style="card">
           <div style="font-weight:600;margin-bottom:10px">更新操作</div>
           <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
-            <button :style="btnPrimary" @click="check" :disabled="!!busy || active">
-              {{ busy === 'check' ? '检查中…' : '检查更新' }}
+            <button :style="btnPrimary" @click="check" :disabled="!!busy || active"
+                    title="到当前更新源核对有没有更高版本；只查看、不搬文件，查完会告诉您查的是哪个源">
+              {{ busy === 'check' ? '核对中…' : '检查有没有新版本' }}
             </button>
             <button :style="btnPrimary" @click="applyUpdate" :disabled="!!busy || active || !ready || !newer || (!!drain && !drained)"
-                    :title="!ready ? notReadyReason : ((!!drain && !drained) ? drainHint : (newer ? '' : '请先检查更新，且更新源版本必须高于当前版本'))">
+                    :title="applyDisabledReason">
               {{ busy === 'apply' || applying ? '更新中…' : (candidate && newer ? ('立即更新到 ' + candidate) : '立即更新') }}
             </button>
             <button :style="btn" @click="rollback" :disabled="!!busy || active"
                     title="回滚到上一版本（需要上一版本仍在 releases/ 中）">回滚到上一版</button>
+            <span v-if="applyDisabledReason && !busy && !active" style="font-size:12px;color:#b7791f">为什么不能更新：{{ applyDisabledReason }}</span>
             <span style="font-size:12px;color:var(--muted)">切前须排空（未完成数=0）；健康不过不动活动槽；异常观察窗口自动回滚。</span>
           </div>
         </div>
