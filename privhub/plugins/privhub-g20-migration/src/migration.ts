@@ -79,6 +79,8 @@ interface LedgerLike {
   jobOpen(j: { actor?: string; action: string; target?: string; detail?: string }): Promise<string>
   jobAtom(jobId: string, a: { action: string; target?: string; detail?: string; status?: 'ok' | 'fail'; error?: string }): Promise<unknown>
   jobClose(jobId: string, st: { status: 'done' | 'failed' | 'cancelled'; error?: string }): Promise<unknown>
+  /** 6.2（issue#13）：jobClose 失败时写一条告警流水（I4 entry），让僵尸任务可见。 */
+  entry?(e: { actor?: string; action: string; target?: string; detail?: string }): Promise<unknown>
 }
 
 interface PrivhubLike {
@@ -718,11 +720,30 @@ export class MigrationEngine {
 
     /* ① I4 开总记录（记账失败不阻断业务，与各插件口径一致）。 */
     if (!e.jobId && ledger?.jobOpen) {
-      try { e.jobId = await ledger.jobOpen({ actor, action: 'g20:migrate', target: e.sourcePath }) } catch { e.jobId = undefined }
+      try { e.jobId = await ledger.jobOpen({ actor, action: 'g20:migrate', target: e.sourcePath }) }
+      catch (err) {
+        /* 6.2（issue#13）：jobOpen 失败不再无声置空——结构化日志 + I4 告警，避免留下无收口孤儿。 */
+        e.jobId = undefined
+        const detail = 'g20:jobOpen 失败（本条迁移无账本跟踪）: ' + e.sourcePath + ' → ' + msgOf(err)
+        console.warn('[g20] ' + detail)
+        try { await ledger.entry?.({ actor, action: 'g20:job-open-failed', target: e.sourcePath, detail }) } catch { /* 告警不可阻断业务 */ }
+      }
     }
     const atom = async (action: string, target: string, status: 'ok' | 'fail' = 'ok', error?: string): Promise<void> => {
       if (!ledger?.jobAtom || !e.jobId) return
       try { await ledger.jobAtom(e.jobId, { action, target, status, ...(error ? { error } : {}) }) } catch { /* 记账不阻断 */ }
+    }
+    /* 6.2（issue#13）· 蓝图 §6.2：jobClose 失败不得静默吞掉。统一收口helper：
+     * 结构化日志（console.warn）+ I4 entry() 告警，让运维能发现残留 running 任务。 */
+    const closeJob = async (st: { status: 'done' | 'failed' | 'cancelled'; error?: string }): Promise<void> => {
+      if (!ledger?.jobClose || !e.jobId) return
+      try {
+        await ledger.jobClose(e.jobId, st)
+      } catch (err) {
+        const detail = 'g20:jobClose 失败（任务可能残留 running）: ' + e.jobId + ' ' + JSON.stringify(st) + ' → ' + msgOf(err)
+        console.warn('[g20] ' + detail)
+        try { await ledger.entry?.({ actor, action: 'g20:job-close-failed', target: e.jobId, detail }) } catch { /* 告警不可阻断业务 */ }
+      }
     }
 
     try {
@@ -747,7 +768,7 @@ export class MigrationEngine {
       if (existing && targetExists) {
         e.status = 'done'; e.snowflakeId = existing; e.migratedAt = Date.now(); e.updatedAt = Date.now()
         await atom('register-replay', existing)
-        if (ledger?.jobClose && e.jobId) await ledger.jobClose(e.jobId, { status: 'done' }).catch(() => {})
+        await closeJob({ status: 'done' }) // 6.2：收口失败写日志+告警，不再空吞
         await this.persist()
         this.migratedTotal++
         return { ok: true, seq: e.seq, key: e.key, idempotent: true, physicalName: e.physicalName, snowflakeId: existing }
@@ -819,12 +840,12 @@ export class MigrationEngine {
       /* ⑧ 源处置（默认保留；删/留N天需显式配置，且只在登记成功后）。 */
       await this.disposeSource(e, actor, atom)
 
-      if (ledger?.jobClose && e.jobId) await ledger.jobClose(e.jobId, { status: 'done' }).catch(() => {})
+      await closeJob({ status: 'done' }) // 6.2：收口失败写日志+告警，不再空吞
       return { ok: true, seq: e.seq, key: e.key, physicalName: e.physicalName, snowflakeId: e.snowflakeId }
     } catch (err) {
       const reason = msgOf(err)
       await atom('migrate', e.sourcePath, 'fail', reason)
-      if (ledger?.jobClose && e.jobId) await ledger.jobClose(e.jobId, { status: 'failed', error: reason }).catch(() => {})
+      await closeJob({ status: 'failed', error: reason }) // 6.2：收口失败写日志+告警，不再空吞
       return this.fail(e, reason, e.jobId ?? undefined)
     }
   }

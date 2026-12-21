@@ -245,7 +245,13 @@ async function main() {
       'migration-ui-http.mjs', 'migration-compat.mjs', 'doctor-path-stable-layer.mjs',
       'storeinfo-verify.mjs', 'storeops-verify.mjs', 'format-matrix.mjs',
       // 2026-12-18 迁移前探测留痕：repeat 清单/保留规则/体检聚合/查重入口四项的红绿守卫。
-      'pre-migration-probe.mjs']) {
+      'pre-migration-probe.mjs',
+      // issue#13（2026-12-21）：jobClose 收口 + drain 超时/人工出口回归（进程内 import .ts 真身 + 3205 隔离实例）。
+      'issue13-close-drain.mjs',
+      // issue#13 前端界面回归（2026-12-21，小白）：真实挂载 status-panel.js，覆盖
+      // 健康 / mixed / 纯僵尸三场景的排空卡片与 hint 行为，含「自带问题」守卫
+      // （纯僵尸场景 hint 被隐藏、僵尸无专属标识）——纯组件级，不 spawn 服务。
+      'frontend-issue13-ui.mjs']) {
     /* 2026-11-27：migrator-verify.mjs 随物理迁移器卸载已删除；缺文件时跳过并标注，
      * 不再让 MODULE_NOT_FOUND 打断整批回归（既有测试文件仍在则照常跑）。 */
     if (!existsSync(join(HERE, script))) {
@@ -292,7 +298,7 @@ async function main() {
      *   · doctor-path-stable-layer.mjs  —— import svc-fileindex/src/nginx-types.ts
      *   · storeinfo-verify.mjs           —— import svc-storage/index.ts 与 svc-fileindex/index.ts
      *   · storeops-verify.mjs            —— import storeops/index.ts 与 fileindex/core.ts */
-    const needsTsx = /(rag-resilience|file-exts|office-doc|model-parsing|link-parsing|dup-upload|storage-migration|json-corruption|media-preview|overview-aggregate|roles|volumes-layer|migration-tools|doctor-repair-disabled|legacy-crossroot-fallback|doctor-path-stable-layer|storeinfo-verify|storeops-verify)\.mjs$/.test(script)
+    const needsTsx = /(rag-resilience|file-exts|office-doc|model-parsing|link-parsing|dup-upload|storage-migration|json-corruption|media-preview|overview-aggregate|roles|volumes-layer|migration-tools|doctor-repair-disabled|legacy-crossroot-fallback|doctor-path-stable-layer|storeinfo-verify|storeops-verify|issue13-close-drain)\.mjs$/.test(script)
     const args = needsTsx ? ['--import', 'tsx/esm', script] : [script]
     const p = spawn(process.execPath, args, { cwd: ROOT, stdio: 'inherit' })
     p.on('exit', (code) => resolve(code === 0))

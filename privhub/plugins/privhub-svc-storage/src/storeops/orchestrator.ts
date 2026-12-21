@@ -367,16 +367,25 @@ export class StoreOpsOrchestrator {
     }
     this.resolveCache = resolveCache
     this.busy = true
-    void this.executeBatch(deps, jobId, queue, input).finally(() => {
-      this.busy = false
-      this.run = { ...this.run, running: false, finishedAt: Date.now() }
-    })
+    /* 6.2（issue#13）：executeBatch 内已用 finally 保证 jobClose；这里再兜一层 catch，
+     * 异常必须可见（不再无人处理的 void 脱离），收口状态仍由 finally 落定。 */
+    void this.executeBatch(deps, jobId, queue, input)
+      .catch((e) => { console.warn('[g7] 批次执行异常（收口已由 finally 完成）: ' + msgOf(e)) })
+      .finally(() => {
+        this.busy = false
+        this.run = { ...this.run, running: false, finishedAt: Date.now() }
+      })
     return { started: true, queued: queue.length, jobId }
   }
 
   /** 开启 I4 总记录并持久化规格。每次调用都开新 job（I4 终态 job 不可再记原子）。 */
   private async openJob(deps: StoreOpsDeps, input: MoveInput, ids: string[]): Promise<string> {
-    if (!deps.ledger) return 'g7-local-' + Date.now().toString(36)
+    if (!deps.ledger) {
+      /* 6.2（issue#13）：无账本时本批不进 I4、无法收口；合成 id 必须可见，
+       * 不再静默降级为运维看不见的"孤儿任务"。 */
+      console.warn('[g7] I4 账本未装载，批次以本地合成 id 运行（无收口/看板不可见）: ' + input.actor + ' → ' + input.targetVolumeId)
+      return 'g7-local-' + Date.now().toString(36)
+    }
     const jobId = await deps.ledger.jobOpen({
       actor: input.actor,
       action: 'g7:move',
@@ -391,93 +400,113 @@ export class StoreOpsOrchestrator {
   /** 批次执行：逐文件跑六原子链，单条失败跳过不中断整批。 */
   private async executeBatch(deps: StoreOpsDeps, jobId: string, queue: FileIndexEntryLike[], input: MoveInput): Promise<void> {
     let okCount = 0
-    for (const entry of queue) {
-      if (this.run.cancelRequested) break
-      this.run.lastPath = entry.virtualPath
-      const t0 = Date.now()
-      const r = await this.moveOne(deps, jobId, entry, input)
-      const ms = Date.now() - t0
-      if (r.ok) {
-        okCount++
-        /* 结果凭证：成功/跳过/失败三组分开记，互不重叠（主人 2026-12-18 生产实测要看到「迁了哪些」）。 */
-        if (r.skipped) {
-          if (this.run.skippedRecent.length < 200) this.run.skippedRecent.push({
-            id: entry.id,
-            virtualPath: entry.virtualPath,
-            project: entry.project || '',
-            reason: r.skipReason || (r.dedup ? '目标盘已有相同内容，已改指向，不重复占空间' : '无需重复搬'),
-            sourcePath: r.sourcePath || '',
-            targetPath: r.targetPath || r.physicalName || '',
-            via: r.via || '',
-          })
-        } else if (this.run.movedRecent.length < 200) {
-          this.run.movedRecent.push({
-            id: entry.id,
-            virtualPath: entry.virtualPath,
-            project: entry.project || '',
-            sourcePath: r.sourcePath || '',
-            targetPath: r.targetPath || '',
-            size: Number((entry as unknown as { size?: number }).size) || 0,
-            via: r.via || '',
-            encryptedTo: input.mode === 'decrypt' ? '明文' : input.mode === 'encrypt' ? '密文' : '保持不变',
-            ms,
-          })
+    let batchError: unknown = null
+    try {
+      for (const entry of queue) {
+        if (this.run.cancelRequested) break
+        this.run.lastPath = entry.virtualPath
+        const t0 = Date.now()
+        const r = await this.moveOne(deps, jobId, entry, input)
+        const ms = Date.now() - t0
+        if (r.ok) {
+          okCount++
+          /* 结果凭证：成功/跳过/失败三组分开记，互不重叠（主人 2026-12-18 生产实测要看到「迁了哪些」）。 */
+          if (r.skipped) {
+            if (this.run.skippedRecent.length < 200) this.run.skippedRecent.push({
+              id: entry.id,
+              virtualPath: entry.virtualPath,
+              project: entry.project || '',
+              reason: r.skipReason || (r.dedup ? '目标盘已有相同内容，已改指向，不重复占空间' : '无需重复搬'),
+              sourcePath: r.sourcePath || '',
+              targetPath: r.targetPath || r.physicalName || '',
+              via: r.via || '',
+            })
+          } else if (this.run.movedRecent.length < 200) {
+            this.run.movedRecent.push({
+              id: entry.id,
+              virtualPath: entry.virtualPath,
+              project: entry.project || '',
+              sourcePath: r.sourcePath || '',
+              targetPath: r.targetPath || '',
+              size: Number((entry as unknown as { size?: number }).size) || 0,
+              via: r.via || '',
+              encryptedTo: input.mode === 'decrypt' ? '明文' : input.mode === 'encrypt' ? '密文' : '保持不变',
+              ms,
+            })
+          }
+        } else {
+          this.run.failedCount++
+          this.run.lastError = entry.virtualPath + '：' + (r.reason ?? '未知错误')
+          if (this.run.failedRecent.length < 200) {
+            this.run.failedRecent.push({
+              id: entry.id, path: entry.virtualPath, error: r.reason ?? '未知错误',
+              /* I8/N13：失败四列（sourcePath/via/phase/reason）——附加字段，旧 path/error 不动。 */
+              sourcePath: r.sourcePath || '未找到', via: r.via || 'none',
+              phase: r.phase || 'phase-one', reason: r.reason ?? '未知错误',
+            })
+          }
         }
-      } else {
-        this.run.failedCount++
-        this.run.lastError = entry.virtualPath + '：' + (r.reason ?? '未知错误')
-        if (this.run.failedRecent.length < 200) {
-          this.run.failedRecent.push({
-            id: entry.id, path: entry.virtualPath, error: r.reason ?? '未知错误',
-            /* I8/N13：失败四列（sourcePath/via/phase/reason）——附加字段，旧 path/error 不动。 */
-            sourcePath: r.sourcePath || '未找到', via: r.via || 'none',
-            phase: r.phase || 'phase-one', reason: r.reason ?? '未知错误',
-          })
+        this.run.done++
+        if (input.gapMs > 0) await sleep(input.gapMs)
+      }
+
+      /* 索引落盘收敛为单一路径：每条目落位后已在 moveOne 内 commit 一次；
+       * 这里只镜像（软副作用，失败只 warn）。 */
+      this.run.stagePhase = 'phase-three'
+      const mirror = await this.buildMirror(deps, input.targetVolumeId, queue)
+      this.run.mirrored = mirror.linked
+      this.run.mirrorFailed = mirror.failed
+      if (input.setDefault && input.targetVolumeId !== null && deps.volumes.setDefault) {
+        const r = await deps.volumes.setDefault(input.targetVolumeId)
+        if (!r.ok && deps.ledger) {
+          await deps.ledger.entry({ actor: input.actor, action: 'g7:move', target: jobId, detail: '切默认卷失败：' + r.error })
         }
       }
-      this.run.done++
-      if (input.gapMs > 0) await sleep(input.gapMs)
-    }
-
-    /* 索引落盘收敛为单一路径：每条目落位后已在 moveOne 内 commit 一次；
-     * 这里只镜像（软副作用，失败只 warn）。 */
-    this.run.stagePhase = 'phase-three'
-    const mirror = await this.buildMirror(deps, input.targetVolumeId, queue)
-    this.run.mirrored = mirror.linked
-    this.run.mirrorFailed = mirror.failed
-    if (input.setDefault && input.targetVolumeId !== null && deps.volumes.setDefault) {
-      const r = await deps.volumes.setDefault(input.targetVolumeId)
-      if (!r.ok && deps.ledger) {
-        await deps.ledger.entry({ actor: input.actor, action: 'g7:move', target: jobId, detail: '切默认卷失败：' + r.error })
+    } catch (err) {
+      /* 6.2（issue#13）：前置抛错（buildMirror/setDefault 等）不再越过收口——
+       * 记录后交给下方 finally 必定 jobClose，状态标 failed，异常可见。 */
+      batchError = err
+      this.run.lastError = (this.run.lastError ? this.run.lastError + '；' : '') + '批次收尾异常：' + msgOf(err)
+    } finally {
+      /* 6.2（issue#13）· 蓝图 §6.2：jobClose 放 finally，必定执行；失败写结构化日志
+       * + I4 entry() 告警，不再 `.catch(()=>{})` 空吞导致僵尸任务 + 蓝绿自锁。 */
+      if (deps.ledger) {
+        const err = batchError
+          ? '批次异常：' + msgOf(batchError)
+          : this.run.failedCount > 0
+            ? '失败 ' + this.run.failedCount + '/' + this.run.target + ' 条（G13 可逐任务重试）'
+            : undefined
+        const status = this.run.cancelRequested ? 'cancelled' : (batchError || this.run.failedCount > 0 ? 'failed' : 'done')
+        try {
+          await deps.ledger.jobClose(jobId, { status, ...(err ? { error: err } : {}) })
+        } catch (e) {
+          const detail = 'g7:jobClose 失败（任务可能残留 running）: ' + jobId + ' ' + status + ' → ' + msgOf(e)
+          console.warn('[g7] ' + detail)
+          try { await deps.ledger.entry({ actor: input.actor, action: 'g7:job-close-failed', target: jobId, detail }) } catch { /* 告警不可阻断 */ }
+        }
+        try {
+          await deps.ledger.entry({
+            actor: input.actor,
+            action: 'g7:move:summary',
+            target: jobId,
+            detail: JSON.stringify({ target: input.targetVolumeId, mode: input.mode, ok: okCount, failed: this.run.failedCount, canceled: this.run.cancelRequested }),
+          })
+        } catch (e) {
+          console.warn('[g7] 批次摘要记账失败: ' + msgOf(e))
+        }
       }
+      /* 批次结束广播（ARCH-20261204-02 §2.1 / 蓝图 A17）：
+       * 202 受理型任务必须给触发方可感知的完成信号 —— 在此之前 G1 只能 toast
+       * 「已提交，进度见状态看板」，普通成员没有看板入口就永远等不到结果。
+       *
+       * 载荷一次性发全（附加契约，不删不改既有字段）：
+       *   job_id / ids / status 是本方案的核心三键；action/actor/ok/failed/total/
+       *   targetVolumeId 供消费方定位与展示；requestedBy 原样透传受理方。
+       * 发布失败**不阻断**批次收尾（总线既有纪律：publish 内部吞异常，这里再兜一层）。 */
+      this.publishJobClosed(deps, jobId, queue, input, okCount)
+      /* 对账兜底：批次结束记一条健康快照（重复态/悬空由 G10 对账处理，这里只暴露）。 */
+      void this.reconcileSnapshot(deps, jobId)
     }
-
-    if (deps.ledger) {
-      const err = this.run.failedCount > 0
-        ? '失败 ' + this.run.failedCount + '/' + this.run.target + ' 条（G13 可逐任务重试）'
-        : undefined
-      await deps.ledger.jobClose(jobId, {
-        status: this.run.cancelRequested ? 'cancelled' : (this.run.failedCount > 0 ? 'failed' : 'done'),
-        ...(err ? { error: err } : {}),
-      }).catch(() => {})
-      await deps.ledger.entry({
-        actor: input.actor,
-        action: 'g7:move:summary',
-        target: jobId,
-        detail: JSON.stringify({ target: input.targetVolumeId, mode: input.mode, ok: okCount, failed: this.run.failedCount, canceled: this.run.cancelRequested }),
-      }).catch(() => {})
-    }
-    /* 批次结束广播（ARCH-20261204-02 §2.1 / 蓝图 A17）：
-     * 202 受理型任务必须给触发方可感知的完成信号 —— 在此之前 G1 只能 toast
-     * 「已提交，进度见状态看板」，普通成员没有看板入口就永远等不到结果。
-     *
-     * 载荷一次性发全（附加契约，不删不改既有字段）：
-     *   job_id / ids / status 是本方案的核心三键；action/actor/ok/failed/total/
-     *   targetVolumeId 供消费方定位与展示；requestedBy 原样透传受理方。
-     * 发布失败**不阻断**批次收尾（总线既有纪律：publish 内部吞异常，这里再兜一层）。 */
-    this.publishJobClosed(deps, jobId, queue, input, okCount)
-    /* 对账兜底：批次结束记一条健康快照（重复态/悬空由 G10 对账处理，这里只暴露）。 */
-    void this.reconcileSnapshot(deps, jobId)
   }
 
   /**

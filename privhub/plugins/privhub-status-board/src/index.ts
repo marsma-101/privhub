@@ -14,8 +14,9 @@
  *   GET /privhub/api/status/progress?job_id= 单个任务进度（来源 progress）
  *   GET /privhub/api/status/replay?job_id=   失败任务重放计划（来源 replayPlan）
  *   GET /privhub/api/status/health           账本健康摘要（来源 ledger.stats）
- *   GET /privhub/api/status/drain            蓝绿切换前的「排空请求」状态（未完成数=0 才允许切换）
+ *   GET /privhub/api/status/drain            蓝绿切换前的「排空请求」状态（新鲜未完成数=0 才允许；超时僵尸单列告警）
  *   POST /privhub/api/status/retry           {job_id} 逐任务「重试」：登记重试请求 + emit job:retry-requested
+ *   POST /privhub/api/status/close           {job_id,reason?} 人工收口超时僵尸（仅 sys_admin + 仅 running 且 >24h）
  *
  * 「重试」语义（P2-32：逐任务重试，不是重启整个服务）：
  *   · 本插件**不执行**任务本身（那是 G7/G1 编排的事）。它只做两件事：
@@ -34,6 +35,10 @@ import type { Context } from '@deepseek-ai/cordis'
 
 export const name = 'privhub-status-board'
 export const inject = ['privhubAuth', 'webServer', 'eventBus']
+
+/* 6.3（issue#13）· 蓝图 §6.3：僵尸任务超时阈值。running 且 openedAt 超此值视为僵尸，
+ * 不再计入排空阻塞（只告警），避免十几天的旧任务永久卡住蓝绿切换。正常任务零变化。 */
+const STALE_JOB_MS = 24 * 3600 * 1000
 
 /* ============ 底座最小契约（结构化探测，不 import 其它插件实现） ============ */
 
@@ -72,6 +77,8 @@ interface LedgerLike {
   } | null>
   stats(): Promise<{ healthy: boolean; jobs?: { open: number; closed: number; incomplete: number } }>
   entry(e: { actor?: string; action: string; target?: string; detail?: string }): Promise<unknown>
+  /** 6.3（issue#13）：人工收口僵尸任务（管理员手动 close 出口）。 */
+  jobClose?(jobId: string, st: { status: 'done' | 'failed' | 'cancelled'; error?: string }): Promise<unknown>
 }
 
 function json(res: ServerResponse, status: number, body: unknown): void {
@@ -233,17 +240,34 @@ export function apply(ctx: Context): void {
   }, 'status-health')
 
   /* ---------- 蓝绿切换前的「排空请求」步骤（运维篇三 P2-33） ----------
-   * 返回是否可以安全切换：未完成数 = 0 才允许。这里只读，不替 G11 做切换决策。 */
+   * 返回是否可以安全切换：未完成数 = 0 才允许。这里只读，不替 G11 做切换决策。
+   * 6.3（issue#13）：叠加超时维度——openedAt 超 24h 的 running 视为僵尸，不计入
+   * 阻塞（pending 只数新鲜任务），单列 stale/staleJobs 告警 + 指引用人工 close 出口。
+   * 健康任务判定零变化：无僵尸时 pending/drained 与原口径完全一致。 */
   route('/privhub/api/status/drain', async (req, res) => {
     if (!adminOnly(req, res)) return
     if (!ledger) return noLedger(res)
     try {
       const list = await ledger.listIncomplete()
+      const now = Date.now()
+      const fresh = list.filter((x) => now - Number(x.openedAt) <= STALE_JOB_MS)
+      const stale = list.filter((x) => now - Number(x.openedAt) > STALE_JOB_MS)
+      const staleJobs = stale.slice(0, 20).map((x) => ({
+        jobId: x.jobId, action: x.action, target: x.target ?? '',
+        openedAt: x.openedAt, ageHours: Math.round((now - Number(x.openedAt)) / 3600000),
+      }))
       json(res, 200, {
         ok: true,
-        drained: list.length === 0,
-        pending: list.length,
-        hint: list.length === 0 ? '无未完成任务，可继续蓝绿切换' : '仍有 ' + list.length + ' 个未完成任务，请先等待完成或逐任务重试后再切换',
+        drained: fresh.length === 0,
+        pending: fresh.length,
+        stale: stale.length,
+        staleJobs,
+        thresholdsMs: STALE_JOB_MS,
+        hint: fresh.length === 0 && stale.length === 0
+          ? '无未完成任务，可继续蓝绿切换'
+          : fresh.length > 0
+            ? '仍有 ' + fresh.length + ' 个未完成任务' + (stale.length ? '，另有 ' + stale.length + ' 个超时僵尸任务' : '') + '，请先等待完成或逐任务重试后再切换'
+            : '无活跃未完成任务，但有 ' + stale.length + ' 个超时僵尸任务（>24h）占用账本；建议管理员逐个手动收口（POST /privhub/api/status/close）后再切换',
       })
     } catch (e) {
       json(res, 500, { ok: false, error: e instanceof Error ? e.message : '读取排空状态失败' })
@@ -289,6 +313,51 @@ export function apply(ctx: Context): void {
       json(res, 500, { ok: false, error: e instanceof Error ? e.message : '重试请求失败' })
     }
   }, 'status-retry')
+
+  /* ---------- 6.3（issue#13）· 人工收口僵尸任务 ----------
+   * 蓝绿切换被僵尸 running 卡住、且无法重试（retry 仅 failed）时的管理员出口。
+   * 安全门禁：仅 sys_admin；仅对「running 且已超时」的僵尸放行（健康在途任务不许裸收口）；
+   * 先检查任务存在与状态，再 jobClose(failed) + entry 审计，收敛为终态、从 listIncomplete 消失。 */
+  route('/privhub/api/status/close', async (req, res) => {
+    const u = adminOnly(req, res)
+    if (!u) return
+    if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'method not allowed' })
+    if (!ledger) return noLedger(res)
+    if (!ledger.jobClose) return json(res, 503, { ok: false, error: 'I4 账本不支持 jobClose，无法人工收口' })
+    let body: Record<string, unknown>
+    try { body = JSON.parse(await readBody(req)) as Record<string, unknown> } catch {
+      return json(res, 400, { ok: false, error: 'invalid json' })
+    }
+    const jobId = String(body.job_id ?? '').trim()
+    if (!jobId) return json(res, 400, { ok: false, error: '缺少 job_id' })
+    const reason = String(body.reason ?? '').trim().slice(0, 500) || '管理员人工收口僵尸任务'
+    try {
+      const p = await ledger.progress(jobId)
+      if (!p) return json(res, 404, { ok: false, error: '任务不存在（job_id 无对应 I4 记录）' })
+      if (p.status !== 'running') {
+        return json(res, 409, { ok: false, error: '仅 running 任务可人工收口（当前 ' + p.status + '）' })
+      }
+      const ageMs = Date.now() - Number(p.openedAt ?? 0)
+      if (ageMs <= STALE_JOB_MS) {
+        return json(res, 409, { ok: false, error: '任务未超时（' + Math.round(ageMs / 60000) + ' 分钟），拒绝收口健康在途任务' })
+      }
+      await ledger.jobClose(jobId, { status: 'failed', error: '管理员人工收口：' + reason })
+      await ledger.entry({
+        actor: u.username,
+        action: 'status:close',
+        target: jobId,
+        detail: JSON.stringify({ reason, ageHours: Math.round(ageMs / 3600000), ok: p.ok, total: p.total }),
+      })
+      json(res, 200, {
+        ok: true,
+        jobId,
+        status: 'failed',
+        note: '僵尸任务已收口为 failed，不再计入排空阻塞；既已终态，本任务不可重试，请由编排方按新 job 续跑。',
+      })
+    } catch (e) {
+      json(res, 500, { ok: false, error: e instanceof Error ? e.message : '人工收口失败' })
+    }
+  }, 'status-close')
 
 }
 

@@ -23,6 +23,12 @@
  *   POST /privhub/api/storeops/scan+build    扫描登记 + keep 收敛
  *   GET  /privhub/api/storeops/status        转调 storeinfo.status
  *
+ * ## 系统边界（6.1 / issue#13 · 2026-12-21，蓝图 bp-3D §6.1）
+ *   本 G7 storeops 是全系统**唯一权威搬移编排入口**，配套唯一前端面板 privhub-store-ops
+ *   （slot admin-storeops）。历史 G20（`/api/migration/*`，privhub-g20-migration）无活跃前端，
+ *   定位为遗留内部调度/只读盘点；新流程不得再经 G20 发起搬移。两者同写 I4 账本、
+ *   jobId 仅作关联键；同时作用于同一批文件时以 G7 结果为准。边界详见 G20 index.ts 头注释。
+ *
  * ## 纪律
  *   零跨插件相对 import（仅本插件内 ./deps ./types ./pipeline ./orchestrator ./mirror）；
  *   所有服务经依赖束显式注入；route label 原样保留（cordis effect 账目）。

@@ -55,6 +55,9 @@ export const inject = ['privhub', 'audit', 'cap']
 
 const CONTROL_TIMEOUT_MS = 16 * 60 * 1000
 const CONTROL_FAST_MS = 15_000
+/** 6.3（issue#13）· 蓝图 §6.3：running 任务 openedAt 超此值视为僵尸，不计入排空阻塞。
+ *  与 G13 /status/drain 同源同值；正常任务 drain 行为零变化。 */
+const STALE_JOB_MS = 24 * 3600 * 1000
 /** 观察窗口默认 10 分钟（运维篇三 §三⑤）；watchdog 由稳定层 control.mjs 持有，
  *  这里只把时长下传给前端显示倒计时。 */
 const OBSERVE_WINDOW_MS = 10 * 60 * 1000
@@ -308,20 +311,32 @@ export function apply(ctx: Context): void {
       .catch((e) => console.warn('[update] jobClose 记账失败:', e?.message || e))
   }
 
-  /** 切换前排空：与 G13 /status/drain 同源（I4.listIncomplete），未完成数=0 才放行。
-   *  门禁判定不动；附加 tasks 摘要（什么事/哪个文件），供前端给出人话出路（蓝图 §4.1）。 */
+  /** 切换前排空：与 G13 /status/drain 同源（I4.listIncomplete），新鲜未完成数=0 才放行。
+   *  门禁判定不动；附加 tasks 摘要（什么事/哪个文件），供前端给出人话出路（蓝图 §4.1）。
+   *  6.3（issue#13）：叠加超时维度——openedAt 超 24h 的 running 视为僵尸，不计入 pending，
+   *  单列 stale/staleTasks 告警；健康任务的 drained 判定零变化。 */
   const drainState = async (): Promise<{
     drained: boolean; pending: number; source: string; hint: string;
     tasks: Array<{ jobId: string; action: string; target: string; openedAt: number }>;
+    stale: number; staleTasks: Array<{ jobId: string; action: string; target: string; openedAt: number }>;
   }> => {
     if (!ledger) {
       // 账本未装载：保守不放行（宁可拒绝切换，也不在未知未完成数下切槽）
-      return { drained: false, pending: -1, source: 'ledger-unavailable', hint: 'I4 账本未装载，无法确认排空状态，已阻止切换', tasks: [] }
+      return { drained: false, pending: -1, source: 'ledger-unavailable', hint: 'I4 账本未装载，无法确认排空状态，已阻止切换', tasks: [], stale: 0, staleTasks: [] }
     }
     const list = await ledger.listIncomplete()
-    const pending = list.length
+    const now = Date.now()
+    const fresh = list.filter((x) => now - Number(x.openedAt) <= STALE_JOB_MS)
+    const staleList = list.filter((x) => now - Number(x.openedAt) > STALE_JOB_MS)
+    const pending = fresh.length
     /* 明细截断到 10 条 + 前端展示 pending 总数：既说清卡在哪，又不让接口无限膨胀。 */
     const tasks = list.slice(0, 10).map((x) => ({
+      jobId: String(x.jobId || ''),
+      action: String(x.action || ''),
+      target: typeof x.target === 'string' ? x.target : '',
+      openedAt: Number(x.openedAt) || 0,
+    }))
+    const staleTasks = staleList.slice(0, 10).map((x) => ({
       jobId: String(x.jobId || ''),
       action: String(x.action || ''),
       target: typeof x.target === 'string' ? x.target : '',
@@ -330,9 +345,15 @@ export function apply(ctx: Context): void {
     return {
       drained: pending === 0,
       pending,
+      tasks, // 保留在原窗口内（update-source.mjs §⑭ 源码断言读 1600 字符窗）
+      stale: staleList.length,
+      staleTasks,
       source: 'i4:listIncomplete',
-      hint: pending === 0 ? '无未完成任务，可继续蓝绿切换' : `仍有 ${pending} 个未完成任务，请等待完成或逐任务重试后再切换`,
-      tasks,
+      hint: pending === 0 && staleList.length === 0
+        ? '无未完成任务，可继续蓝绿切换'
+        : pending > 0
+          ? `仍有 ${pending} 个未完成任务${staleList.length ? `，另有 ${staleList.length} 个超时僵尸任务` : ''}，请等待完成或逐任务重试后再切换`
+          : `无活跃未完成任务，但有 ${staleList.length} 个超时僵尸任务（>24h），建议管理员在状态看板手动收口后再切换`,
     }
   }
 
@@ -488,19 +509,21 @@ export function apply(ctx: Context): void {
         return json(res, 409, { ok: false, error: '目标槽就是当前活动槽，拒绝更新', code: 'PRIVHUB_BAD_SLOT' })
       }
 
-      /* 切换前排空请求（运维篇三 + G13 P2-33）：未完成数≠0 不动活动槽。 */
+      /* 切换前排空请求（运维篇三 + G13 P2-33）：新鲜未完成数≠0 不动活动槽。
+       * 6.3（issue#13）：drainState 已叠加超时维度，僵尸不计入 pending；409 响应带 stale 明细供运维定位。 */
       const drain = await drainState()
       if (!drain.drained) {
         return json(res, 409, {
           ok: false, error: drain.hint, code: 'PRIVHUB_UPDATE_NOT_DRAINED',
           pending: drain.pending, drained: false, tasks: drain.tasks,
+          stale: drain.stale, staleTasks: drain.staleTasks,
         })
       }
 
       /* 排空通过后才开真 job（真 id）——否则本次 job 会把自己算进未完成数造成自锁。 */
       jobId = await openJob(u.username)
       atom(jobId, 'update:target-selected', `active=${String(activeSlot?.id ?? '?')} target=${targetSlot}`)
-      atom(jobId, 'update:drain-check', `drained=${drain.drained} pending=${drain.pending} source=${drain.source}`)
+      atom(jobId, 'update:drain-check', `drained=${drain.drained} pending=${drain.pending} stale=${drain.stale} source=${drain.source}`)
 
       /* ①④ 代理控制层启动 update.mjs apply（内含部署备槽→待命预热→storeCheck→切 upstream）。
        * 控制层立即返回 started，实际切换在后台；稳定层在切流后启动观察窗口。 */

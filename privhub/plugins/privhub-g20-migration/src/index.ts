@@ -37,6 +37,18 @@
  *             POST /start  /pause  /resume  /tick（受控回调钩子）
  *             GET|POST /state  /config（GET 读，POST 改策略）
  *
+ * ## 系统边界（6.1 / issue#13 · 2026-12-21，蓝图 bp-3D §6.1）
+ *
+ * 本 G20 后端与 G7 storeops（`privhub-svc-storage/src/storeops`）历史上并存、同写 I4 账本。
+ * 职责边界以此为准，避免两套逻辑对同一批文件口径不一：
+ *   · **权威搬移入口 = G7 storeops**（`/api/storeops/*` + `/api/storeinfo/*`），配合唯一前端面板
+ *     `privhub-store-ops`（slot `admin-storeops`）。用户/运维发起的扫描与搬移一律走 G7。
+ *   · **G20 定位 = 遗留内部调度**（`/api/migration/*`）：无活跃前端面板（本插件无 `client/` 目录）。
+ *     保留其只读 A 路（scan/status/candidates）供老库盘点；B/C 写路由为历史兼容保留，
+ *     新流程不得再经 G20 发起搬移。两者若同时作用于同一批文件，以 G7 结果为准。
+ *   · 两者共享 I4 账本口径（jobOpen/Atom/Close），jobId 只是关联键，不跨系统复用。
+ *   本轮（issue#13）只澄清边界 + 修 jobClose 收口，不删 G20 路由（详见交付报告「未修项」）。
+ *
  * @module privhub-g20-migration
  */
 

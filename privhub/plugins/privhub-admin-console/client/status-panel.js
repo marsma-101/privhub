@@ -6,8 +6,9 @@
  *   GET  /privhub/api/status/progress?job_id= 单任务进度（后端读 I4.progress）
  *   GET  /privhub/api/status/replay?job_id=   失败重放计划（后端读 I4.replayPlan）
  *   GET  /privhub/api/status/health           账本健康摘要
- *   GET  /privhub/api/status/drain            蓝绿切换前排空状态
+ *   GET  /privhub/api/status/drain            蓝绿切换前排空状态（含 stale/staleJobs 僵尸维度）
  *   POST /privhub/api/status/retry {job_id}   逐任务「重试」（P2-32：原「重启」按钮改重试）
+ *   POST /privhub/api/status/close {job_id}   管理员人工收口超时僵尸（issue#13 §6.3，仅 sys_admin）
  *
  * 纪律：job_id 仅作关联键 —— 本界面只把它回传给后端查询，不调用任何 G7/G1 编排接口。
  * 零相对 import：桥与样式全部就地取用/内联，避免与壳层其它文件产生依赖。
@@ -43,6 +44,7 @@ const StatusPanel = {
       loading: false,
       error: '',
       busyId: '',          // 正在提交重试的 job_id（逐任务禁重点击）
+      closeBusyId: '',     // 正在提交「人工收口」的 job_id（issue#13 §6.3，逐任务禁重点击）
       expandedId: '',      // 展开查看原子步骤的任务
       plans: {},           // jobId → replayPlan（按需加载）
       lastRefresh: null,
@@ -65,6 +67,20 @@ const StatusPanel = {
       if (this.loading && !this.jobs.length) return 'loading'
       if (!this.jobs.length) return 'empty'
       return 'data'
+    },
+    /**
+     * issue#13 §6.3：僵尸任务 id 集合（后端 /status/drain 的 staleJobs 是权威来源）。
+     * 只认后端单列的僵尸，不在前端按时间二次判定，避免与后端 24h 口径漂移。
+     */
+    staleIds() {
+      const set = new Set()
+      const list = this.drain && Array.isArray(this.drain.staleJobs) ? this.drain.staleJobs : []
+      for (const x of list) if (x && x.jobId) set.add(x.jobId)
+      return set
+    },
+    staleCount() {
+      if (!this.drain) return 0
+      return Number(this.drain.stale) || this.staleIds.size
     },
   },
   mounted() {
@@ -90,6 +106,42 @@ const StatusPanel = {
         + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds())
     },
     statusLabel(s) { return STATUS_LABEL[s] || s || '未知' },
+    /** issue#13 §6.3：收口入口仅系统管理员可见（与后端 adminOnly 同门槛）。做成方法而非 computed，
+     *  避免把非响应式的 window.PrivHub.AUTH 缓存成定值（登录后角色变化也要即时反映）。 */
+    isAdmin() {
+      const u = window.PrivHub && window.PrivHub.AUTH && window.PrivHub.AUTH.user
+      return !!u && (u.role === 'sys_admin' || u.role === 'system_admin')
+    },
+    /**
+     * issue#13 §6.3：僵尸任务的状态徽标。后端已按 openedAt>24h 单列 staleJobs，
+     * 这里只做「投影」——把同一 jobId 的任务标成「僵尸/超时」，不再显示「进行中」，
+     * 否则管理员从看板看不出它卡住。健康任务（不在 staleJobs）走原 statusLabel，零变化。
+     */
+    jobLabel(j) {
+      return this.staleIds.has(j.jobId) ? '僵尸/超时' : this.statusLabel(j.status)
+    },
+    /**
+     * issue#13 §6.3：管理员人工收口僵尸出口。后端 /status/close 已做二次门禁
+     * （仅 sys_admin + 仅 running 且 >24h，见 status-board/index.ts:321），前端这里
+     * 只按「后端单列的僵尸」显按钮，并对非管理员隐藏，危险动作先确认。
+     */
+    async closeStale(job) {
+      if (!this.isAdmin() || !this.staleIds.has(job.jobId) || this.closeBusyId) return
+      if (!window.confirm('人工收口僵尸任务「' + (job.action || job.jobId) + '」？\n\n'
+        + '该任务超过 24h 仍 running，将标记为 failed 并退出排空阻塞；此操作记入审计日志。\n\njob_id：' + job.jobId)) return
+      this.closeBusyId = job.jobId
+      this.error = ''
+      try {
+        const r = await req('/privhub/api/status/close', {
+          method: 'POST', body: JSON.stringify({ job_id: job.jobId, reason: '管理员从状态看板人工收口僵尸' }),
+        })
+        if (!r.ok) this.error = r.error
+        else this.error = '僵尸任务已收口为 failed，不再计入排空阻塞；稍后自动刷新进度。'
+        await this.load(true)
+      } finally {
+        this.closeBusyId = ''
+      }
+    },
     /* percent 必须是不带参数的 computed 缓存值，而模板按 percent(j) 调用——
      * 放在 computed 下会先求成数字再被调用，抛 TypeError: percent is not a function。 */
     percent(j) {
@@ -196,8 +248,14 @@ const StatusPanel = {
           <div class="ad-status-card-v">{{ drain ? (drain.drained ? '可切换' : '未排空') : '—' }}</div>
           <div class="ad-status-card-l">蓝绿切换排空</div>
         </div>
+        <div v-if="staleCount > 0" class="ad-status-card ad-status-stale-card">
+          <div class="ad-status-card-v">{{ staleCount }}</div>
+          <div class="ad-status-card-l">超时僵尸任务</div>
+        </div>
       </div>
-      <div v-if="drain && !drain.drained" class="ad-status-hint">{{ drain.hint }}</div>
+      <!-- issue#13 §6.3：原来只有 !drained 才显示 hint，纯僵尸场景（drained=true、stale>0）
+           把「手动收口」指引藏了。改为「未排空 或 有僵尸」都显示；健康态仍不显示，零变化。 -->
+      <div v-if="drain && (!drain.drained || staleCount > 0)" class="ad-status-hint">{{ drain.hint }}</div>
 
       <!-- 任务列表：统一「加载 / 空 / 错误 / 有数据」四态外壳（2026-12-05 第二批）。
            账本健康 / 排空卡片在上面独立渲染，jobs 失败只影响这一块（既有行为不变）。 -->
@@ -234,9 +292,9 @@ const StatusPanel = {
         <!-- 有数据态 -->
         <div class="ad-pnl-body ad-pnl-state ad-st-data">
           <div class="ad-status-body">
-            <div v-for="j in jobs" :key="j.jobId" class="ad-status-job" :class="'st-' + j.status">
+            <div v-for="j in jobs" :key="j.jobId" class="ad-status-job" :class="staleIds.has(j.jobId) ? 'st-stale' : 'st-' + j.status">
               <div class="ad-status-job-head">
-                <span class="ad-status-badge" :class="'st-' + j.status">{{ statusLabel(j.status) }}</span>
+                <span class="ad-status-badge" :class="staleIds.has(j.jobId) ? 'st-stale' : 'st-' + j.status">{{ jobLabel(j) }}</span>
                 <span class="ad-status-job-action">{{ j.action || '（未命名任务）' }}</span>
                 <code class="ad-status-job-id" :title="'I4 任务关联键：' + j.jobId">{{ j.jobId }}</code>
                 <span v-if="j.target" class="ad-status-job-target">{{ j.target }}</span>
@@ -252,6 +310,11 @@ const StatusPanel = {
                 <button class="ad-btn ad-btn-sm ad-btn-primary" :disabled="busyId === j.jobId || j.status !== 'failed'"
                         :title="j.status === 'failed' ? '逐任务重试（非重启服务）' : '仅失败任务可重试'"
                         @click="retry(j)">{{ busyId === j.jobId ? '提交中…' : '重试' }}</button>
+                <!-- issue#13 §6.3：僵尸任务的管理员人工收口出口；非管理员隐藏（后端还有 adminOnly 二次门禁） -->
+                <button v-if="isAdmin() && staleIds.has(j.jobId)" class="ad-btn ad-btn-sm ad-btn-stale"
+                        :disabled="closeBusyId === j.jobId"
+                        :title="'仅系统管理员：把超过 24h 仍 running 的僵尸任务收口为 failed（记入审计）'"
+                        @click="closeStale(j)">{{ closeBusyId === j.jobId ? '收口中…' : '人工收口僵尸' }}</button>
               </div>
               <div v-if="expandedId === j.jobId" class="ad-status-steps">
                 <div v-if="!plans[j.jobId]" class="ad-status-empty">加载重放计划…</div>
@@ -300,6 +363,8 @@ const STYLE = `
 .ad-status-card{min-width:120px;padding:10px 14px;border:1px solid var(--ad-border,var(--line));border-radius:8px;background:var(--ad-card,var(--bg))}
 .ad-status-card-v{font-size:20px;font-weight:600}
 .ad-status-card-l{font-size:11px;color:var(--ad-dim,var(--muted));margin-top:2px}
+.ad-status-stale-card{border-color:var(--warn,#b45309)}
+.ad-status-stale-card .ad-status-card-v{color:var(--warn,#b45309)}
 .ad-status-empty{padding:28px;text-align:center;color:var(--ad-dim,var(--muted))}
 .ad-status-body{display:flex;flex-direction:column;gap:10px}
 .ad-status-job{border:1px solid var(--ad-border,var(--line));border-radius:8px;padding:12px 14px;background:var(--ad-card,var(--bg))}
@@ -308,6 +373,8 @@ const STYLE = `
 .ad-status-badge{padding:2px 8px;border-radius:10px;font-size:11px;background:var(--accent-soft,var(--ad-soft-accent,#e7edf9));color:var(--accent,#3a63be)}
 .ad-status-badge.st-failed{background:var(--danger-soft,var(--ad-soft-danger,#fbeaea));color:var(--danger,#b83c3c)}
 .ad-status-badge.st-done{background:var(--ok-soft,var(--ad-soft-ok,#e2f1e8));color:var(--ok,#1f6b45)}
+.ad-status-badge.st-stale{background:var(--warn-soft,var(--ad-soft-warn,#fdf3e6));color:var(--warn,#b45309)}
+.ad-status-job.st-stale{border-color:var(--warn,#b45309)}
 .ad-status-job-action{font-weight:600}
 .ad-status-job-id{font-size:11px;color:var(--ad-dim,var(--muted))}
 .ad-status-job-target{font-size:11px;color:var(--ad-dim,var(--muted))}
@@ -330,6 +397,7 @@ const STYLE = `
 .ad-status .ad-btn:disabled{opacity:.5;cursor:not-allowed}
 .ad-status .ad-btn-sm{padding:3px 9px;font-size:11px}
 .ad-status .ad-btn-primary{border-color:var(--ad-primary,var(--accent,#3a63be));color:var(--ad-primary,var(--accent,#3a63be))}
+.ad-status .ad-btn-stale{border-color:var(--warn,#b45309);color:var(--warn,#b45309)}
 `
 
 if (typeof document !== 'undefined' && !document.getElementById('ad-status-style')) {
