@@ -331,6 +331,10 @@ const MdEditor = {
       draftAvailable: false,
       draftAt: 0,
       draftStale: false,   // 草稿基线 mtime 与服务端不一致（文件已被他人更新）
+      /* 蓝图 bp-fe.md:202：保存冲突三选项（加载最新版本 / 另存为新文件 / 放弃本次修改），
+       * 不静默覆盖；选择「加载最新版本」后本地草稿保留供恢复。 */
+      conflictOpen: false,
+      conflictMsg: '',
     }
   },
   computed: {
@@ -1100,12 +1104,21 @@ const MdEditor = {
         }
         /* G2：PUT 走 J2.files.save，带打开时记下的乐观锁基准 expectedUpdatedAt。
          * 不再自己写字节、不再有「确认覆盖后重试」——乐观锁冲突只能刷新重开，绝不覆盖他人修改。 */
-        const r = await api('/privhub/api/doc', { method: 'PUT', body: JSON.stringify({ project: s.project, path: s.path, doc, expectedUpdatedAt: s.expectedUpdatedAt }) })
-        /* 乐观锁冲突（J2 423 → HTTP 409）：人话提示，刷新重开后再决定，不静默覆盖。 */
+        const r = await api('/privhub/api/doc', { method: 'PUT', body: JSON.stringify({
+          project: s.project, path: s.path, doc, expectedUpdatedAt: s.expectedUpdatedAt, requireLock: true,
+        }) })
+        /* 保存冲突（bp-fe.md:202）：给出「加载最新版本 / 另存为新文件 / 放弃本次修改」三选项，
+         * 不静默覆盖；本地草稿保留在 sessionStorage（仅本标签页）供恢复。 */
         if (!r.ok && (r.status === 409 && r.conflict || r.conflict || r.error === '文件已被他人修改，请刷新')) {
-          const msg = '文件已被他人修改，请刷新'
-          if (mine()) this.status = '⚠ ' + msg + '（未覆盖他人修改）'
-          else this.reportSilentFailure(s, msg + '（未覆盖他人修改）')
+          const msg = '文件已被他人更新'
+          if (mine()) {
+            this.status = '⚠ ' + msg + '（未覆盖他人修改）'
+            this.conflictMsg = msg + '。请选择处理方式；本次未保存的内容仍以本标签页草稿保留。'
+            this.conflictOpen = true
+            this.scheduleDraft()   // 确保冲突瞬间的内容进草稿，供「加载最新版本」后恢复
+          } else {
+            this.reportSilentFailure(s, msg + '（未覆盖他人修改）')
+          }
           window.PrivHub.toast && window.PrivHub.toast(msg, 'warn')
           return false
         }
@@ -1146,6 +1159,44 @@ const MdEditor = {
     reportSilentFailure(s, why) {
       const to = window.PrivHub && window.PrivHub.toast
       if (typeof to === 'function') to('⚠ 未保存：' + (s.path || '') + ' —— ' + why + '（请重新打开该文件后再保存）', 'error')
+    },
+    /** 保存冲突三选项之一：加载最新版本（本地草稿保留，底部「恢复草稿/丢弃」常驻）。 */
+    async resolveConflictLoad() {
+      const r = await api('/privhub/api/doc?project=' + encodeURIComponent(this.project) + '&path=' + encodeURIComponent(this.path))
+      this.conflictOpen = false
+      if (!r.ok) { this.status = '⚠ 加载最新版本失败：' + (r.error || '未知错误'); return }
+      this.doc = r.doc
+      this.baseMtime = r.mtime
+      this.savedMtime = r.mtime
+      this.expectedUpdatedAt = Number(r.version || 0)
+      this.dirty = false
+      if (this.mde) this.mde.value(this.doc)
+      this.status = '✅ 已加载最新版本（本标签页草稿仍可恢复）'
+      this.checkDraft()
+    },
+    /** 保存冲突三选项之二：另存为新文件（不覆盖他人的版本，原文件草稿清除）。 */
+    async resolveConflictSaveAs() {
+      const now = new Date()
+      const p = (n) => String(n).padStart(2, '0')
+      const stamp = now.getFullYear() + p(now.getMonth() + 1) + p(now.getDate()) + '-' + p(now.getHours()) + p(now.getMinutes()) + p(now.getSeconds())
+      const base = (this.path || 'conflict.md').replace(/\.md$/i, '')
+      const newPath = base + '-冲突副本-' + stamp + '.md'
+      const r = await api('/privhub/api/doc', {
+        method: 'PUT',
+        body: JSON.stringify({ project: this.project, path: newPath, doc: this.doc }),
+      })
+      this.conflictOpen = false
+      if (!r.ok) { this.status = '⚠ 另存为新文件失败：' + (r.error || '未知错误'); return }
+      clearDraft(this.project, this.path)
+      this.status = '✅ 已另存为新文件：' + newPath + '（原文件未被覆盖）'
+      window.PrivHub.toast && window.PrivHub.toast('已另存为 ' + newPath)
+    },
+    /** 保存冲突三选项之三：放弃本次修改（清草稿并加载最新版本）。 */
+    async resolveConflictDiscard() {
+      this.clearDraftNow()
+      this.conflictOpen = false
+      await this.resolveConflictLoad()
+      this.status = '已放弃本次修改并加载最新版本'
     },
     async loadVersions() {
       this.showVersions = true
@@ -1454,6 +1505,18 @@ const MdEditor = {
           <span style="flex:1"></span>
           <span>{{ wordCount }} 词</span>
           <span v-if="!canEdit" style="color:var(--danger)">当前账号无该项目写权限</span>
+        </div>
+      </div>
+      <!-- 保存冲突三选项（bp-fe.md:202）：不静默覆盖他人修改。 -->
+      <div v-if="conflictOpen" class="modal-mask" data-conflict-modal>
+        <div class="modal" style="width:460px;max-width:92vw">
+          <h2>⚠ 保存冲突</h2>
+          <div class="modal-body" style="font-size:13px;line-height:1.7">{{ conflictMsg }}</div>
+          <div class="modal-foot" style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn btn-primary" style="width:auto" @click="resolveConflictLoad">加载最新版本</button>
+            <button class="btn btn-ghost" style="width:auto" @click="resolveConflictSaveAs">另存为新文件</button>
+            <button class="btn btn-ghost" style="width:auto;color:var(--danger)" @click="resolveConflictDiscard">放弃本次修改</button>
+          </div>
         </div>
       </div>
     </div>

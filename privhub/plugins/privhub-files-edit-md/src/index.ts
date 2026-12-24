@@ -145,6 +145,7 @@ interface FileIndexLike {
 }
 interface LockLike {
   isLockedByOther(username: string, project: string, path: string): { user: string } | null
+  isHeldBy?(username: string, project: string, path: string): boolean
 }
 
 function getSvc<T>(ctx: Context, key: string): T | undefined {
@@ -300,6 +301,10 @@ export function apply(ctx: Context): void {
       if (!isMd(path)) return json(res, 400, { ok: false, error: '仅支持 .md 文档' })
       const held = lock?.isLockedByOther?.(u.username, project, path)
       if (held) return json(res, 409, { ok: false, error: busyMsg(held.user), holder: held.user })
+      /* 蓝图 bp-be.md:74：编辑器保存时校验锁仍归本人持有；失效/归他人则拒绝写入，不静默覆盖。 */
+      if (body.requireLock === true && lock && !(lock.isHeldBy?.(u.username, project, path))) {
+        return json(res, 409, { ok: false, error: '文件已被他人更新或编辑锁已失效，请重新打开该文件', conflict: true, lockLost: true })
+      }
 
       const e = findEntry(project, path)
       const expected = Number(body.expectedUpdatedAt ?? 0) || undefined

@@ -38,7 +38,7 @@ import { msgOf } from '../../privhub-core/src/json-store'
 interface ApiResult<T> { ok: boolean; value?: T; error?: string; code?: string }
 
 interface FileIndexApiLike {
-  allocName(opts: { date?: string; ext?: string; isEncrypted?: boolean; diskExists?: (name: string) => boolean }): ApiResult<{ physicalName: string; candidate: number; date: string }>
+  allocName(opts: { date?: string; ext?: string; isEncrypted?: boolean; diskExists?: (name: string) => boolean }): ApiResult<{ physicalName: string; candidate: number; date: string; snowflake_id: string }>
   register(input: {
     physical_name: string; volume_id: string; physical_path: string; original_name: string
     file_ext?: string; file_type?: string; mime_type?: string; size_bytes: number; md5: string
@@ -127,12 +127,20 @@ export interface MigrationConfig {
   autoStart: boolean
   /** 每批间隔（ms）。 */
   intervalMs: number
-  /** 单文件明文上限（字节），超限记失败跳过。 */
+  /** 单文件明文上限（字节），超限记失败跳过（蓝图 64MB，超过分片迁）。 */
   maxFileBytes: number
-  /** 内存高阈值（heapUsed/heapTotal）→ 暂停。 */
+  /** 内存高阈值（heapUsed/heapTotal）→ 暂停（蓝图 ≥80%，降至 ≤70% 恢复）。 */
   memHigh: number
   /** 内存恢复阈值（滞回，必须 <= memHigh）。 */
   memLow: number
+  /** 前台 P95 较空闲基线升高比例（≥50% 触发）。 */
+  p95RatioHigh: number
+  /** 前台 P95 绝对阈值（>500ms 触发）。 */
+  p95AbsHighMs: number
+  /** 前台 P95 持续触发时长（10 秒）。 */
+  p95SustainMs: number
+  /** 恢复统一防抖（30 秒）。 */
+  resumeDebounceMs: number
   /** chunk_sessions 中"活跃上传"的时间窗（ms）；超时会话不算活跃。 */
   uploadActiveMs: number
   /** 单条最大重试次数（失败清单可逐条重试，exec 自动重试不计入手动）。 */
@@ -145,17 +153,21 @@ const DEFAULT_CONFIG: MigrationConfig = {
   /* lead G20-BC 裁决①：默认项目 = privhub（不是"公共"）；PRIVHUB_G20_PROJECT 可改。 */
   defaultProject: 'privhub',
   sourcePolicy: 'keep',
-  keepDays: 7,
+  keepDays: 30,
   legacyKeys: [],
   extraRoots: [],
   autoStart: false,
   intervalMs: 200,
-  maxFileBytes: 32 * 1024 * 1024,
-  memHigh: 0.70,
-  memLow: 0.50,
+  maxFileBytes: 64 * 1024 * 1024,
+  memHigh: 0.80,
+  memLow: 0.70,
+  p95RatioHigh: 0.5,
+  p95AbsHighMs: 500,
+  p95SustainMs: 10000,
+  resumeDebounceMs: 30000,
   uploadActiveMs: 5 * 60 * 1000,
   maxRetries: 3,
-  batchLimit: 10,
+  batchLimit: 1,
 }
 
 /**
@@ -215,6 +227,10 @@ function configFromEnv(base: MigrationConfig): MigrationConfig {
   c.uploadActiveMs = n('PRIVHUB_G20_UPLOAD_ACTIVE_MS', c.uploadActiveMs, 1)
   c.maxRetries = n('PRIVHUB_G20_MAX_RETRIES', c.maxRetries, 0)
   c.batchLimit = n('PRIVHUB_G20_BATCH_LIMIT', c.batchLimit, 1)
+  c.p95RatioHigh = n('PRIVHUB_G20_P95_RATIO_HIGH', c.p95RatioHigh, 0)
+  c.p95AbsHighMs = n('PRIVHUB_G20_P95_ABS_HIGH_MS', c.p95AbsHighMs, 1)
+  c.p95SustainMs = n('PRIVHUB_G20_P95_SUSTAIN_MS', c.p95SustainMs, 1)
+  c.resumeDebounceMs = n('PRIVHUB_G20_RESUME_DEBOUNCE_MS', c.resumeDebounceMs, 0)
   return c
 }
 
@@ -248,6 +264,8 @@ export interface MigrationEntry {
   lastError?: string
   /** 领到的物理名 —— 写盘前先落盘，崩溃重放复用。 */
   physicalName?: string
+  /** 阶段一与物理名同源领出的雪花 ID；阶段二登记成功才正式生效（3A §二）。 */
+  candidateSnowflake?: string
   snowflakeId?: string
   jobId?: string
   /** 到期清源时间（keepNDays 用；仅在登记成功后才设置）。 */
@@ -431,6 +449,10 @@ export interface BackpressureInfo {
     activeUploads: number
     heapRatio: number
     memHysteresis: boolean
+    frontP95Ms: number | null
+    frontBaselineP95Ms: number
+    p95High: boolean
+    resumeDebounceMs: number
   }
 }
 
@@ -468,6 +490,8 @@ export class MigrationEngine {
   private lastTickAt = 0
   private migratedTotal = 0
   private memHysteresis = false
+  private p95HighSince = 0
+  private resumeReadyAt = 0
   /** 本插件迁移 API 活跃数（进入 +1 / 结束 -1），与底座 writesInFlight  together 判"请求中"。 */
   private apiInFlight = 0
   /** 装载错误（如状态文件损坏）：status/路由会显式回显，不静默当空数据。 */
@@ -754,6 +778,7 @@ export class MigrationEngine {
         const alloc = api.allocName({ ext, isEncrypted: false, diskExists: (name) => existsSync(join(poolDir, name)) })
         if (!alloc.ok || !alloc.value?.physicalName) throw new Error('I3.allocName 失败：' + (alloc.error ?? '未知'))
         e.physicalName = alloc.value.physicalName
+        e.candidateSnowflake = alloc.value.snowflake_id
         e.status = 'prepared'
         e.updatedAt = Date.now()
         await this.persist() // 先落盘，再动任何字节
@@ -826,6 +851,7 @@ export class MigrationEngine {
         project_id: e.project,
         logical_path: e.logicalPath,
         actor,
+        ...(e.candidateSnowflake ? { snowflake_id: e.candidateSnowflake } : {}),
       })
       if (!reg.ok || !reg.value?.snowflake_id) throw new Error('I3.register 失败：' + (reg.error ?? '未知'))
       e.snowflakeId = reg.value.snowflake_id
@@ -925,6 +951,8 @@ export class MigrationEngine {
   start(): void {
     if (this.paused) { this.paused = false; this.pausedBy = '' }
     this.active = true
+    const ph = svcOf<PrivhubLike>(this.ctx, 'privhub') as (PrivhubLike & { setBackgroundMigrationActive?: (v: boolean) => void }) | null
+    ph?.setBackgroundMigrationActive?.(true)
     this.scheduleNext()
   }
 
@@ -959,17 +987,26 @@ export class MigrationEngine {
     this.running = true
     try {
       const r = await this.runBatch('scheduler')
-      if (!r) { this.active = false; return } // 没有待迁项 → 自停，不留空转定时器
+      if (!r) {
+        this.active = false
+        const ph = svcOf<PrivhubLike>(this.ctx, 'privhub') as (PrivhubLike & { setBackgroundMigrationActive?: (v: boolean) => void }) | null
+        ph?.setBackgroundMigrationActive?.(false)
+        return // 没有待迁项 → 自停，不留空转定时器
+      }
     } finally {
       this.running = false
     }
     if (this.active && !this.paused) this.scheduleNext()
   }
 
-  /** 三重背压闸门：请求中 / 上传中 / 内存高（带滞回）。 */
+  /** 四道暂停闸门（bp-3C §6.5 P1-08）：请求 / 上传 / 内存滞回 80%→70% / 前台 P95 延迟；
+   *  恢复统一防抖 30 秒；每轮只迁 1 个文件、默认批间隔 200ms、单文件上限 64MB。 */
   backpressure(): BackpressureInfo {
+    const now = Date.now()
     const reasons: string[] = []
-    const ph = svcOf<PrivhubLike>(this.ctx, 'privhub')
+    const ph = svcOf<PrivhubLike>(this.ctx, 'privhub') as (PrivhubLike & {
+      frontLatencyStats?: () => { p95Ms: number | null; baselineP95Ms: number; samples: number }
+    }) | null
     const activeRequests = (ph?.writesInFlight ?? 0) + this.apiInFlight
     if (activeRequests > 0) reasons.push('请求处理中（writesInFlight=' + (ph?.writesInFlight ?? 0) + ', api=' + this.apiInFlight + '）')
 
@@ -982,9 +1019,28 @@ export class MigrationEngine {
     else if (heapRatio <= this.cfg.memLow) this.memHysteresis = false
     if (this.memHysteresis) reasons.push('内存高（heapUsed/heapTotal=' + heapRatio.toFixed(3) + '）')
 
+    const lat = ph?.frontLatencyStats?.() ?? { p95Ms: null, baselineP95Ms: 100, samples: 0 }
+    const p95HighNow = lat.p95Ms !== null
+      && (lat.p95Ms >= lat.baselineP95Ms * (1 + this.cfg.p95RatioHigh) || lat.p95Ms > this.cfg.p95AbsHighMs)
+    if (p95HighNow) {
+      if (this.p95HighSince === 0) this.p95HighSince = now
+    } else this.p95HighSince = 0
+    const p95High = this.p95HighSince > 0 && now - this.p95HighSince >= this.cfg.p95SustainMs
+    if (p95High) reasons.push('前台 P95 延迟升高（p95=' + lat.p95Ms + 'ms，基线=' + lat.baselineP95Ms + 'ms，持续≥10s）')
+
+    /* 恢复统一防抖 30 秒：任一闸门刚解除时设就绪时刻，未到点继续软暂停。 */
+    if (reasons.length === 0) {
+      if (this.resumeReadyAt === 0) this.resumeReadyAt = now + this.cfg.resumeDebounceMs
+      if (now < this.resumeReadyAt) reasons.push('恢复防抖（30 秒后自动续跑）')
+    } else this.resumeReadyAt = 0
+
     return {
       paused: reasons.length > 0, reasons,
-      metrics: { activeRequests, activeUploads, heapRatio, memHysteresis: this.memHysteresis },
+      metrics: {
+        activeRequests, activeUploads, heapRatio, memHysteresis: this.memHysteresis,
+        frontP95Ms: lat.p95Ms, frontBaselineP95Ms: lat.baselineP95Ms,
+        p95High, resumeDebounceMs: this.cfg.resumeDebounceMs,
+      },
     }
   }
 

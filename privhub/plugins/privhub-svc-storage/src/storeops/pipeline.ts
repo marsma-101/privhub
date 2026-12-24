@@ -110,11 +110,12 @@ export function readSource(spec: MoveSpec, deps: StoreOpsDeps): Promise<Buffer> 
 }
 
 /**
- * 原子 ②：形态转换（I6）。
- * decrypt → 明文；encrypt → I6 加密；keep → 源密文则重新加密（新 IV，属新物理版本），源明文保持。
+ * 原子 ②：形态转换（I6）。蓝图 bp-gen.md:41 / bp-3D.md:104-116：
+ * 两态下均不面向新写入开放主动加密、不产生新密文；
+ * decrypt → 明文；keep → 存量密文保持密文（仅换物理版本），源明文保持。
  */
 export async function transform(plain: Buffer, mode: TransformMode, sourceEncrypted: boolean, deps: StoreOpsDeps): Promise<Transformed> {
-  const wantEncrypted = mode === 'encrypt' || (mode === 'keep' && sourceEncrypted)
+  const wantEncrypted = mode === 'keep' && sourceEncrypted
   /* issue #7：加密走线程池（批量路径 CPU 密集，主线程不阻塞）；线程池同程返回目标
    * 字节 MD5，省掉主线程一次同步 createHash（32MB 约 36ms，第二个阻塞源）。
    * 明文形态分支（decrypt/keep 且源明文）字节就是 plain，但 G7 仍要 MD5 —— 同样走池。 */

@@ -559,39 +559,27 @@ async function main() {
       ok(false, '（前置）造一个普通用户失败：' + JSON.stringify(reg.json && reg.json.error))
     }
 
-    /* ④ 迁移真的发生，且原文没丢 */
+    /* ④ 蓝图 bp-gen.md:41：两态下均不面向新写入提供「加密」、不产生新密文。
+     * 原「一键迁移为密文」能力已按定稿应然下线（410 Gone），断言随蓝图收紧。 */
     const beforeMig = readFileSync(join(TESTROOT, 'data', 'legacy-plain.json'))
     const mig = await api('POST', '/privhub/api/storage/migrate', { token, body: {} })
-    ok(mig.status === 200 && mig.json && mig.json.ok === true && mig.json.migrated >= 1,
-      `管理员迁移成功（migrated=${mig.json && mig.json.migrated}）`)
-    const migRec = (mig.json.results || []).find((r) => r.name === 'legacy-plain.json')
-    ok(migRec && migRec.status === 'migrated', `legacy-plain.json 的逐文件结果是 migrated（${migRec && migRec.status}）`)
-    ok(migRec && migRec.backup, `结果里回报了备份文件名（${migRec && migRec.backup}）—— 出问题知道去哪找原文`)
+    ok(mig.status === 410, `混合态下 /storage/migrate 返回 410（不产生新密文），实际 ${mig.status}`)
     const afterMig = readFileSync(join(TESTROOT, 'data', 'legacy-plain.json'))
-    ok(afterMig.subarray(0, 6).toString('utf8') === 'PHENC1',
-      '迁移后磁盘上是 PHENC1 密文（宿主机直接读不到原文了 —— 这才是迁移的目的）')
-    const bak = migRec && migRec.backup ? join(TESTROOT, 'data', migRec.backup) : ''
-    ok(bak && existsSync(bak) && Buffer.compare(readFileSync(bak), beforeMig) === 0,
-      '备份文件与迁移前的原文逐字节一致（明文存证留住了）')
+    ok(Buffer.compare(afterMig, beforeMig) === 0, '拒绝迁移后原文件字节未变')
 
-    /* ⑤ 幂等 + 清单归零 */
+    /* ⑤ 全明文态下同样 410，仍不产生新密文 */
+    const onSwitch = await api('POST', '/privhub/api/settings/plain-all', { token, body: { enabled: true, confirm: true } })
+    ok(onSwitch.json && onSwitch.json.ok === true, '管理控制台二次确认打开全库明文态')
     const mig2 = await api('POST', '/privhub/api/storage/migrate', { token, body: {} })
-    ok(mig2.json && mig2.json.migrated === 0, `再迁一次不会重复动（migrated=${mig2.json && mig2.json.migrated}）`)
+    ok(mig2.status === 410, `全明文态下 /storage/migrate 仍 410，实际 ${mig2.status}`)
+    await api('POST', '/privhub/api/settings/plain-all', { token, body: { enabled: false, confirm: true } })
     const plainList2 = await api('GET', '/privhub/api/storage/plaintext', { token })
-    /* 2026-12-03：迁移按设计会留一份 `.plain-*.bak` 明文存证（缺陷 3.1 明确"备份不走迁移口径"），
-     * 它出现在清单里是**正确行为**（界面要能看见并显式清理）。这里只对「待迁移的系统数据」
-     * 归零做断言，与 3.2 的显式清理口径一致。 */
-    const remainingJson = (plainList2.json && plainList2.json.files || []).filter((f) => f.kind === 'json')
-    ok(plainList2.json && remainingJson.length === 0,
-      `迁移后「待迁移系统数据」清单归零（剩余 ${remainingJson.length} 个）—— 界面上「还有几个明文」会消失`
-      + (remainingJson.length ? '；残留：' + JSON.stringify(remainingJson.map((f) => f.name)) : ''))
+    ok(plainList2.json && plainList2.json.ok === true, '明文清单仍可读（可观测性不丢）')
 
-    /* ⑥ 迁移是审计动作（"谁在什么时候迁了哪个文件" 事后可查） */
+    /* ⑥ 未发生迁移，不应留下 storage-migrate 审计动作 */
     const auditOf = await api('GET', '/privhub/api/audit?action=storage-migrate&limit=50', { token })
     const auditEntries = (auditOf.json && auditOf.json.entries) || []
-    ok(auditEntries.length >= 1 && auditEntries.some((e) => String(e.target || '').includes('legacy-plain.json')),
-      `迁移留下了审计记录（${auditEntries.length} 条，点名了具体文件）`)
-    ok(auditEntries.every((e) => e.user === 'admin'), '审计记录记下了操作人 —— 不是一个匿名的「系统」动作')
+    ok(auditEntries.length === 0, `未执行迁移则无 storage-migrate 审计记录（${auditEntries.length} 条）`)
 
     /* ---------- A3：点开头名字不再能创建 ---------- */
     console.log('\n── A3 点开头名字：建不成（而不是建成了看不见）──')

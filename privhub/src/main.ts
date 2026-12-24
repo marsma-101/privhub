@@ -40,8 +40,9 @@ import * as svcAcl from '../plugins/privhub-svc-acl/src/index.ts'
 import * as svcCap from '../plugins/privhub-svc-cap/src/index.ts'
 import * as svcMeta from '../plugins/privhub-svc-meta/src/index.ts'
 import * as svcDup from '../plugins/privhub-svc-dup/src/index.ts'
-/* 2026-11-27 新蓝图：watermark/search/collab/lock/office/model/links 已移入 _deprecated-review 隔离区
- * （功能砍掉：水印/搜索G17后续期/协同/文件锁/Office/模型/双链），静态 import 与挂载一并移除。 */
+/* 2026-11-27 曾移入隔离区；2026-12-24 按 bp-be.md §三「编辑锁服务」与 bp-fe.md §3.5 恢复 L2 挂载
+ * （watermark/search/collab/office/model/links 仍在 _deprecated-review 隔离区）。 */
+import * as svcLock from '../plugins/privhub-svc-lock/src/index.ts'
 import * as svcFileindex from '../plugins/privhub-svc-fileindex/src/index.ts'
 /* 存储卷管理（多盘 / 分层存储）与存储信息收集 / 搬移执行（存储搬迁重构 §二）
  * 已于 2026-11-24 C 项家族合并并入 privhub-svc-storage（src/volumes|storeinfo|storeops），
@@ -62,7 +63,7 @@ const CORE_PLUGINS = new Set([
    * 挂载早于 core —— core.listFiles 走 reflect 读它（不进 inject，索引故障不得挡住文件操作）。 */
   'privhub-svc-fileindex',
   /* 功能权限开关（功能 × 普通用户级别的集中表；管理员恒为 write）。挂载早于所有消费方。 */
-  'privhub-svc-cap',
+  'privhub-svc-cap', 'privhub-svc-lock',
   'privhub-core', 'privhub-admin-acl', 'privhub-auth', 'privhub-files', 'privhub-trash',
   'privhub-admin', 'privhub-shell',
 ])
@@ -324,8 +325,11 @@ async function main(): Promise<void> {
   /* 功能权限开关（ctx.cap）：功能 × 普通用户级别。管理员恒为 write；默认值 = 上线前行为。
    * 必须在 L1/L3 之前挂载 —— 大量插件的路由要 inject 它来判权。 */
   await mount(svcCap, { file: '' })
+  /* 编辑锁服务（bp-be.md:64-77）：10 分钟租约、2 分钟内心跳、不强制抢占。
+   * 必须在 L1 files / edit-md / office 之前挂载，使 ctx.lock 与 withNameLock 生效。 */
+  await mount(svcLock, { ttlMs: 10 * 60 * 1000, maxLocks: 5000 })
   await mount(svcMeta, { file: '' })
-  /* 2026-11-27 新蓝图：watermark/search/collab/lock/office/model/links 挂载已移除（功能砍掉，移入隔离区）。
+  /* 2026-11-27 曾移除的 watermark/search/collab/office/model/links 仍在隔离区；
    * I2 权限合并后 cap 并入；I3 合并后 meta/dup 并入——接线随各自改造批次更新。 */
   /* Q6 上传查重索引（ctx.dup）：上传时按指纹提示"与 X 内容相同"。
    * 必须早于 L1 的 files（上传路由要 inject 它）。 */

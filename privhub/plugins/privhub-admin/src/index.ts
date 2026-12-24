@@ -115,11 +115,13 @@ export function apply(ctx: Context): void {
     const displayName = String(body.displayName ?? body.realName ?? '').trim()
     const role = String(body.role ?? 'user')
 
-    if (username === '' || password.length < 6) {
-      return json(res, 400, { ok: false, error: '用户名不能为空，密码至少6位' })
+    /* 蓝图 bp-be.md:44：账号名 3–32 字符不含空白与路径分隔符；密码 8–64 且含字母与数字。
+     * 管理员建号与重置密码是本期唯一建号入口，必须与 auth.register 同口径（P0-06）。 */
+    if (password.length < 8 || password.length > 64 || !/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
+      return json(res, 400, { ok: false, error: '密码需 8~64 位，且至少包含字母与数字' })
     }
-    if (!/^[\w.-]{2,32}$/.test(username)) {
-      return json(res, 400, { ok: false, error: '用户名需 2~32 位字母数字下划线' })
+    if (!/^[\w.-]{3,32}$/.test(username)) {
+      return json(res, 400, { ok: false, error: '用户名需 3~32 位字母数字下划线（不含空白与路径分隔符）' })
     }
     if (displayName === '') return json(res, 400, { ok: false, error: '请填写真实姓名：系统会以姓名建一个文件夹' })
     if (svc.users.has(username)) return json(res, 409, { ok: false, error: '用户名已存在' })
@@ -308,7 +310,10 @@ export function apply(ctx: Context): void {
     try { body = JSON.parse(await readBody(req)) } catch { return json(res, 400, { ok: false, error: 'invalid json' }) }
     const username = String(body.username ?? '')
     const newPassword = String(body.newPassword ?? '')
-    if (newPassword.length < 6) return json(res, 400, { ok: false, error: '新密码至少6位' })
+    /* 蓝图 bp-be.md:44：重置密码同建号/改密口径（8–64 位且含字母与数字）。 */
+    if (newPassword.length < 8 || newPassword.length > 64 || !/[A-Za-z]/.test(newPassword) || !/[0-9]/.test(newPassword)) {
+      return json(res, 400, { ok: false, error: '新密码需 8~64 位，且至少包含字母与数字' })
+    }
     const rec = svc.users.get(username)
     if (!rec) return json(res, 404, { ok: false, error: '用户不存在' })
     /* 越级防呆（P0-7）：非系统管理员不得重置系统管理员的密码 ——
@@ -361,35 +366,12 @@ export function apply(ctx: Context): void {
     if (!u) return
     if (!ctx.cap.can(u, 'admin.storage', 'write')) return json(res, 403, { ok: false, error: '仅管理员' })
     if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'method not allowed' })
-    /* 2026-12-10 P0 暗门 D3：全明文模式下后端一律拒绝"迁为密文"，防止把已迁明的
-     * 系统 JSON 又加密回去。410 Gone 表示这个操作在当前部署形态下不存在。 */
+    /* 蓝图 bp-gen.md:41 / bp-3D.md:110：两态下均不面向新写入提供「加密」、不产生新密文，
+     * 底层加密能力只用于迁移解密历史密文与回滚。410 Gone 表示此操作本期不存在。 */
     if ((ctx.storage as unknown as { plaintextAll?: boolean }).plaintextAll === true) {
       return json(res, 410, { ok: false, error: '全明文模式已开启，不能迁移为密文（请关闭 PRIVHUB_PLAIN_ALL 后重启）' })
     }
-    if (!ctx.storage.active) return json(res, 400, { ok: false, error: '加密未启用（storage.enabled=false），迁移无意义' })
-    /* 缺陷 3.1 之后扫描结果含 .bak/.tmp：迁移只针对真正的系统数据（kind=json）。
-     * 给备份套一层加密只会造出 `*.bak.plain-*.bak` 套娃备份，tmp 该被清理而不是被加密
-     * （tmp 清理在启动时做，备份清理在下面的 backups/delete 路由做）。 */
-    const files = (await ctx.storage.scanPlaintextSystemFiles())
-      .filter((f) => f.kind === 'json').map((f) => f.file)
-    if (files.length === 0) return json(res, 200, { ok: true, migrated: 0, failed: 0, results: [] })
-
-    const results = await ctx.storage.migrateFilesToEncrypted(files)
-    const migrated = results.filter((r) => r.status === 'migrated').length
-    const failed = results.filter((r) => r.status === 'failed')
-    for (const r of results) {
-      void audit(u, 'storage-migrate', basename(r.file),
-        r.status + (r.reason ? '：' + r.reason : '') + (r.backup ? ' backup=' + basename(r.backup) : ''))
-    }
-    json(res, 200, {
-      ok: failed.length === 0,
-      migrated, failed: failed.length,
-      ...(failed.length ? { error: '有 ' + failed.length + ' 个文件迁移失败（原文件已保持/还原为明文，详见 results）' } : {}),
-      results: results.map((r) => ({
-        name: basename(r.file), status: r.status, reason: r.reason,
-        backup: r.backup ? basename(r.backup) : undefined,
-      })),
-    })
+    return json(res, 410, { ok: false, error: '本期不提供「迁移为密文」，不产生新密文' })
   }, 'storage-migrate')
 
   /* ---------- 缺陷 3.2：明文迁移备份的列举与显式清理 ----------

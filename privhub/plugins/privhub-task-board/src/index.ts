@@ -57,6 +57,10 @@ interface AclLike {
 }
 interface LedgerLike {
   entry(e: { actor?: string; action: string; target?: string; detail?: string; source?: 'middleware' | 'plugin' }): Promise<unknown>
+  /** 通知面板读取「通知失败」账本（蓝图 bp-fe.md:248：投递失败记入账本并在通知面板标记）。 */
+  query?(filter?: { action?: string; limit?: number }): Promise<Array<{
+    at?: number; user?: string; action: string; target?: string; detail?: string
+  }>>
 }
 interface EventBusLike {
   publish(type: string, payload: unknown, from?: string): void
@@ -183,10 +187,16 @@ export function apply(ctx: Context): void {
     catch { /* 记账不阻断业务 */ }
   }
 
-  /* ---- I5 发布（同步返回、异常吞掉；发布失败不阻塞发布方） ---- */
-  const emit = (type: string, payload: unknown): void => {
-    if (!bus) return
-    try { bus.publish(type, payload, 'privhub-task-board') } catch { /* 事件不阻断业务 */ }
+  /* ---- I5 发布（同步返回、异常吞掉；发布失败不阻塞发布方，返回是否成功） ---- */
+  const emit = (type: string, payload: unknown): boolean => {
+    if (!bus) return true
+    try { bus.publish(type, payload, 'privhub-task-board'); return true }
+    catch { return false }
+  }
+  const notifyAssignment = (project: string, taskId: string, assignee: string, title: string): void => {
+    if (!emit('task:assigned', { project_id: project, task_id: taskId, assignee, title })) {
+      void record('system', 'taskboard:notify-failed', project, `task_id=${taskId} assignee=${assignee}`)
+    }
   }
 
   /* ---- 领域事件：due-changed 单卡载荷（G5 契约，snake_case） ---- */
@@ -208,6 +218,19 @@ export function apply(ctx: Context): void {
 
   const featureOn = (u: UserLike, feature: string, action: string): boolean =>
     !cap || typeof cap.can !== 'function' || cap.can(u, feature, action)
+
+  /* 蓝图 bp-fe.md:229-249 状态机与卡片权限：
+   * 相邻前进/回退，禁跳列、禁从「已完成」流回；指派/改截止日/删除/归档仅管理员。 */
+  const STATUS_ORDER: TaskStatus[] = ['todo', 'doing', 'review', 'done']
+  const ROLE_RANK: Record<string, number> = { user: 0, project_admin: 1, admin: 1, sys_admin: 2, system_admin: 2 }
+  const isManager = (u: UserLike): boolean => (ROLE_RANK[String(u.role)] ?? 0) >= 1
+  /* 蓝图 bp-fe.md:242：可见成员可编辑本人创建或指派给本人的卡片；管理员不受限。 */
+  const canEditCard = (u: UserLike, row: TaskRow): boolean =>
+    isManager(u) || row.created_by === u.username || row.assignee === u.username
+  const canTransition = (from: TaskStatus, to: TaskStatus): boolean =>
+    from !== 'done' && from !== to && Math.abs(STATUS_ORDER.indexOf(to) - STATUS_ORDER.indexOf(from)) === 1
+  const transitionError = (from: TaskStatus, to: TaskStatus): string =>
+    `不允许从 ${columnIdOf(from)} 直接流转到 ${columnIdOf(to)}（仅允许相邻前进或相邻回退，已完成不可流回）`
 
   /* ---- 首次从老单 JSON 看板迁移到 tasks 表（幂等：表已有该项目的行即跳过） ---- */
   const ensureMigrated = async (project: string): Promise<void> => {
@@ -234,6 +257,35 @@ export function apply(ctx: Context): void {
     ensureReviewColumn(board)
     json(res, 200, { ok: true, board })
   }, 'taskboard')
+
+  /* ---- 通知面板（蓝图 bp-fe.md:235,243,248）：与我相关的任务变更 + 通知失败标记 ---- */
+  svc.route('/privhub/api/taskboard/notifications', async (req, res) => {
+    const u = svc.requireUser(req, res)
+    if (!u) return
+    if (req.method !== 'GET') return json(res, 405, { ok: false, error: 'method not allowed' })
+    const project = queryParam(req, 'project')
+    if (project && !svc.isValidProjectName(project)) return json(res, 400, { ok: false, error: '项目名无效' })
+    if (project && !svc.canAccess(u, project)) return json(res, 403, { ok: false, error: '无权限' })
+    const entries = ledger?.query ? await ledger.query({ limit: 100 }).catch(() => []) : []
+    const notifications: Array<{
+      at: number; action: string; target: string; detail: string; failed: boolean; label: string
+    }> = []
+    for (const e of entries) {
+      if (!/^taskboard[-:]/.test(e.action)) continue
+      const p = e.target ?? ''
+      if (!svc.canAccess(u, p)) continue
+      if (project && p !== project) continue
+      const failed = e.action === 'taskboard:notify-failed'
+      const mine = e.user === u.username || String(e.detail ?? '').includes('assignee=' + u.username)
+      /* 通知失败对相关项目可见（便于发现投递异常），其余仅列与我相关的变更。 */
+      if (!failed && !mine) continue
+      notifications.push({
+        at: Number(e.at ?? 0), action: e.action, target: p, detail: String(e.detail ?? ''),
+        failed, label: failed ? '通知失败' : '任务变更',
+      })
+    }
+    json(res, 200, { ok: true, notifications, notifyFailed: notifications.filter((x) => x.failed).length })
+  }, 'taskboard-notifications')
 
   /* ---- G5 依赖：截止日快照（建缓存用；只含未完成且有截止日的任务） ---- */
   svc.route('/privhub/api/taskboard/due-snapshot', async (req, res) => {
@@ -262,6 +314,7 @@ export function apply(ctx: Context): void {
       if (!svc.isValidProjectName(project)) return json(res, 400, { ok: false, error: '项目名无效' })
       if (aclDenied(u, 'delete', project)) return json(res, 403, { ok: false, error: 'ACL 拒绝访问' })
       if (!svc.canAccess(u, project)) return json(res, 403, { ok: false, error: '无权限' })
+      if (!isManager(u)) return json(res, 403, { ok: false, error: '无权限：仅项目管理员与系统管理员可删除或归档卡片' })
       let deleted: TaskRow | null = null
       try {
         await svc.withFileLock(TASKS_FILE, async () => {
@@ -296,7 +349,13 @@ export function apply(ctx: Context): void {
       const title = str(body.title, TITLE_MAX).trim()
       if (!title) return json(res, 400, { ok: false, error: '标题不能为空' })
       const columnId = body.columnId ? String(body.columnId) : columnIdOf('todo')
-      const status = statusOfColumn(columnId) ?? 'todo'
+      const status = statusOfColumn(columnId) ?? (isTaskStatus(body.status) ? body.status : 'todo')
+      if (status !== 'todo') return json(res, 400, { ok: false, error: '新建卡片只能落在「待办」列' })
+      if ((body.assignee !== undefined && str(body.assignee, ASSIGNEE_MAX).trim() !== '')
+        || (body.dueDate !== undefined && body.dueDate !== null)
+        || (body.due_date !== undefined && body.due_date !== null)) {
+        if (!isManager(u)) return json(res, 403, { ok: false, error: '无权限：仅项目管理员与系统管理员可指派或改截止日' })
+      }
       let failed = ''
       let created: TaskRow | null = null
       try {
@@ -333,7 +392,7 @@ export function apply(ctx: Context): void {
       const row = created as TaskRow
       json(res, 200, { ok: true, card: rowToCard(row) })
       emit('task:changed', { project, action: 'card-create', cardId: row.task_id, task_id: row.task_id, title: row.title, columnId: columnIdOf(row.status) })
-      if (row.assignee) emit('task:assigned', { project_id: project, task_id: row.task_id, assignee: row.assignee, title: row.title })
+      if (row.assignee) notifyAssignment(project, row.task_id, row.assignee, row.title)
       if (row.due_date !== null) emit('task:due-changed', duePayload(row, 'changed'))
       await record(u.username, 'taskboard-card-create', project, 'task_id=' + row.task_id + ' title=' + title)
       return
@@ -347,14 +406,30 @@ export function apply(ctx: Context): void {
       if (body.status !== undefined && !isTaskStatus(body.status) && !statusOfColumn(String(body.status))) {
         return json(res, 400, { ok: false, error: 'status 无效' })
       }
+      const wantsAssign = typeof body.assignee === 'string'
+      const wantsDue = body.dueDate !== undefined || body.due_date !== undefined
+      if ((wantsAssign || wantsDue) && !isManager(u)) {
+        return json(res, 403, { ok: false, error: '无权限：仅项目管理员与系统管理员可指派或改截止日' })
+      }
       let before: TaskRow | null = null
       let after: TaskRow | null = null
+      let patchError = ''
+      let patchCode = 400
       try {
         await svc.withFileLock(TASKS_FILE, async () => {
           const rows = await loadTasks(storage)
           const row = rows.find((r) => r.task_id === id && r.project_id === project)
           if (!row) return
           before = { ...row, related_files: row.related_files.map((f) => ({ ...f })), attachment_refs: [...row.attachment_refs] }
+          if (body.expectedUpdatedAt !== undefined && Number(body.expectedUpdatedAt) !== row.updated_at) {
+            patchError = '卡片已被他人更新，请刷新后重试'; patchCode = 409; after = null; return
+          }
+          if (row.status === 'done') {
+            patchError = '已完成卡片不可编辑，只可查看或归档'; patchCode = 403; after = null; return
+          }
+          if (!canEditCard(u, row)) {
+            patchError = '无权限：仅卡片创建人或指派人可编辑此卡片'; patchCode = 403; after = null; return
+          }
           const oldStatus = row.status
           if (typeof body.title === 'string') {
             const t = str(body.title, TITLE_MAX).trim()
@@ -376,7 +451,12 @@ export function apply(ctx: Context): void {
             const nextStatus = body.status !== undefined
               ? (isTaskStatus(body.status) ? body.status : statusOfColumn(String(body.status)))
               : statusOfColumn(String(body.columnId))
-            if (nextStatus) row.status = nextStatus
+            if (nextStatus && nextStatus !== oldStatus) {
+              if (!canTransition(oldStatus, nextStatus)) {
+                patchError = transitionError(oldStatus, nextStatus); patchCode = 400; after = null; return
+              }
+              row.status = nextStatus
+            }
           }
           row.updated_at = Date.now()
           normalizeStatusOrder(rows, row.status)
@@ -387,13 +467,13 @@ export function apply(ctx: Context): void {
       } catch (e) {
         return json(res, 500, { ok: false, error: '保存失败：' + (e instanceof Error ? e.message : String(e)) })
       }
-      if (!after) return json(res, 404, { ok: false, error: '任务不存在或标题为空' })
+      if (!after) return json(res, patchError ? patchCode : 404, { ok: false, error: patchError || '任务不存在或标题为空' })
       const newRow = after as TaskRow
       const oldRow = (before as TaskRow | null)
       json(res, 200, { ok: true, card: rowToCard(newRow) })
       emit('task:changed', { project, action: 'card-update', cardId: id, task_id: id, status: newRow.status })
       if (oldRow && oldRow.assignee !== newRow.assignee && newRow.assignee) {
-        emit('task:assigned', { project_id: project, task_id: id, assignee: newRow.assignee, title: newRow.title })
+        notifyAssignment(project, id, newRow.assignee, newRow.title)
       }
       if (oldRow && oldRow.project_id === project && oldRow.due_date !== newRow.due_date) {
         emit('task:due-changed', duePayload(newRow, 'changed'))
@@ -426,6 +506,7 @@ export function apply(ctx: Context): void {
     const toStatus = statusOfColumn(toColumnId)
     if (!toStatus) return json(res, 404, { ok: false, error: '目标列不存在' })
     let failed = ''
+    let patchCode = 400
     let movedFrom = ''
     let changedRow: TaskRow | null = null
     try {
@@ -434,7 +515,23 @@ export function apply(ctx: Context): void {
         const row = rows.find((r) => r.task_id === id && r.project_id === project)
         if (!row) { failed = '任务不存在'; return }
         const from = row.status
+        if (body.expectedUpdatedAt !== undefined && Number(body.expectedUpdatedAt) !== row.updated_at) {
+          failed = '卡片已被他人更新，请刷新后重试'; patchCode = 409; return
+        }
+        if (!canEditCard(u, row)) {
+          failed = '无权限：仅卡片创建人或指派人可流转此卡片'; patchCode = 403; return
+        }
+        if (from !== toStatus && !canTransition(from, toStatus)) {
+          failed = transitionError(from, toStatus); patchCode = 400; return
+        }
         const others = rows.filter((r) => r.project_id === project && r.status === toStatus && r.task_id !== id).sort((a, b) => a.order - b.order)
+        if (from !== toStatus) {
+          const view = await loadView(storage, project)
+          const col = view.columns.find((c) => c.id === toColumnId)
+          if (col && col.wipLimit !== null && others.length >= col.wipLimit) {
+            failed = `「${col.title}」已达 WIP 上限 ${col.wipLimit}`; patchCode = 400; return
+          }
+        }
         const want = typeof body.order === 'number' && Number.isFinite(body.order) ? Math.trunc(body.order) : others.length
         const idx = Math.max(0, Math.min(others.length, want))
         row.status = toStatus
@@ -449,7 +546,7 @@ export function apply(ctx: Context): void {
     } catch (e) {
       return json(res, 500, { ok: false, error: '移动失败：' + (e instanceof Error ? e.message : String(e)) })
     }
-    if (!changedRow) return json(res, 404, { ok: false, error: failed || '移动失败' })
+    if (!changedRow) return json(res, failed ? patchCode : 404, { ok: false, error: failed || '移动失败' })
     const row = changedRow as TaskRow
     json(res, 200, { ok: true })
     emit('task:changed', {
@@ -473,18 +570,24 @@ export function apply(ctx: Context): void {
     if (!svc.canAccess(u, project)) return json(res, 403, { ok: false, error: '无权限' })
     const id = str(body.id || body.task_id, 64)
     const action = str(body.action, 16)
-    const targetStatus: TaskStatus = action === 'approve' ? 'done' : action === 'reject' ? 'todo' : action === 'submit' ? 'review' : null as unknown as TaskStatus
+    /* 蓝图 bp-fe.md:241：退回重做 = review→doing 的相邻回退（不跳列回待办）。 */
+    const targetStatus: TaskStatus = action === 'approve' ? 'done' : action === 'reject' ? 'doing' : action === 'submit' ? 'review' : null as unknown as TaskStatus
     if (!isTaskStatus(targetStatus)) return json(res, 400, { ok: false, error: 'action 需为 submit / approve / reject' })
 
     let failed = ''
+    let patchCode = 400
     let fromStatus: TaskStatus | null = null
     let reviewed: TaskRow | null = null
     try {
       await svc.withFileLock(TASKS_FILE, async () => {
         const rows = await loadTasks(storage)
         const row = rows.find((r) => r.task_id === id && r.project_id === project)
-        if (!row) { failed = '任务不存在'; return }
+        if (!row) { failed = '任务不存在'; patchCode = 404; return }
+        if (!canEditCard(u, row)) { failed = '无权限：仅卡片创建人或指派人可流转此卡片'; patchCode = 403; return }
         fromStatus = row.status
+        if (!canTransition(fromStatus, targetStatus)) {
+          failed = transitionError(fromStatus, targetStatus); return
+        }
         const others = rows.filter((r) => r.project_id === project && r.status === targetStatus && r.task_id !== id).sort((a, b) => a.order - b.order)
         row.status = targetStatus
         row.order = others.length
@@ -502,7 +605,7 @@ export function apply(ctx: Context): void {
     } catch (e) {
       return json(res, 500, { ok: false, error: '操作失败：' + (e instanceof Error ? e.message : String(e)) })
     }
-    if (!reviewed) return json(res, 404, { ok: false, error: failed || '操作失败' })
+    if (!reviewed) return json(res, failed ? patchCode : 404, { ok: false, error: failed || '操作失败' })
     const row = reviewed as TaskRow
     json(res, 200, { ok: true, columnId: columnIdOf(row.status), status: row.status })
     emit('task:changed', {

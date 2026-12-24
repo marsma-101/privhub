@@ -23,6 +23,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { join } from 'node:path'
 import z from '@deepseek-ai/schemastery'
 
 export const name = 'privhub-trash'
@@ -84,7 +85,7 @@ interface J2Result<T = unknown> {
 }
 /** J2 服务面（ctx.files）：G9 只需 restore / hardDelete 两个写原子。 */
 interface FilesLike {
-  restore(id: string, actor?: string): Promise<J2Result<{ ok: true }>>
+  restore(id: string, actor?: string, newName?: string): Promise<J2Result<{ ok: true }>>
   hardDelete(id: string, actor?: string): Promise<J2Result<{ ok: true }>>
 }
 /** I4 服务面（ctx.ledger）：append-only 动作流水，entry 内部自动广播 audit:logged。 */
@@ -131,8 +132,29 @@ interface OpMeta {
 export function apply(ctx: Context, config: Config): void {
   const svc = ctx.privhub
   const ttlDays = config.ttlDays > 0 ? config.ttlDays : 30
-  const ttlMs = ttlDays * 24 * 3600 * 1000
   const intervalMs = (config.intervalHours > 0 ? config.intervalHours : 6) * 3600 * 1000
+  const SETTINGS_FILE = join(
+    process.env.PRIVHUB_DATA_ROOT?.trim() || process.env.PRIVHUB_ROOT?.trim() || process.cwd(),
+    'data', 'settings.json',
+  )
+  /* 通过 reflect 惰性取 storage（本插件未 inject storage，直接 ctx.storage 会触发 cordis 装配错）。 */
+  const storageOf = (): { readText(f: string): Promise<string>; writeText(f: string, s: string): Promise<void> } | null => {
+    try {
+      return (ctx as unknown as { reflect?: { get?: (n: string, s?: boolean) => unknown } })
+        .reflect?.get?.('storage', false) as ReturnType<typeof storageOf>
+    } catch { return null }
+  }
+  /* 保留期以系统设置 trashRetentionDays 为运行期权威（默认 30 天，系统管理员可配 1–90 天）。 */
+  const effectiveTtlDays = async (): Promise<number> => {
+    try {
+      const st = storageOf()
+      if (!st) return ttlDays
+      const raw = JSON.parse(await st.readText(SETTINGS_FILE)) as { trashRetentionDays?: unknown }
+      const n = Number(raw.trashRetentionDays)
+      if (Number.isInteger(n) && n >= 1 && n <= 90) return n
+    } catch { /* 设置缺失 → 回落配置默认 30 天 */ }
+    return ttlDays
+  }
 
   /* E1 事件声明 */
   ctx.eventBus.declareEmit('audit:logged', 'privhub-trash', '写操作成功审计广播（S1 闭环，I4.entry 内部广播）')
@@ -365,6 +387,102 @@ export function apply(ctx: Context, config: Config): void {
     changed(meta.project, meta.path, 'purged', true)
   }, 'trash-purge')
 
+  /* ---------------- P1-02：保留期配置 + 批量恢复/彻底删除 ---------------- */
+
+  svc.route('/privhub/api/trash/config', async (req, res) => {
+    const u = svc.requireUser(req, res)
+    if (!u) return
+    if (req.method === 'GET') return json(res, 200, { ok: true, retentionDays: await effectiveTtlDays(), min: 1, max: 90 })
+    if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'method not allowed' })
+    if (!ctx.cap.can(u, 'admin.trash.clean', 'write')) return json(res, 403, { ok: false, error: '仅系统管理员可配置保留期' })
+    let body: Record<string, unknown>
+    try { body = JSON.parse(await readBody(req)) as Record<string, unknown> }
+    catch { return json(res, 400, { ok: false, error: 'invalid json' }) }
+    const days = Number(body.retentionDays)
+    if (!Number.isInteger(days) || days < 1 || days > 90) {
+      return json(res, 400, { ok: false, error: '保留期须为 1–90 天的整数' })
+    }
+    const st = storageOf()
+    if (!st) return json(res, 503, { ok: false, error: '存储服务未就绪' })
+    let cur: Record<string, unknown> = {}
+    try { cur = JSON.parse(await st.readText(SETTINGS_FILE)) as Record<string, unknown> } catch { /* 首次写入 */ }
+    await st.writeText(SETTINGS_FILE, JSON.stringify({ ...cur, trashRetentionDays: days }, null, 2))
+    void record(u, 'trash:config', 'retentionDays', String(days))
+    json(res, 200, { ok: true, retentionDays: days })
+  }, 'trash-config')
+
+  /** 批量恢复：逐条执行并给结果清单；冲突标「冲突待改名」可带 newName 逐条改名重试，其余照常恢复。 */
+  svc.route('/privhub/api/trash-restore-batch', async (req, res) => {
+    const u = svc.requireUser(req, res)
+    if (!u) return
+    if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'method not allowed' })
+    let body: Record<string, unknown>
+    try { body = JSON.parse(await readBody(req)) as Record<string, unknown> }
+    catch { return json(res, 400, { ok: false, error: 'invalid json' }) }
+    const items = Array.isArray(body.items) ? body.items : []
+    if (items.length === 0) return json(res, 400, { ok: false, error: '缺少批量条目 items' })
+    const j2 = files()
+    if (!j2) return json(res, 503, { ok: false, error: 'J2 文件服务未就绪' })
+    const results: Array<Record<string, unknown>> = []
+    for (const it of items) {
+      const id = String((it as any)?.id ?? '')
+      const newName = typeof (it as any)?.newName === 'string' ? String((it as any).newName).trim() : ''
+      const meta = await findMeta(id)
+      if (!meta) { results.push({ id, ok: false, error: '条目不存在' }); continue }
+      const denied = checkPermission(u, meta, 'edit')
+      if (denied) { results.push({ id, ok: false, error: denied }); continue }
+      try {
+        const r = await j2.restore(id, u.username, newName || undefined)
+        if (!r.ok) {
+          const conflict = r.code === 'E_NAME_CONFLICT' || r.conflict === true
+          results.push({ id, ok: false, conflict, status: conflict ? '冲突待改名' : '失败', error: r.error ?? '恢复失败' })
+          continue
+        }
+        void record(u, 'trash:restore', meta.project + '/' + meta.path, newName ? 'batch:renamed=' + newName : 'batch')
+        changed(meta.project, meta.path, 'restored', false)
+        results.push({ id, ok: true, status: '已恢复', newName: newName || meta.name })
+      } catch (e) {
+        results.push({ id, ok: false, error: '恢复异常：' + (e instanceof Error ? e.message : String(e)) })
+      }
+    }
+    json(res, 200, { ok: true, total: items.length, succeeded: results.filter((r) => r.ok).length, results })
+  }, 'trash-restore-batch')
+
+  /** 批量彻底删除：二次确认（confirm=true + 不可恢复提示），部分失败逐条列原因不中断整批。 */
+  svc.route('/privhub/api/trash-purge-batch', async (req, res) => {
+    const u = svc.requireUser(req, res)
+    if (!u) return
+    if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'method not allowed' })
+    let body: Record<string, unknown>
+    try { body = JSON.parse(await readBody(req)) as Record<string, unknown> }
+    catch { return json(res, 400, { ok: false, error: 'invalid json' }) }
+    const items = Array.isArray(body.items) ? body.items : []
+    if (items.length === 0) return json(res, 400, { ok: false, error: '缺少批量条目 items' })
+    if (body.confirm !== true) {
+      return json(res, 400, { ok: false, error: '批量彻底删除须二次确认（confirm=true）：共 ' + items.length + ' 条，删除后不可恢复' })
+    }
+    const j2 = files()
+    if (!j2) return json(res, 503, { ok: false, error: 'J2 文件服务未就绪' })
+    const results: Array<Record<string, unknown>> = []
+    for (const it of items) {
+      const id = String((it as any)?.id ?? '')
+      const meta = await findMeta(id)
+      if (!meta) { results.push({ id, ok: false, error: '条目不存在' }); continue }
+      const denied = checkPermission(u, meta, 'delete')
+      if (denied) { results.push({ id, ok: false, error: denied }); continue }
+      try {
+        const r = await j2.hardDelete(id, u.username)
+        if (!r.ok) { results.push({ id, ok: false, error: r.error ?? '彻底删除失败' }); continue }
+        void record(u, 'trash:purge', meta.project + '/' + meta.path, 'batch')
+        changed(meta.project, meta.path, 'purged', true)
+        results.push({ id, ok: true, status: '已彻底删除' })
+      } catch (e) {
+        results.push({ id, ok: false, error: '彻底删除异常：' + (e instanceof Error ? e.message : String(e)) })
+      }
+    }
+    json(res, 200, { ok: true, total: items.length, succeeded: results.filter((r) => r.ok).length, results })
+  }, 'trash-purge-batch')
+
   /* ---------------- TTL 编排（P2-18：底座定时器触发 → G9 查询 + J2 清理） ---------------- */
 
   /**
@@ -377,6 +495,8 @@ export function apply(ctx: Context, config: Config): void {
     const j2 = files()
     if (!fi || !j2) return 0
     const now = Date.now()
+    const days = await effectiveTtlDays()
+    const ttlMs = days * 24 * 3600 * 1000
     let purged = 0
     let entries: ReadonlyArray<IndexEntry>
     try { entries = fi.listTrash() }
@@ -393,7 +513,7 @@ export function apply(ctx: Context, config: Config): void {
         purged++
         const project = typeof e.project === 'string' ? e.project : ''
         const raw = typeof e.trashedFrom === 'string' ? e.trashedFrom : (typeof e.virtualPath === 'string' ? e.virtualPath : '')
-        void record({ username: actor }, 'trash:clean', project + '/' + raw, 'ttl=' + ttlDays + 'd')
+        void record({ username: actor }, 'trash:clean', project + '/' + raw, 'ttl=' + days + 'd')
         changed(project, raw, 'clean', true)
       } catch { /* 单条失败不影响其余 */ }
     }

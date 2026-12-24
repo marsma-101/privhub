@@ -27,7 +27,7 @@
 /** 项目内功能的四个类别（与既有竖栏分段完全一致，顺序即频率）。 */
 export const SECTION_DEFS = [
   { id: 'files',     label: '文件', icon: '🗄️', order: ['files', 'search', 'favorites', 'trash'],
-    desc: '对当前项目里文件的操作：浏览 / 上传 / 搜索 / 收藏 / 回收站。', doc: '01-文件与目录.md' },
+    desc: '对当前项目里文件的操作：浏览 / 上传 / 收藏 / 回收站。', doc: '01-文件与目录.md' },
   { id: 'knowledge', label: '知识', icon: '🧠', order: ['wiki', 'kg', 'tags', 'template', 'refcheck'],
     desc: '把文件变成能找、能连、能读的知识：知识库 / 图谱 / 标签 / 新建文档 / 引用检查。', doc: '02-知识组织.md' },
   { id: 'collab',    label: '协作', icon: '🤝', order: ['taskboard', 'dashboard', 'calendar'],
@@ -56,7 +56,7 @@ export const PRIMARY_COUNT = 2
  * 与骨架的 PROJECT_LANDING（文件 → 看板 → 任务）同一口径（2026-11-13 用户要求）。
  */
 export const PROJECT_TABS = [
-  { id: 'files', label: '文件', icon: '🗄️', views: ['files', 'search', 'favorites', 'trash'], desc: '项目文件：浏览 / 上传 / 搜索 / 收藏 / 回收站。' },
+  { id: 'files', label: '文件', icon: '🗄️', views: ['files', 'search', 'favorites', 'trash'], desc: '项目文件：浏览 / 上传 / 收藏 / 回收站。' },
   { id: 'board', label: '看板', icon: '📊', views: ['dashboard'], desc: '这个项目的进度与计划：分区看板，AI 可维护。' },
   { id: 'tasks', label: '任务', icon: '📋', views: ['taskboard'], desc: '任务卡：待办 / 进行中 / 待审核 / 已完成，指派到人。' },
   { id: 'schedule', label: '日程', icon: '📅', views: ['calendar'], desc: '按日期看任务：月 / 周 / 日三视图，数据同任务看板。' },

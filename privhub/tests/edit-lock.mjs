@@ -108,15 +108,18 @@ export function build() {
     eq(re2.status, 409, '非持有人续期失败')
   })
 
-  s.test('⑦ 释放：非持有人不能释放，admin 可强解', async () => {
+  s.test('⑦ 释放：非持有人不能释放，admin 强解被拒（蓝图不提供强制抢占）', async () => {
     const user1 = await loginOk('user1', 'user123')
     const admin = await loginOk('admin', 'admin123')
     const r1 = await lockRel(user1, A)
     eq(r1.json.released, false, 'user1 释放 admin 的锁无效')
     const r2 = await lockRel(admin, A, true)
-    eq(r2.json.released, true, 'admin 强解成功')
+    eq(r2.status, 400, 'admin force 强解被拒（400）')
+    eq(r2.json.released !== true, true, '强解不释放锁')
+    const r3 = await lockRel(admin, A)
+    eq(r3.json.released, true, '仅持有人释放成功')
     const st = await lockGet(admin, A)
-    eq(st.json.locked, false, '强解后已解锁')
+    eq(st.json.locked, false, '释放后已解锁')
     const re = await lockAcq(user1, A)
     eq(re.status, 200, '解锁后 user1 可申请')
     await lockRel(user1, A)

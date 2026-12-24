@@ -24,12 +24,15 @@ export interface Settings {
   defaultView: 'grid' | 'list'
   maxUploadMB: number
   /**
-   * S11：是否允许自助注册。
-   * 默认 true —— 自助注册是原有能力，缺省值必须等于「原来的行为」，
-   * 否则升级后功能会静默消失（a8148d8 曾把默认写成 false，导致注册被废）。
-   * 需要收紧时由管理员显式置为 false 关闭，再走管理员建号/邀请码流程。
+   * 蓝图 bp-be.md:40-54：本期**不开放自助注册**，账号由管理员新建。
+   * 默认 false（旧版曾为 true，按定稿应然收敛）。
    */
   allowSelfRegister: boolean
+  /**
+   * 蓝图 bp-gen.md:31-45 全库明文总开关：默认关（混合态），
+   * 仅系统管理员在管理控制台经二次确认显式打开/关闭，状态随系统数据根两槽共享。
+   */
+  plainAll: boolean
 
   /* ---------- v6 存储布局（管理员可配；路径类改完需重启） ---------- */
 
@@ -66,9 +69,9 @@ export interface Settings {
 
   /** 回收站保留天数（到期清理由底座定时器触发 → G9 编排；默认 30 天）。 */
   trashRetentionDays: number
-  /** 自动备份保留份数（默认 7 份）。 */
+  /** 自动备份保留份数（蓝图 bp-ops.md:150：默认 30 份）。 */
   backupKeepCount: number
-  /** 自动备份频率：每 N 分钟检测一次变更（默认 60 分钟）。 */
+  /** 自动备份频率：每 N 分钟检测一次变更（蓝图 bp-ops.md:149：默认每日一次=1440 分钟，跟开机走、错过补跑）。 */
   backupIntervalMin: number
 }
 
@@ -78,16 +81,17 @@ const DEFAULT_SETTINGS: Settings = {
   /* 0 = 不限（主人方向：单个文件不设上限）。上限的唯一事实来源是这里 ——
    * privhub-core 的 uploadLimitBytes() 每次上传读取本文件，上传路由不再写死 2GB。 */
   maxUploadMB: 0,
-  allowSelfRegister: true,
+  allowSelfRegister: false,
+  plainAll: false,
   /* 全部保持「原有行为」：加密照旧、地址走环境变量/默认、临时目录跟库根。 */
   plainStorage: false,
   dataFilesDir: '',
   publicLinkDir: '',
   tempUploadDir: '',
-  /* G16 · 系统设置默认 = 原有一致行为：回收站 30 天 / 备份 7 份 / 每 60 分钟检测。 */
+  /* 蓝图 bp-ops.md:149-150：回收站 30 天 / 备份默认每日一次（1440 分钟）/ 保留 30 份。 */
   trashRetentionDays: 30,
-  backupKeepCount: 7,
-  backupIntervalMin: 60,
+  backupKeepCount: 30,
+  backupIntervalMin: 1440,
 }
 
 /**
@@ -213,8 +217,9 @@ export function registerSettingsRoutes(ctx: Context): void {
         restartRequired: [],
         effective: {
           fileLibPlain: ctx.storage.fileLibPlain === true,
-          /* 2026-12-10：全明文总开关生效值，前端据此隐藏"一键迁移为密文"按钮。 */
+          /* 蓝图 bp-gen.md:31-45：全明文总开关生效值与是否被 env 锁定。 */
           plainAll: (ctx.storage as unknown as { plaintextAll?: boolean }).plaintextAll === true,
+          plainAllLockedByEnv: (ctx.storage as unknown as { plainAllLockedByEnv?: boolean }).plainAllLockedByEnv === true,
           source: 'storage',
         },
       })
@@ -249,7 +254,7 @@ export function registerSettingsRoutes(ctx: Context): void {
         }
         merged[name] = n
       }
-      boundedInt('trashRetentionDays', 1, 3650)
+      boundedInt('trashRetentionDays', 1, 90)
       boundedInt('backupKeepCount', 1, 365)
       boundedInt('backupIntervalMin', 1, 10080)
 
@@ -301,4 +306,61 @@ export function registerSettingsRoutes(ctx: Context): void {
     if (typeof next === 'string') return json(res, 400, { ok: false, error: next })
     json(res, 200, { ok: true, settings: next, restartRequired: restartItems })
   }, 'settings')
+
+  /* 蓝图 bp-gen.md:31-45「全库明文总开关」唯一切换入口：
+   * 仅系统管理员、须二次确认（confirm:true）、写审计、状态落系统数据根 settings.json
+   * 随蓝绿两槽共享；切换失败保持原态，不产生半切换。 */
+  svc.route('/privhub/api/settings/plain-all', async (req, res) => {
+    const u = svc.requireUser(req, res)
+    if (!u) return
+    if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'method not allowed' })
+    const sysRole = u.role === 'system_admin' || u.role === 'sys_admin'
+    if (!sysRole || !ctx.cap.can(u, 'admin.settings', 'write')) {
+      return json(res, 403, { ok: false, error: '无权限：仅系统管理员可切换全库明文总开关' })
+    }
+    let body: any
+    try { body = JSON.parse(await readBody(req)) } catch { return json(res, 400, { ok: false, error: 'invalid json' }) }
+    if (typeof body.enabled !== 'boolean') return json(res, 400, { ok: false, error: 'enabled 必须是布尔值' })
+    if (body.confirm !== true) return json(res, 400, { ok: false, error: '切换总开关须二次确认（confirm:true）' })
+    const storage = ctx.storage as unknown as {
+      setPlainAll?: (v: boolean) => boolean
+      plainAllLockedByEnv?: boolean
+      plaintextAll?: boolean
+    }
+    if (storage.plainAllLockedByEnv === true) {
+      return json(res, 409, { ok: false, error: '总开关由环境变量 PRIVHUB_PLAIN_ALL 锁定，不能在管理控制台切换' })
+    }
+    const before = storage.plaintextAll === true
+    try {
+      await svc.withFileLock(SETTINGS_FILE, async () => {
+        const cur = await loadSettings(ctx.storage)
+        const merged: Settings = { ...cur, plainAll: body.enabled }
+        await saveSettings(ctx.storage, merged)
+      })
+      if (storage.setPlainAll && storage.setPlainAll(body.enabled) !== true) {
+        throw new Error('存储引擎拒绝切换总开关')
+      }
+      const audit = (ctx.ledger ?? ctx.audit) as
+        | { entry?: (e: Record<string, unknown>) => Promise<unknown>; log?: (e: Record<string, unknown>) => Promise<unknown> }
+        | undefined
+      if (audit?.entry) await audit.entry({ actor: u.username, action: 'settings:plain-all', target: 'plainAll', detail: JSON.stringify({ before, after: body.enabled, confirm: true }) })
+      else if (audit?.log) await audit.log({ user: u.username, action: 'settings:plain-all', target: 'plainAll', detail: JSON.stringify({ before, after: body.enabled, confirm: true }) })
+      else throw new Error('审计不可用，拒绝切换总开关')
+      json(res, 200, {
+        ok: true,
+        plainAll: body.enabled,
+        message: body.enabled ? '已切换为全库明文态' : '已切换为混合态',
+      })
+    } catch (e) {
+      /* 失败保持原态：回滚内存态与 settings.json，不留半切换。 */
+      if (storage.setPlainAll) storage.setPlainAll(before)
+      try {
+        await svc.withFileLock(SETTINGS_FILE, async () => {
+          const cur = await loadSettings(ctx.storage)
+          await saveSettings(ctx.storage, { ...cur, plainAll: before })
+        })
+      } catch { /* 回滚失败时由审计与管理员处置，不掩盖原始错误 */ }
+      json(res, 500, { ok: false, error: '切换失败，已保持原态：' + (e instanceof Error ? e.message : String(e)) })
+    }
+  }, 'settings-plain-all')
 }

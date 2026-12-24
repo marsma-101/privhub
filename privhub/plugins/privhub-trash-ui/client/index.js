@@ -33,7 +33,7 @@ const { nav, bus, api } = window.PrivHub
 
 const TrashView = {
   name: 'trash-view',
-  data() { return { nav, renameFor: null, renameValue: '', renameBusy: false, renameError: '' } },
+  data() { return { nav, renameFor: null, renameValue: '', renameBusy: false, renameError: '', selected: [], batchBusy: false } },
   computed: {
     isAdmin() { return !!(window.PrivHub && window.PrivHub.isManager && window.PrivHub.isManager()) },
     // 项目上下文：只显示当前项目内的回收条目。
@@ -100,6 +100,42 @@ const TrashView = {
     },
     async purge(t) { await nav.purgeTrash(t) },
     async clean() { await nav.cleanExpiredTrash() },
+    /* P1-02：批量恢复（逐条结果清单、冲突标「冲突待改名」可逐条改名重试）。 */
+    toggleSelect(id) {
+      const i = this.selected.indexOf(id)
+      if (i >= 0) this.selected.splice(i, 1); else this.selected.push(id)
+    },
+    async restoreSelected() {
+      if (this.batchBusy || !this.selected.length) return
+      this.batchBusy = true
+      try {
+        const r = await api('/privhub/api/trash-restore-batch', {
+          method: 'POST', body: JSON.stringify({ items: this.selected.map((id) => ({ id })) }),
+        })
+        const conflicts = ((r && r.results) || []).filter((x) => x.status === '冲突待改名').length
+        window.PrivHub.toast?.('批量恢复：' + (r?.succeeded ?? 0) + '/' + (r?.total ?? 0) + ' 成功'
+          + (conflicts ? '，' + conflicts + ' 条冲突待改名' : ''), conflicts ? 'warn' : 'info')
+        this.selected = []
+        await nav.loadTrash()
+      } finally { this.batchBusy = false }
+    },
+    /* P1-02：批量彻底删除二次确认（显示条数与不可恢复提示），部分失败逐条列原因。 */
+    async purgeSelected() {
+      if (this.batchBusy || !this.selected.length) return
+      const n = this.selected.length
+      if (!window.confirm('确定彻底删除选中的 ' + n + ' 条回收站条目？删除后不可恢复。')) return
+      this.batchBusy = true
+      try {
+        const r = await api('/privhub/api/trash-purge-batch', {
+          method: 'POST', body: JSON.stringify({ confirm: true, items: this.selected.map((id) => ({ id })) }),
+        })
+        const fails = ((r && r.results) || []).filter((x) => !x.ok)
+        window.PrivHub.toast?.('批量彻底删除：' + (r?.succeeded ?? 0) + '/' + (r?.total ?? 0) + ' 成功'
+          + (fails.length ? '，失败 ' + fails.length + ' 条：' + fails.map((x) => x.error).join('；') : ''), fails.length ? 'warn' : 'info')
+        this.selected = []
+        await nav.loadTrash()
+      } finally { this.batchBusy = false }
+    },
     /* 角标口径与骨架 loadTrash 保持一致：
      * 已选项目 → 该项目条目数（整个项目被删的条目 project 就是该项目，天然计入）；
      * 未选项目 → 全部可见条目数。两处必须用同一规则，否则切换项目时角标会互相覆盖。 */
@@ -131,6 +167,8 @@ const TrashView = {
         <span class="breadcrumb"><span style="color:var(--text)">🗑️ 回收站</span></span>
         <span class="crumb" style="margin-left:8px">{{ nav.project ? '当前项目：' + nav.project + '（' + shown.length + ' 项）' : '未选择项目' }}</span>
         <span class="spacer"></span>
+        <button v-if="selected.length" class="small-btn" :disabled="batchBusy" @click="restoreSelected">↩ 批量恢复（{{ selected.length }}）</button>
+        <button v-if="selected.length" class="small-btn danger" :disabled="batchBusy" @click="purgeSelected">🗑 批量彻底删除（{{ selected.length }}）</button>
         <button v-if="isAdmin" class="icon-btn" @click="clean">🧹 清空 30 天前条目</button>
       </div>
       <div class="main-body">
@@ -151,7 +189,7 @@ const TrashView = {
           </div>
           <template v-for="t in shown" :key="t.id">
             <div class="file-table-row" style="grid-template-columns:1fr 110px 130px 140px 170px;cursor:default">
-              <span class="col-name" :title="t.isProject ? '整个项目' : ('原路径：' + (t.relPath || '项目根目录'))"><span class="tico">{{ t.isProject ? '📦' : (t.isDir ? '📁' : '📄') }}</span>{{ t.name }}</span>
+              <span class="col-name" :title="t.isProject ? '整个项目' : ('原路径：' + (t.relPath || '项目根目录'))"><input type="checkbox" :checked="selected.includes(t.id)" @change="toggleSelect(t.id)" style="margin-right:6px" aria-label="批量选择" /><span class="tico">{{ t.isProject ? '📦' : (t.isDir ? '📁' : '📄') }}</span>{{ t.name }}</span>
               <span class="col-size">{{ t.isProject ? '（项目本身）' : t.project }}</span>
               <span class="col-type">{{ t.deletedBy }}</span>
               <span class="col-time">{{ nav.fmtTime(t.deletedAt) }}</span>

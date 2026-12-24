@@ -48,22 +48,24 @@ const ROUTES = [
     hint: '给同事开账号、停用账号、改密码、分角色。账号是进系统的唯一钥匙。' },
   { key: 'access/projects', label: '项目权限', short: '项目权限', section: 'access', icon: '📁', view: '', builtin: 'projects', adminOnly: true, primary: true,
     hint: '决定谁能看、谁能改哪个项目里的文件。只管「项目 × 人」这一层关系。' },
-  { key: 'access/acl', label: 'ACL 规则', short: 'ACL 规则', section: 'access', icon: '🔒', view: 'acl', slot: 'acl', entryOf: 'acl', implemented: true,
+  /* 蓝图 bp-gen.md:127：目录级授权管理界面属「后续开放」，主导航隐藏、不占位。 */
+  { key: 'access/acl', label: 'ACL 规则', short: 'ACL 规则', section: 'access', icon: '🔒', view: 'acl', slot: 'acl', entryOf: 'acl', implemented: true, deferred: true,
     hint: '细到单个文件夹/文件的访问规则：谁可以读、谁可以写，按路径生效。' },
   /* 功能权限开关：视图与 slot 由 privhub-admin-cap 声明（本文件只认 slot 名）。 */
-  { key: 'access/features', label: '功能权限', short: '功能权限', section: 'access', icon: '🔐', view: 'admin-cap', slot: 'admin-cap', entryOf: 'admin-cap', implemented: true, deprecated: true, deprecatedReason: '功能权限开关已停用，后续开放时间以系统内公告为准。',
-    hint: '按功能给不同人开不同开关（当前已停用，保留入口仅作兼容）。' },
-  { key: 'access/agents', label: '智能体密钥', short: '智能体密钥', section: 'access', icon: '🔌', view: 'agent', slot: 'agent-view', entryOf: 'agent', implemented: true,
+  { key: 'access/features', label: '功能权限', short: '功能权限', section: 'access', icon: '🔐', view: 'admin-cap', slot: 'admin-cap', entryOf: 'admin-cap', implemented: true, deprecated: true, deprecatedReason: '功能权限：本期未接入（蓝图总册第六章「待接入」），主导航隐藏，点击给空态说明。',
+    hint: '按功能给不同人开不同开关（本期未接入，保留占位仅作兼容）。' },
+  /* 蓝图 bp-gen.md:127：智能体相关属「后续开放」，主导航隐藏、不占位。 */
+  { key: 'access/agents', label: '智能体密钥', short: '智能体密钥', section: 'access', icon: '🔌', view: 'agent', slot: 'agent-view', entryOf: 'agent', implemented: true, deferred: true,
     hint: '智能体密钥管理后续开放，当前暂不可用。' },
 
   /* G16 槽位裁剪：标签 / 模板 / 水印属废弃功能入口（蓝图修订批次1：水印挂点不实现、
    * 模板由知识域承载），第一期从概览卡「直达按钮」里撤下并标记 deprecated；
    * 侧栏路由保留（tests/admin-console 断言 nav 主项数 >=8 且水印项在册），
    * 旧书签/旧 hash 仍可打开（面板组件保留），不 404，不删代码。 */
-  { key: 'content/tags', label: '标签管理', short: '标签管理', section: 'content', icon: '🏷️', view: 'tags', slot: 'admin-tags', entryOf: 'tags', implemented: true, primary: true, deprecated: true, deprecatedReason: '标签管理已停用，相关能力由知识域承载。后续开放时间以系统内公告为准。',
-    hint: '给文件打标签、按标签归类（当前已停用，保留入口仅作兼容）。' },
-  { key: 'content/templates', label: '模板管理', short: '模板管理', section: 'content', icon: '📄', view: 'template', slot: 'admin-template', entryOf: 'template', implemented: true, deprecated: true, deprecatedReason: '模板管理已停用，相关能力由知识域承载。后续开放时间以系统内公告为准。',
-    hint: '维护新建文档时可选的内容模板（当前已停用，保留入口仅作兼容）。' },
+  { key: 'content/tags', label: '标签管理', short: '标签管理', section: 'content', icon: '🏷️', view: 'tags', slot: 'admin-tags', entryOf: 'tags', implemented: true, primary: true, deprecated: true, deprecatedReason: '标签管理：本期未接入（蓝图总册第六章「待接入」），主导航隐藏，点击给空态说明。',
+    hint: '给文件打标签、按标签归类（本期未接入，保留占位仅作兼容）。' },
+  { key: 'content/templates', label: '模板管理', short: '模板管理', section: 'content', icon: '📄', view: 'template', slot: 'admin-template', entryOf: 'template', implemented: true, deprecated: true, deprecatedReason: '模板管理：本期未接入（蓝图总册第六章「待接入」），主导航隐藏，点击给空态说明。',
+    hint: '维护新建文档时可选的内容模板（本期未接入，保留占位仅作兼容）。' },
   { key: 'content/publish', label: '发布链接', short: '发布链接', section: 'content', icon: '🔗', view: '', builtin: 'publish', adminOnly: true,
     hint: '把某个文件生成一条对外链接，不用登录也能看；可随时撤销。' },
   { key: 'content/trash', label: '回收站', short: '回收站', section: 'content', icon: '🗑️', view: 'trash', slot: 'admin-trash', entryOf: 'trash', implemented: true, primary: true,
@@ -84,7 +86,8 @@ const ROUTES = [
    * 旧 hash / 旧书签仍可打开同一面板。 */
   { key: 'ops/settings', label: '系统设置', short: '系统设置', section: 'ops', icon: '⚙️', view: 'settings', slot: 'settings', entryOf: 'settings', implemented: true, hidden: true,
     hint: '整台机器共用的开关（回收站保留天数、备份份数与频率等），只有系统管理员能改。' },
-  { key: 'ops/audit', label: '审计日志', short: '审计日志', section: 'ops', icon: '🧾', view: 'audit', slot: 'audit', entryOf: 'audit', implemented: true, primary: true,
+  /* 蓝图 bp-gen.md:127：审计台属「后续开放」，主导航隐藏、不占位。 */
+  { key: 'ops/audit', label: '审计日志', short: '审计日志', section: 'ops', icon: '🧾', view: 'audit', slot: 'audit', entryOf: 'audit', implemented: true, deferred: true,
     hint: '谁在什么时候做了什么，一条条记下来，只能追加不能改 —— 出了问题靠它追溯。' },
   /* G13 状态看板：系统级任务进度/失败重试界面，本插件自渲染（builtin: status）。
    * 数据源 = I4（ctx.ledger.progress/listIncomplete/replayPlan），job_id 仅作关联键。
@@ -106,7 +109,7 @@ const ROUTES = [
   /* 自动备份：原为低频项（「更多」里）。「系统设置」撤出侧栏后，运维组常用项少了一个，
    * 这里把它提为常用项 —— 它正是第 5 点样板的那个功能，管理员进来常要看。 */
   { key: 'ops/backup', label: '自动备份', short: '自动备份', section: 'ops', icon: '💾', view: '', builtin: 'backup', adminOnly: true, primary: true,
-    hint: '定时把整个文件库做成版本快照，默认每小时一次，保留最近 30 份，误删可恢复。' },
+    hint: '定时把整个文件库做成版本快照，默认每日一次、保留最近 30 份，误删可恢复。' },
   /* 存储卷管理：多盘挂载 / 容量水位 / 热冷分层搬移。
    *
    * 为什么单独一页而不是塞进「存储迁移」：两者解决的问题不同 ——
@@ -280,7 +283,9 @@ function navModel() {
     const all = visibleRoutes()
       /* `hidden:true` 的条目不进侧栏，但仍可通过 hash 直达 ——
        * 用于「已合并进别处的旧入口」保留旧书签不 404（如 ops/migrate → 存储页）。 */
-      .filter((r) => r.section === s.id && r.hidden !== true)
+      /* 蓝图 bp-gen.md:127：后续开放项（deferred）主导航隐藏、不占位；
+       * 路由仍在册，旧书签直达不 404（与 hidden 别名同口径）。 */
+      .filter((r) => r.section === s.id && r.hidden !== true && r.deferred !== true)
       .map((r) => ({
         ...r,
         available: isAvailable(r),

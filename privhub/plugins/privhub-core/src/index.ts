@@ -215,6 +215,18 @@ const CONTROL_ROUTES = new Set([
   '/privhub/api/runtime/store-check',
 ])
 
+/**
+ * 恢复维护窗口（蓝图 bp-ops.md:154-155）：恢复期间除登录与状态查询外拒绝写入与新操作；
+ * 恢复后须强制对账通过才解除维护态。这些 POST 端点自身要在维护态下工作。
+ */
+const MAINTENANCE_EXEMPT = new Set([
+  '/privhub/api/auth/login',
+  '/privhub/api/auth/verify',
+  '/privhub/api/session/check',
+  '/privhub/api/backup/restore',
+  '/privhub/api/backup/reconcile-confirm',
+])
+
 /** 应用版本：health 与 runtime 状态共用；异步读取，请求到来时通常已就绪。 */
 let appVersion = 'unknown'
 
@@ -539,6 +551,41 @@ export class PrivHubStore extends Service {
   /** 在途写归零时唤醒冻结等待者。 */
   private writeWaiters = new Set<() => void>()
 
+  /* ---- 恢复维护窗口（蓝图 bp-ops.md:154-155，全站写入单一闸门） ----
+   * privhub-git-backup 置 active=true 后，全站写请求在此统一 503；
+   * 恢复成功后保持 active=true，须系统管理员跑强制对账通过才解除。 */
+  maintenance = {
+    active: false,
+    reason: '',
+    startedAt: 0,
+    protectPoint: '',
+    reconcileRequired: false,
+  }
+
+  /* ---- 前台请求延迟采样（bp-3C §6.5 第四道前端延迟闸门，P1-08） ----
+   * 只采非迁移、非控制、非长连接请求的耗时；空闲基线仅在后台迁移未激活时更新。 */
+  backgroundMigrationActive = false
+  private frontSamples: Array<{ at: number; ms: number }> = []
+  private idleBaselineP95Ms = 100
+  setBackgroundMigrationActive(active: boolean): void {
+    this.backgroundMigrationActive = active
+  }
+  frontLatencyStats(windowMs = 60000): { p95Ms: number | null; baselineP95Ms: number; samples: number } {
+    const cutoff = Date.now() - windowMs
+    const vals = this.frontSamples.filter((s) => s.at >= cutoff).map((s) => s.ms).sort((a, b) => a - b)
+    const p95 = vals.length ? vals[Math.min(vals.length - 1, Math.floor(vals.length * 0.95))] : null
+    return { p95Ms: p95, baselineP95Ms: this.idleBaselineP95Ms, samples: vals.length }
+  }
+  private noteFrontLatency(path: string, ms: number): void {
+    if (path.startsWith('/privhub/api/migration/') || CONTROL_ROUTES.has(path) || ms > 30000) return
+    this.frontSamples.push({ at: Date.now(), ms })
+    if (this.frontSamples.length > 2000) this.frontSamples.splice(0, this.frontSamples.length - 2000)
+    if (!this.backgroundMigrationActive) {
+      const s = this.frontLatencyStats()
+      if (s.p95Ms !== null && s.samples >= 10) this.idleBaselineP95Ms = s.p95Ms
+    }
+  }
+
   /* ---- 蓝绿热更新：待命（standby）状态 ----
    *
    * 新槽在旧槽仍在服务时先启动预热（冷启动可达数十秒）。预热期间它绝不能
@@ -601,16 +648,19 @@ export class PrivHubStore extends Service {
   route(path: string, handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>, label: string = path): void {
     const self = this
     const wrapped = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+      const t0 = Date.now()
       const method = (req.method ?? 'GET').toUpperCase()
       const isWrite = WRITE_METHODS.has(method)
       const exempt = CONTROL_ROUTES.has(path)
       if (isWrite && !exempt) {
         if (self.frozen) { self.rejectFrozen(req, res); return }
+        if (self.maintenance.active && !MAINTENANCE_EXEMPT.has(path)) { self.rejectMaintenance(req, res); return }
         self.writesInFlight++
         try {
           await handler(req, res)
         } finally {
           self.writesInFlight--
+          self.noteFrontLatency(path, Date.now() - t0)
           if (self.writesInFlight === 0) {
             for (const wake of self.writeWaiters) wake()
             self.writeWaiters.clear()
@@ -618,7 +668,8 @@ export class PrivHubStore extends Service {
         }
         return
       }
-      await handler(req, res)
+      try { await handler(req, res) }
+      finally { self.noteFrontLatency(path, Date.now() - t0) }
     }
     this.ctx.effect(() => this.ctx.webServer.register({ kind: 'exact', path, handler: wrapped }), label)
   }
@@ -639,6 +690,27 @@ export class PrivHubStore extends Service {
         'content-type': 'application/json; charset=utf-8',
         'content-length': Buffer.byteLength(payload),
         'retry-after': '2',
+        connection: 'close',
+      })
+      res.end(payload, () => { req.destroy() })
+    } catch {
+      req.destroy()
+    }
+  }
+
+  /** 恢复维护窗口期间拒绝新写操作（蓝图 bp-ops.md:154：除登录与状态查询外拒绝写入与新操作）。 */
+  private rejectMaintenance(req: IncomingMessage, res: ServerResponse): void {
+    const payload = JSON.stringify({
+      ok: false,
+      code: 'PRIVHUB_MAINTENANCE',
+      error: '系统处于恢复维护窗口，已隔离用户写操作，请稍后重试',
+      maintenance: { ...this.maintenance },
+    })
+    try {
+      res.writeHead(503, {
+        'content-type': 'application/json; charset=utf-8',
+        'content-length': Buffer.byteLength(payload),
+        'retry-after': '30',
         connection: 'close',
       })
       res.end(payload, () => { req.destroy() })
@@ -2192,6 +2264,12 @@ export function apply(ctx: Context, config: Config): void {
       ?? (await readVer(join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'package.json')))
       ?? 'unknown'
   })()
+  /* 搜索本期不开放（bp-gen.md §四 / §六 P1-01）：直接请求搜索能力返回「功能未开放」，
+   * 不返回 404 也不显示空态/灰显占位；本路由注册于 core（admin-acl 包装之前）。 */
+  store.route('/privhub/api/search', async (_req, res) => {
+    json(res, 403, { ok: false, code: 'PRIVHUB_FEATURE_NOT_OPEN', error: '功能未开放' })
+  }, 'search-not-open')
+
   store.route('/privhub/api/health', async (_req, res) => {
     json(res, 200, {
       ok: true,

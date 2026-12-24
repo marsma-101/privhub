@@ -103,7 +103,10 @@ function loadConfig() {
     fail('PRIVHUB_BAD_UPDATE_CONFIG', `update.json 不是合法的 JSON 对象：${UPDATE_CONF}`)
   }
   if (loaded) Object.assign(cfg, loaded)
-  cfg.source = String(process.env.PRIVHUB_UPDATE_SOURCE || cfg.source || 'git')
+  /* bp-ops.md §十之二功能四：HTTP 清单源规范字段 url；旧 manifestUrl 兼容读取。 */
+  if (!cfg.url && cfg.manifestUrl) cfg.url = cfg.manifestUrl
+  cfg.source = String(process.env.PRIVHUB_UPDATE_SOURCE || cfg.source || (cfg.type === 'repo' ? 'git' : cfg.type) || 'git')
+  if (!cfg.remote && cfg.repository) cfg.remote = cfg.repository
   if (cfg.source !== 'git' && cfg.source !== 'dir' && cfg.source !== 'http') {
     fail('PRIVHUB_BAD_UPDATE_CONFIG', `update.json 的 source 只支持 git / dir / http，实际：${cfg.source}`)
   }
@@ -116,7 +119,7 @@ function loadConfig() {
 function assertSourceConfig(cfg) {
   if (cfg.source === 'git' && !cfg.remote) fail('PRIVHUB_BAD_UPDATE_CONFIG', 'git 源缺少 remote')
   if (cfg.source === 'dir' && !cfg.path) fail('PRIVHUB_BAD_UPDATE_CONFIG', 'dir 源缺少 path')
-  if (cfg.source === 'http' && !cfg.manifestUrl) fail('PRIVHUB_BAD_UPDATE_CONFIG', 'http 源缺少 manifestUrl')
+  if (cfg.source === 'http' && !cfg.url) fail('PRIVHUB_BAD_UPDATE_CONFIG', 'http 源缺少 url')
 }
 
 function loadActive() {
@@ -267,7 +270,7 @@ function fetchFile(url, dest, timeoutMs, onProgress) {
 }
 
 async function fetchHttpCandidate(cfg) {
-  const manifestUrl = String(cfg.manifestUrl)
+  const manifestUrl = String(cfg.url || cfg.manifestUrl || '')
   const text = await fetchText(manifestUrl, Math.min(cfg.downloadTimeoutMs, 60_000))
   let raw
   try { raw = JSON.parse(text) } catch {
@@ -421,8 +424,18 @@ function cloneGitSource(cfg) {
   const dir = join(TMP_DIR, 'update', 'git-' + process.pid)
   rmSync(dir, { recursive: true, force: true })
   ensureDir(dirname(dir))
+  /* 蓝图 type=repo：repository + tagPrefix 指定版本标签前缀；命中则检最高版本标签，
+   * 未配置 tagPrefix 时沿用既有 branch 语义（三源等价校验不降级）。 */
+  let ref = String(cfg.branch || 'main')
+  if (cfg.tagPrefix) {
+    try {
+      const out = String(execFileSync('git', ['ls-remote', '--tags', cfg.remote], { stdio: 'pipe', timeout: 30000, windowsHide: true }))
+      const tags = out.split(/\r?\n/).map((l) => l.split('\trefs/tags/')[1]).filter((t) => t && t.startsWith(String(cfg.tagPrefix)))
+      if (tags.length) ref = tags.sort((a, b) => compareVersion(b.slice(String(cfg.tagPrefix).length), a.slice(String(cfg.tagPrefix).length)))[0]
+    } catch { /* 取标签失败交由 clone 报错，不静默降级到不校验的来源 */ }
+  }
   try {
-    execFileSync('git', ['clone', '--depth', '1', '--no-tags', '--branch', String(cfg.branch || 'main'), cfg.remote, dir], {
+    execFileSync('git', ['clone', '--depth', '1', '--no-tags', '--branch', ref, cfg.remote, dir], {
       stdio: 'pipe', timeout: 15 * 60 * 1000, windowsHide: true,
     })
   } catch (e) {
@@ -903,7 +916,8 @@ async function cmdStatus() {
     ok: true,
     source: cfg.source,
     autoApply: cfg.autoApply !== false,
-    manifestUrl: cfg.manifestUrl || '',
+    url: cfg.url || cfg.manifestUrl || '',
+    manifestUrl: cfg.url || cfg.manifestUrl || '',
     intervalMinutes: cfg.intervalMinutes,
     keepReleases: cfg.keepReleases,
     state: readJson(UPDATE_STATE),

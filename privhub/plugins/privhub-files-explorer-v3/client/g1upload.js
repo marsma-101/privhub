@@ -24,8 +24,29 @@ import { api, AUTH, nav, bus, VERSION } from './deps.js'
 
 const UPLOAD_RETRY_MAX = 3
 const UPLOAD_RETRY_DELAYS = [1500, 4000]
-/** 超过阈值走分片（J2 分片三原子）；以下单次直传。 */
-const CHUNK_THRESHOLD = 32 * 1024 * 1024
+/** 超过阈值走分片（J2 分片三原子）；以下单次直传（bp-3B §五 P2-01：>64MB）。 */
+const CHUNK_THRESHOLD = 64 * 1024 * 1024
+/** 标签页级会话令牌：持久化在本标签页 sessionStorage（刷新保留、关闭标签页清除）。 */
+const TAB_TOKEN_KEY = 'privhub_upload_tab_token'
+const TAB_SESSIONS_KEY = 'privhub_upload_tab_sessions'
+function tabToken() {
+  try {
+    let t = sessionStorage.getItem(TAB_TOKEN_KEY)
+    if (!t) { t = 'tab_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10); sessionStorage.setItem(TAB_TOKEN_KEY, t) }
+    return t
+  } catch { return 'tab_memory' }
+}
+function rememberChunkSession(key, info) {
+  try {
+    const all = JSON.parse(sessionStorage.getItem(TAB_SESSIONS_KEY) || '{}')
+    all[key] = { ...info, at: Date.now() }
+    sessionStorage.setItem(TAB_SESSIONS_KEY, JSON.stringify(all))
+  } catch { /* 会话存储不可用则不记 */ }
+}
+function listChunkSessions() {
+  try { return Object.values(JSON.parse(sessionStorage.getItem(TAB_SESSIONS_KEY) || '{}')) }
+  catch { return [] }
+}
 
 class UploadError extends Error {
   constructor(message, opts = {}) {
@@ -128,7 +149,7 @@ async function withUploadRetry(fn, onRetry) {
 
 /** 断点续传文件身份（不读内容算哈希，10GB 文件算哈希比上传还慢）。 */
 function fileUploadKey(project, sub, name, file) {
-  const s = project + '\u0000' + sub + '\u0000' + name + '\u0000' + file.size + '\u0000' + (file.lastModified || 0)
+  const s = tabToken() + '\u0000' + project + '\u0000' + sub + '\u0000' + name + '\u0000' + file.size + '\u0000' + (file.lastModified || 0)
   let h1 = 0x811c9dc5, h2 = 0x01000193
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i)
@@ -155,6 +176,7 @@ async function uploadChunked(file, project, sub, name, emitProgress) {
   const init = await withUploadRetry(async () => okBody(await xhrPostJson('/privhub/api/g1/chunk-init', {
     project, path: sub, name, size: file.size, key,
   }, AUTH.token)))
+  rememberChunkSession(key, { key, sessionId: init.sessionId, project, sub, name, size: file.size })
   const chunkSize = Number(init.chunkSize) || 8 * 1024 * 1024
   const total = Math.max(1, Number(init.total) || Math.ceil(file.size / chunkSize))
   const sizeOf = (i) => i < total - 1 ? chunkSize : Math.max(0, file.size - (total - 1) * chunkSize)
@@ -196,7 +218,7 @@ async function uploadChunked(file, project, sub, name, emitProgress) {
 /* ============ G1 上传控制器（upload slot） ============ */
 const G1UploadController = {
   name: 'g1-upload-controller',
-  data() { return { nav, _dirTarget: null, _failed: [] } },
+  data() { return { nav, _dirTarget: null, _failed: [], _interruptedFiles: new Map() } },
   methods: {
     collectEntries(dataTransfer) {
       return new Promise((resolve) => {
@@ -300,6 +322,7 @@ const G1UploadController = {
             ? await uploadChunked(f, project, fullSub, name, emitProgress)
             : await uploadSingle(f, project, fullSub, name)
           okCount++
+          this._interruptedFiles.delete(fileUploadKey(project, fullSub, name, f))
           /* BUG-A4：后端 J2.create 命中查重只返回 { dedup:true }（无 duplicates/near 明细），
            * 旧代码读 j.duplicates/j.near 恒为空 → 提示永不显示。这里兼容两种口径：
            * 若后端给了明细就显示"与 X 相同"，否则按 dedup 标志给一条不点名-existing 的提示。 */
@@ -325,6 +348,10 @@ const G1UploadController = {
            * 终态重发同一坏请求永远失败，应提示用户重新选择/改名，而不是假装可重试。 */
           fails.push({ name, sub, error: msg, status: err.status, retryable: err.retryable })
           this._failed.push({ file: f, base, project, error: msg, status: err.status, retryable: err.retryable })
+          if (f.size >= CHUNK_THRESHOLD && err.retryable !== false && !err.stale) {
+            this._interruptedFiles.set(fileUploadKey(project, fullSub, name, f),
+              { file: f, project, sub: fullSub, name, at: Date.now() })
+          }
           bus.emit('upload:progress', { name, sub, status: 'fail', error: msg, terminal: !err.retryable, index: nav.uploadDone, total: files.length })
         }
         nav.uploadDone++
@@ -366,6 +393,22 @@ const G1UploadController = {
       this._failed = terminal
       void (async () => { for (const g of groups.values()) await this.uploadAll(g.files, g.base, g.project) })()
     },
+    /** P2-01 手动「续传」按钮：恢复本标签页「已中断/部分失败」的分片会话；
+     *  24h 过期或标签页已关闭（无本标签页 File 句柄）不可用并提示「从头上传」。 */
+    async resumeInterrupted() {
+      const map = this._interruptedFiles || new Map()
+      const now = Date.now()
+      const live = [...map.entries()].filter(([, rec]) => now - rec.at <= 24 * 3600 * 1000)
+      if (!live.length) {
+        window.PrivHub.toast('没有可续传的分片会话（会话过期或标签页已关闭，请从头上传）', 'warn')
+        return
+      }
+      for (const [key, rec] of live) {
+        map.delete(key)
+        try { await uploadChunked(rec.file, rec.project, rec.sub, rec.name, () => {}) }
+        catch (e) { window.PrivHub.toast('续传失败：' + (e && e.message ? e.message : e) + '，请从头上传', 'warn') }
+      }
+    },
   },
   async mounted() {
     this._onDragOver = (e) => { e.preventDefault() }
@@ -387,6 +430,22 @@ const G1UploadController = {
       this.$refs.dirInput && this.$refs.dirInput.click()
     })
     this._offRetry = bus.on('upload:retry-failed', () => { this.retryFailed() })
+    this._offResume = bus.on('upload:resume-session', () => { this.resumeInterrupted() })
+    this._offRetryMerge = bus.on('upload:retry-merge', async () => {
+      for (const s of listChunkSessions()) {
+        if (Date.now() - s.at > 24 * 3600 * 1000) continue
+        const r = await api('/privhub/api/g1/chunk-retry-merge', { method: 'POST', body: JSON.stringify({ id: s.sessionId }) })
+        if (r && r.ok) {
+          try {
+            const all = JSON.parse(sessionStorage.getItem(TAB_SESSIONS_KEY) || '{}')
+            delete all[s.key]; sessionStorage.setItem(TAB_SESSIONS_KEY, JSON.stringify(all))
+          } catch { /* ignore */ }
+          window.PrivHub.toast('重试合并成功：' + s.name, 'ok')
+        } else if (r && r.error && !r.error.includes('不是「合并失败」')) {
+          window.PrivHub.toast('重试合并失败：' + r.error, 'warn')
+        }
+      }
+    })
   },
   beforeUnmount() {
     document.removeEventListener('dragover', this._onDragOver)
@@ -394,6 +453,8 @@ const G1UploadController = {
     if (this._offReq) this._offReq()
     if (this._offReqDir) this._offReqDir()
     if (this._offRetry) this._offRetry()
+    if (this._offResume) this._offResume()
+    if (this._offRetryMerge) this._offRetryMerge()
   },
   template: `
     <div style="display:none">
@@ -409,6 +470,7 @@ const G1UploadQueue = {
   data() { return { open: false, items: [] } },
   computed: {
     failedCount() { return this.items.filter((x) => x.status === 'fail').length },
+    canResume() { return listChunkSessions().some((s) => Date.now() - s.at <= 24 * 3600 * 1000) },
     terminalCount() { return this.items.filter((x) => x.status === 'fail' && x.terminal).length },
     overallPercent() {
       const known = this.items.filter((x) => Number(x.size) > 0)
@@ -436,6 +498,8 @@ const G1UploadQueue = {
         this.items = this.items.map((x) => x.status === 'uploading' ? { ...x, status: 'fail', error: x.error || '重试未开始（可能已取消选择）' } : x)
       }, 60000)
     },
+    resume() { bus.emit('upload:resume-session') },
+    retryMerge() { bus.emit('upload:retry-merge') },
     clearDone() {
       this.items = this.items.filter((x) => x.status === 'uploading' || x.status === 'fail')
       if (this.items.length === 0) this.open = false
@@ -480,10 +544,12 @@ const G1UploadQueue = {
         </div>
         <div v-if="items.length === 0" style="font-size:12px;color:var(--muted);text-align:center;padding:14px">队列为空</div>
       </div>
-      <div v-if="failedCount > 0" style="padding:8px 12px;border-top:1px solid var(--line);display:flex;align-items:center;gap:8px">
-        <button class="small-btn" @click="retryAll">↻ 重试失败项（{{ failedCount - terminalCount }}）</button>
+      <div v-if="failedCount > 0 || canResume" style="padding:8px 12px;border-top:1px solid var(--line);display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <button v-if="failedCount > 0" class="small-btn" @click="retryAll">↻ 重试失败项（{{ failedCount - terminalCount }}）</button>
+        <button v-if="canResume" class="small-btn" @click="resume">⏭ 续传（已中断/部分失败会话）</button>
+        <button v-if="canResume" class="small-btn" @click="retryMerge">🔧 重试合并</button>
         <span v-if="terminalCount" style="font-size:11px;color:var(--warn)">{{ terminalCount }} 项需重新选择/改名（参数/同名/超限类无法直接重试）</span>
-        <span v-else style="font-size:11px;color:var(--muted)">直接沿用原文件重传</span>
+        <span v-else style="font-size:11px;color:var(--muted)">自动续传=同标签页重选同文件跳过已传分片；手动续传=恢复未完会话</span>
       </div>
     </div>
   `,

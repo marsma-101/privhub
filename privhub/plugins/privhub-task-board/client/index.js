@@ -58,6 +58,8 @@ const TaskBoardView = {
       dragId: '',
       dragOverCol: '',
       agents: [],         // 智能体名册（填「负责人」时给候选，见 agentOptions）
+      notifications: [],  // 通知面板：与我相关的任务变更（含「通知失败」标记）
+      notifyLoading: false,
     }
   },
   computed: {
@@ -125,6 +127,16 @@ const TaskBoardView = {
         // 四列固定；初次渲染后把视口推到最右，确保最右的「已完成」列可见（原新建列动线保留）。
         this.$nextTick(() => this.scrollBoardToEnd())
       }
+      await this.loadNotifications()
+    },
+    /** 通知面板（bp-fe.md:235/248）：与我相关的变更 + 投递失败标「通知失败」。 */
+    async loadNotifications() {
+      if (!this.project) { this.notifications = []; return }
+      this.notifyLoading = true
+      try {
+        const r = await api('/privhub/api/taskboard/notifications?project=' + encodeURIComponent(this.project))
+        this.notifications = r.ok && Array.isArray(r.notifications) ? r.notifications : []
+      } catch { this.notifications = [] } finally { this.notifyLoading = false }
     },
     /* 切项目：同时同步骨架的 nav.project —— 否则顶栏项目名与「文件」图标会留着上一个项目 */
     switchProject(p) { this.project = p; nav.project = p; this.load() },
@@ -160,6 +172,7 @@ const TaskBoardView = {
         columnId: card.columnId, labels: [...card.labels],
         relatedFiles: card.relatedFiles.map((f) => ({ ...f })),
         _labelsText: card.labels.join(', '),
+        _updatedAt: card.updatedAt,        // 并发裁决基准（bp-fe.md:245）
         createdBy: card.createdBy || '',   // 只读展示（创建人不可改）
       }
     },
@@ -187,6 +200,7 @@ const TaskBoardView = {
             body: JSON.stringify({
               project: this.project, id: e.id, title: e.title, desc: e.desc, assignee: e.assignee,
               priority: e.priority, dueDate: e.dueDate, labels, relatedFiles: e.relatedFiles,
+              expectedUpdatedAt: e._updatedAt,
             }),
           })
           if (!r.ok) { toast(r.error || '保存失败', 'error'); return }
@@ -244,11 +258,13 @@ const TaskBoardView = {
       target.forEach((c, i) => { c.order = i })
       const r = await api('/privhub/api/taskboard/cards/move', {
         method: 'POST',
-        body: JSON.stringify({ project: this.project, id, toColumnId, order: idx }),
+        /* 蓝图 bp-fe.md:245：并发以卡片最后更新时间裁决，过期流转 409 并归位刷新。 */
+        body: JSON.stringify({ project: this.project, id, toColumnId, order: idx, expectedUpdatedAt: card.updatedAt }),
       }).catch(() => ({ ok: false, error: '网络错误' }))
       if (!r.ok) {
         this.board.cards = snapshot
         toast(r.error || '移动失败，已还原', 'error')
+        await this.load()
         return
       }
       await this.load()
@@ -408,6 +424,20 @@ const TaskBoardView = {
 
             <div style="flex:0 0 200px;color:var(--muted);font-size:12px;padding:10px">
               共 {{ board.cards.length }} 张卡片 · {{ columns.length }} 列
+            </div>
+          </div>
+          <!-- 通知面板（bp-fe.md:235/248）：与我相关的任务变更；投递失败标「通知失败」。 -->
+          <div class="tb-notify" style="flex:0 0 230px;overflow:auto;border-left:1px solid var(--line);padding:10px" data-notify-panel>
+            <div style="display:flex;align-items:center;gap:6px;margin-bottom:8px;font-size:13px;font-weight:600">
+              <span>🔔 通知面板</span>
+              <button class="small-btn" :disabled="notifyLoading" @click="loadNotifications">刷新</button>
+            </div>
+            <div v-if="!notifications.length" style="font-size:12px;color:var(--muted)">暂无与我相关的任务变更</div>
+            <div v-for="(n, i) in notifications" :key="(n.action || '') + '|' + (n.at || 0) + '|' + i"
+              style="font-size:12px;padding:6px 8px;margin-bottom:6px;border-radius:6px;background:var(--panel2);border:1px solid var(--line)">
+              <span v-if="n.failed" style="color:var(--danger);font-weight:600">通知失败</span>
+              <span v-else style="color:var(--accent)">任务变更</span>
+              <span style="margin-left:6px;color:var(--muted)">{{ n.detail }}</span>
             </div>
           </div>
         <div class="tb-foot">

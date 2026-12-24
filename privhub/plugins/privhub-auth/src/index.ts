@@ -542,21 +542,28 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
   const ledger = async (_actor: string, _action: string, _target: string, _detail?: string): Promise<void> => {
     // TODO(I4): await ctx.privhubLedger.entry({ actor: _actor, action: _action, target: _target, detail: _detail })
   }
+  /** 蓝图 bp-be.md:49：登出/改密/停用立即释放该用户持有的全部编辑锁。 */
+  const releaseLocks = (username: string): void => {
+    try {
+      (ctx.reflect?.get?.('lock', false) as { releaseAllForUser?: (u: string) => number } | undefined)
+        ?.releaseAllForUser?.(username)
+    } catch { /* 锁服务不可用时不影响会话主流程 */ }
+  }
 
   /**
-   * S11：读取「是否允许自助注册」开关（data/settings.json，经 ctx.storage 透明解密）。
-   * 语义是「显式关闭才关闭」：字段缺失或文件不存在一律视为【允许】。
-   * （回归事故教训：缺省值必须等于"原来的行为"，不要写成 `=== true`。）
+   * 蓝图 bp-be.md:40-54：本期**不开放自助注册**，账号由管理员新建。
+   * 语义是「显式打开才允许」：字段缺失或文件不存在一律视为【关闭】。
+   * （测试与运维可通过管理员显式 PUT allowSelfRegister:true 临时开号，但登录页无入口。）
    */
   const selfRegisterAllowed = async (): Promise<boolean> => {
     const file = join(dataDir, 'settings.json')
-    if (!existsSync(file)) return true
+    if (!existsSync(file)) return false
     try {
       const parsed = JSON.parse(await ctx.storage.readText(file)) as { allowSelfRegister?: boolean }
-      return parsed.allowSelfRegister !== false
+      return parsed.allowSelfRegister === true
     } catch (e) {
-      ctx.logger?.warn?.('[auth] 读取 settings.json 失败，自助注册按允许处理：' + (e instanceof Error ? e.message : String(e)))
-      return true
+      ctx.logger?.warn?.('[auth] 读取 settings.json 失败，自助注册按关闭处理：' + (e instanceof Error ? e.message : String(e)))
+      return false
     }
   }
 
@@ -574,16 +581,20 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
     if (body === null) return
     const username = String(body.username ?? '')
     const password = String(body.password ?? '')
-    const ip = String(req.socket.remoteAddress ?? '')
-    const failKey = username + '|' + ip
+    /* 蓝图 bp-be.md:48：同一账号连续 5 次密码错误即锁定 15 分钟，
+     * 锁定期间即使密码正确也拒绝；到期自动解禁或系统管理员手动解禁。 */
+    const failKey = username
     const now = Date.now()
     const fail = svc.loginFails.get(failKey)
-    if (fail && fail.until > now) return json(res, 429, { ok: false, error: '尝试过于频繁，请稍后再试' })
+    if (fail && fail.until > now) {
+      const remainMin = Math.ceil((fail.until - now) / 60000)
+      return json(res, 429, { ok: false, error: `账号已锁定，剩余约 ${remainMin} 分钟，请联系系统管理员解禁` })
+    }
     const rec = svc.users.get(username)
     if (!rec || rec.disabled === true || !verifyPassword(password, rec.password)) {
       const f = svc.loginFails.get(failKey)
       const count = (f?.count ?? 0) + 1
-      svc.loginFails.set(failKey, { count, until: now + (count >= 5 ? 60000 : 0) })
+      svc.loginFails.set(failKey, { count, until: now + (count >= 5 ? 15 * 60 * 1000 : 0) })
       return json(res, 401, { ok: false, error: '用户名或密码错误' })
     }
     svc.loginFails.delete(failKey)
@@ -610,8 +621,11 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
     const username = String(body.username ?? '').trim()
     const password = String(body.password ?? '')
     const displayName = String(body.displayName ?? body.realName ?? '').trim()
-    if (username === '' || password.length < 6) return json(res, 400, { ok: false, error: '用户名不能为空，密码至少6位' })
-    if (!/^[\w.-]{2,32}$/.test(username)) return json(res, 400, { ok: false, error: '用户名需 2~32 位字母数字下划线' })
+    /* 蓝图 bp-be.md:44：账号名 3–32 字符、不含空白与路径分隔符；密码 8–64 且含字母与数字。 */
+    if (password.length < 8 || password.length > 64 || !/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
+      return json(res, 400, { ok: false, error: '密码需 8~64 位，且至少包含字母与数字' })
+    }
+    if (!/^[\w.-]{3,32}$/.test(username)) return json(res, 400, { ok: false, error: '用户名需 3~32 位字母数字下划线（不含空白与路径分隔符）' })
     if (displayName === '') return json(res, 400, { ok: false, error: '请填写真实姓名：系统会以你的姓名建一个文件夹' })
     if (svc.users.has(username)) return json(res, 409, { ok: false, error: '用户名已存在' })
     const nameCheck = await svc.checkNameAvailable(displayName)
@@ -640,7 +654,8 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
     if (t) { svc.sessions.delete(t); await svc.saveSessions() }
     res.setHeader('set-cookie', sessionClearCookie())
     json(res, 200, { ok: true })
-    if (entry) void ledger(entry.username, 'auth:logout', entry.username)
+    /* 蓝图 bp-be.md:49：登出立即释放该用户持有的全部编辑锁。 */
+    if (entry) { releaseLocks(entry.username); void ledger(entry.username, 'auth:logout', entry.username) }
   }
 
   /* auth.verify —— 核身契约：token → { user_id, role }（底座中间件 / I2 消费）
@@ -664,7 +679,9 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
     const current = String(body.currentPassword ?? body.current ?? '')
     const next = String(body.newPassword ?? body.password ?? '')
     if (!verifyPassword(current, u.password)) return json(res, 400, { ok: false, error: '当前密码不正确' })
-    if (next.length < 6) return json(res, 400, { ok: false, error: '新密码至少 6 位' })
+    if (next.length < 8 || next.length > 64 || !/[A-Za-z]/.test(next) || !/[0-9]/.test(next)) {
+      return json(res, 400, { ok: false, error: '新密码需 8~64 位，且至少包含字母与数字' })
+    }
     if (next === current) return json(res, 400, { ok: false, error: '新密码不能与当前密码相同' })
     u.password = hashPassword(next)
     /* 泄露面收窄：改密后除当前会话外的其它会话（可能落在他人设备上）立即失效 */
@@ -674,6 +691,7 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
     }
     await svc.saveUsers()
     await svc.saveSessions()
+    releaseLocks(u.username)
     json(res, 200, { ok: true })
     /* [I4 记账占位] 动作=改密 */
     void ledger(u.username, 'auth:changepassword', u.username, '其它会话已失效')
@@ -701,6 +719,7 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
         if (entry.username === target.username) svc.sessions.delete(token)
       }
       await svc.saveSessions()
+      releaseLocks(target.username)
     } else {
       delete target.disabledAt
     }
@@ -708,6 +727,21 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
     json(res, 200, { ok: true, username: target.username, disabled })
     /* [I4 记账占位] 动作=停用/启用 */
     void ledger(u.username, disabled ? 'auth:disable' : 'auth:enable', target.username)
+  }
+
+  /* auth.unlock —— 系统管理员手动解禁（蓝图 bp-be.md:48：到期自动或管理员手动解禁） */
+  const unlockHandler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const u = svc.requireUser(req, res)
+    if (!u) return
+    if (!roleAtLeast(u.role, 'sys_admin')) return json(res, 403, { ok: false, error: '仅系统管理员可手动解禁' })
+    if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'method not allowed' })
+    const body = await readJsonBody<{ username?: unknown }>(req, res)
+    if (body === null) return
+    const target = String(body.username ?? '').trim()
+    if (!target) return json(res, 400, { ok: false, error: '缺少 username' })
+    svc.loginFails.delete(target)
+    json(res, 200, { ok: true, username: target, unlocked: true })
+    void ledger(u.username, 'auth:unlock', target)
   }
 
   /* ==================== 既有能力保留（客户端兼容） ==================== */
@@ -831,6 +865,7 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
   svc.route('/privhub/api/auth/verify', verifyHandler)
   svc.route('/privhub/api/auth/changepassword', changePasswordHandler)
   svc.route('/privhub/api/auth/setstatus', setStatusHandler)
+  svc.route('/privhub/api/auth/unlock', unlockHandler)
 
   /* 旧路径别名：既有前端/插件零改动过渡（blue/green 蓝绿期并存） */
   svc.route('/privhub/api/login', loginHandler)

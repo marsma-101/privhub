@@ -30,7 +30,7 @@
  */
 
 import { Service, type Context } from '@deepseek-ai/cordis'
-import { stat } from 'node:fs/promises'
+import { realpath, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join, resolve as resolvePath, sep as pathSep } from 'node:path'
 import { json, readBody, roleAtLeast } from '../../../privhub-core/src/index'
@@ -159,9 +159,19 @@ export class StoreInfoService extends Service {
     if (!root) return null
     /* realpath 自证：junction/symlink 不能把扫描根escapes到别处（3-C §7 路径安全）。 */
     let real: string
-    try { real = await import('node:fs/promises').then((m) => m.realpath(root)) } catch { return null }
-    const allowed = [resolvePath(this.defaultRootOf()), ...(volumesOf(this.ctx)?.list?.().map((v) => resolvePath(v.root)) ?? [])]
-    if (!allowed.some((a) => real === a || real.startsWith(a + pathSep))) return null
+    try { real = await realpath(root) } catch { return null }
+    /* Windows 8.3 短路径（%TEMP%=C:\Users\ADMINI~1\...）与 realpath 长路径指向同一目录，
+     * 但字符串不相等；白名单也必须过 realpath 并按平台归一化比较，否则显式配置库根 +
+     * 短路径环境下「默认库根 / 任意已注册卷」全部误报 400「卷不存在」。 */
+    const norm = (p: string): string => {
+      const s = String(p || '').replace(/[\\/]+$/, '')
+      return process.platform === 'win32' ? s.toLowerCase() : s
+    }
+    const candidates = [this.defaultRootOf(), ...(volumesOf(this.ctx)?.list?.().map((v) => v.root) ?? [])]
+    const allowed = await Promise.all(candidates.map(async (c) => {
+      try { return await realpath(resolvePath(c)) } catch { return resolvePath(c) }
+    }))
+    if (!allowed.some((a) => norm(real) === norm(a) || norm(real).startsWith(norm(a) + pathSep))) return null
     return real
   }
 

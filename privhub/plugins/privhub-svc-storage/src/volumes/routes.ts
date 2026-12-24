@@ -132,7 +132,7 @@ export function registerVolumeRoutes(
     if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'method not allowed' })
     const body = await readJsonBody<{
       root?: string; label?: string; role?: string; highWatermark?: number; note?: string
-      layout?: string; purpose?: string
+      layout?: string; purpose?: string; roles?: string[]
     }>(req, res)
     if (body === null) return
     try {
@@ -144,6 +144,7 @@ export function registerVolumeRoutes(
         note: body.note,
         layout: body.layout === 'tiered' || body.layout === 'flat' ? body.layout : undefined,
         purpose: body.purpose === 'backup' ? 'backup' : undefined,
+        roles: Array.isArray(body.roles) ? body.roles as ('hot' | 'owner' | 'backup')[] : undefined,
       })
       if (!out.ok) return json(res, 400, { ok: false, error: out.error })
       json(res, 200, { ...listPayload(), volume: out.volume })
@@ -158,7 +159,7 @@ export function registerVolumeRoutes(
     if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'method not allowed' })
     const body = await readJsonBody<{
       id?: string; label?: string; role?: string; highWatermark?: number; enabled?: boolean; note?: string
-      layout?: string; purpose?: string | null
+      layout?: string; purpose?: string | null; roles?: string[] | null
     }>(req, res)
     if (body === null) return
     const id = String(body.id ?? '').trim()
@@ -172,6 +173,7 @@ export function registerVolumeRoutes(
         note: body.note,
         layout: body.layout === 'tiered' || body.layout === 'flat' ? body.layout : undefined,
         purpose: body.purpose === 'backup' ? 'backup' : body.purpose === null ? null : undefined,
+        roles: Array.isArray(body.roles) ? body.roles as ('hot' | 'owner' | 'backup')[] : body.roles === null ? null : undefined,
       })
       if (!out.ok) return json(res, 400, { ok: false, error: out.error })
       json(res, 200, listPayload())
@@ -190,6 +192,7 @@ export function registerVolumeRoutes(
     if (id === '') return json(res, 400, { ok: false, error: '缺少 id' })
     try {
       const count = countersFrom(getIndex())(id).files
+      /* 蓝图 bp-3D.md:34：不提供强制卸载；force 显式拒绝。 */
       const out = await svc.remove(id, count, body.force === true)
       if (!out.ok) return json(res, 400, { ok: false, error: out.error })
       json(res, 200, listPayload())

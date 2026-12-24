@@ -106,6 +106,14 @@ interface PrivHubLike {
   requireUser(req: IncomingMessage, res: ServerResponse): PrivHubUser | null
   canAccess(user: PrivHubUser, project: string): boolean
   resolveReal(project: string, path: string): Promise<string | null>
+  /** 全站维护态（蓝图 bp-ops.md:154-155）：写操作隔离由 core.route 统一执行。 */
+  maintenance: {
+    active: boolean
+    reason: string
+    startedAt: number
+    protectPoint: string
+    reconcileRequired: boolean
+  }
 }
 /** ctx.acl 最小面（文件级裁决） */
 interface AclLike {
@@ -293,6 +301,13 @@ export interface SnapshotMeta {
   digest?: string
   /** 该快照属于自动还是手动备份 */
   source: 'auto' | 'manual'
+  /** 蓝图 bp-ops.md:158：完整性校验不过的标「损坏」，不进可恢复列表。 */
+  damaged?: boolean
+  integrity?: 'ok' | '损坏'
+}
+
+export function isDamagedSnapshot(s: SnapshotMeta | null | undefined): boolean {
+  return !!s && (s.damaged === true || s.integrity === '损坏')
 }
 
 /** 读快照元数据（宽容读取：损坏视为空表，快照是可重建的元数据） */
@@ -400,7 +415,7 @@ export class BackupService {
 
   /** backup.list：按项目列出快照（版本快照管理界面用），project 省略列全部。 */
   async list(project?: string): Promise<SnapshotMeta[]> {
-    const all = await readSnapshots()
+    const all = (await readSnapshots()).filter((s) => !isDamagedSnapshot(s))
     return project ? all.filter((s) => s.project === project || s.project === '*') : all
   }
 
@@ -459,6 +474,8 @@ export function apply(ctx: Context): void {
    * 既多余又让 req/res 退化成 unknown——已删）。 */
   const svc = getSvc<PrivHubLike>(ctx, 'privhub')
   if (!svc) throw new Error('[gitbackup] 核心服务 ctx.privhub 未就绪，插件无法装配')
+  /* 维护态单一真相在 core：全站写操作由 core.route 统一隔离，本插件只负责置位与对账解除。 */
+  const maintenance = svc.maintenance
   const backup = new BackupService(ctx)
   /* 2026-11-27 修：cordis 禁止直接赋值 ctx.xxx（cannot set property without provide），
    * 与 ctx.store / ctx.privhubAuth 同款。改用 ctx.provide，消费方 ctx.backup 写法不变。 */
@@ -547,31 +564,104 @@ export function apply(ctx: Context): void {
     }
   }, 'backup-snapshot')
 
-  /** backup.restore(point) —— POST /privhub/api/backup/restore */
+  /** backup.restore(point) —— POST /privhub/api/backup/restore
+   * 蓝图 bp-ops.md:154-159：整库恢复点 + 仅系统管理员 + 二次确认 + 维护窗口隔离 +
+   * 恢复前即时保护快照 + 恢复失败回滚保护点 + 损坏快照不入可恢复列表。 */
   svc.route('/privhub/api/backup/restore', async (req, res) => {
     const u = svc.requireUser(req, res)
     if (!u) return
     if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'method not allowed' })
-    let body: { point?: string; project?: string; path?: string }
+    const sysAdmin = u.role === 'system_admin' || u.role === 'sys_admin'
+    if (!sysAdmin) return json(res, 403, { ok: false, error: '无权限：恢复仅系统管理员可用' })
+    if (maintenance.active) return json(res, 409, { ok: false, error: '维护窗口进行中，恢复期间隔离用户操作' })
+    let body: { point?: string; project?: string; path?: string; confirm?: boolean }
     try { body = JSON.parse(await readBody(req)) } catch { return json(res, 400, { ok: false, error: 'invalid json' }) }
+    if (body.confirm !== true) return json(res, 400, { ok: false, error: '恢复须二次确认（confirm:true）' })
     const point = String(body.point ?? '')
     const project = String(body.project ?? '*')
     const path = String(body.path ?? '')
-    if (!svc.canAccess(u, project)) return json(res, 403, { ok: false, error: '无权限' })
-    // 单文件恢复走文件级 ACL（与其它写路径一致）；整项目恢复靠 canAccess 的项目级裁决。
-    if (path) {
-      const aclD = getSvc<AclLike>(ctx, 'acl')?.can(u, 'edit', project, path)
-      if (aclD && !aclD.allow) return json(res, 403, { ok: false, error: 'ACL 拒绝访问' })
+    if (!/^[0-9a-fA-F]{7,40}$/.test(point)) return json(res, 400, { ok: false, error: 'point/commit 格式无效' })
+    const meta = (await backup.list()).find((s) => s.commit === point || s.id === point)
+    if (isDamagedSnapshot(meta ?? null) || (meta && !await probeGit())) {
+      return json(res, 409, { ok: false, error: '快照完整性校验不过或备份卷不可用，不进入可恢复列表' })
     }
-    // 单文件恢复时目标必须存在（沿用旧 restore 的语义）；整项目恢复跳过此项。
-    if (path) {
+    // 单文件恢复时目标必须存在（沿用旧 restore 的语义）；整项目/整库恢复跳过此项。
+    if (path && project !== '*') {
       const target = await svc.resolveReal(project, path)
       if (target === null) return json(res, 404, { ok: false, error: '文件不存在' })
     }
-    const r = await backup.restore(point, project, path || undefined)
-    if (!r.ok) return json(res, 400, { ok: false, error: r.error ?? '恢复失败' })
-    json(res, 200, { ok: true, point, project, restored: r.restored })
+    /* 恢复前即时快照作为保护点（备份卷可用时）。 */
+    const protect = await backup.snapshot(project, 'protect: pre-restore ' + u.username, 'manual').catch(() => null)
+    maintenance.active = true
+    maintenance.reason = 'restore'
+    maintenance.startedAt = Date.now()
+    maintenance.protectPoint = protect?.commit ?? ''
+    maintenance.reconcileRequired = true
+    try {
+      const r = await backup.restore(point, project === '*' ? '' : project, path || undefined)
+      if (!r.ok) throw new Error(r.error ?? '恢复失败')
+      await ledgerEntry(ctx, 'backup:restore-maintenance', project || '*', point, '恢复完成，待强制对账通过后才解除维护态')
+      json(res, 200, {
+        ok: true, point, project, restored: r.restored, protectPoint: maintenance.protectPoint,
+        reconcileRequired: true, maintenance: { ...maintenance },
+        message: '恢复完成，维护态保持；须强制对账通过后才解除',
+      })
+    } catch (e) {
+      /* 恢复失败/中断 → 回滚到恢复前保护点，保持原系统可用，不半恢复。 */
+      if (maintenance.protectPoint) {
+        await backup.restore(maintenance.protectPoint, project === '*' ? '' : project, path || undefined).catch(() => null)
+      }
+      maintenance.active = false
+      maintenance.reconcileRequired = false
+      const error = e instanceof Error ? e.message : String(e)
+      await ledgerEntry(ctx, 'backup:restore-rollback', project || '*', maintenance.protectPoint || point, error)
+      json(res, 500, { ok: false, error: '恢复失败，已回滚保护点：' + error })
+    }
   }, 'backup-restore')
+
+  /** 恢复后强制对账（蓝图 bp-ops.md:155）：三类差异归零或逐条由系统管理员确认后才解除维护态。 */
+  svc.route('/privhub/api/backup/reconcile-confirm', async (req, res) => {
+    const u = svc.requireUser(req, res)
+    if (!u) return
+    if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'method not allowed' })
+    const sysAdmin = u.role === 'system_admin' || u.role === 'sys_admin'
+    if (!sysAdmin) return json(res, 403, { ok: false, error: '无权限：仅系统管理员可对账解除维护态' })
+    if (!maintenance.active) return json(res, 409, { ok: false, error: '当前不在恢复维护态' })
+    let body: { confirm?: boolean; acknowledged?: string[] }
+    try { body = JSON.parse(await readBody(req)) } catch { return json(res, 400, { ok: false, error: 'invalid json' }) }
+    if (body.confirm !== true) return json(res, 400, { ok: false, error: '强制对账解除须二次确认（confirm:true）' })
+    const fi = getSvc<{
+      reconcile(input?: { actor?: string }): Promise<{
+        ok: boolean; error?: string
+        value?: { orphan: string[]; dangling: string[]; corrupt: string[]; job_id: string }
+      }>
+    }>(ctx, 'fileindex')
+    const r = fi ? await fi.reconcile({ actor: u.username }).catch(() => null) : null
+    if (!r || !r.ok || !r.value) {
+      return json(res, 500, { ok: false, error: '强制对账失败：' + (r?.error ?? '文件索引服务未就绪') })
+    }
+    const { orphan, dangling, corrupt, job_id } = r.value
+    const allDiffs = [
+      ...orphan.map((x) => 'orphan:' + x),
+      ...dangling.map((x) => 'dangling:' + x),
+      ...corrupt.map((x) => 'corrupt:' + x),
+    ]
+    const acked = new Set(Array.isArray(body.acknowledged) ? body.acknowledged : [])
+    const pending = allDiffs.filter((x) => !acked.has(x))
+    if (pending.length) {
+      return json(res, 409, {
+        ok: false,
+        error: '对账存在差异，须逐条确认后才解除维护态',
+        reconcile: { orphan, dangling, corrupt, job_id },
+        pending,
+      })
+    }
+    maintenance.active = false
+    maintenance.reconcileRequired = false
+    await ledgerEntry(ctx, 'backup:reconcile-confirm', '*', job_id,
+      `强制对账通过并解除维护态：orphan=${orphan.length} dangling=${dangling.length} corrupt=${corrupt.length}`)
+    json(res, 200, { ok: true, maintenance: { ...maintenance }, reconcile: { orphan, dangling, corrupt, job_id } })
+  }, 'backup-reconcile-confirm')
 
   /** backup.list —— GET /privhub/api/backup/list */
   svc.route('/privhub/api/backup/list', async (req, res) => {
@@ -621,6 +711,7 @@ export function apply(ctx: Context): void {
       autoBackup: has && info.running,
       scope: { files: DATA_FILES, system: SYSTEM_BACKUP_FILES },
       libraryMissing: !existsSync(DATA_FILES),
+      maintenance: { ...maintenance },
       note: has ? undefined : '未检测到 git，自动备份未运行',
     })
   }, 'gitbackup-status')

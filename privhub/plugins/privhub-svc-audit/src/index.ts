@@ -903,7 +903,7 @@ export class LedgerService extends Service {
   async stats(): Promise<{
     entries: number; badBlocks: number; unreadable: boolean; file: string
     totalBlocks: number; trailingBytes: number; healthy: boolean
-    jobs: { open: number; closed: number; incomplete: number; badBlocks: number }
+    jobs: { open: number; closed: number; incomplete: number; failed: number; badBlocks: number }
     atoms: { total: number; badBlocks: number }
   }> {
     /* 块头统计只对 entries 需要（对外展示 totalBlocks / trailingBytes 两个诊断字段）；
@@ -920,10 +920,12 @@ export class LedgerService extends Service {
     let openJobs = 0
     let closedJobs = 0
     let incomplete = 0
+    let failedJobs = 0
     for (const e of idx.jobs.values()) {
       openJobs++
       if (e.status === 'running') incomplete++
       else closedJobs++
+      if (e.status === 'failed') failedJobs++
     }
     /* 坏块口径：解密统计（含坏 tag、非 JSON 块与尾部断裂）。 */
     const bad = eDec.bad + jDec.bad + aDec.bad
@@ -937,7 +939,7 @@ export class LedgerService extends Service {
       totalBlocks: eBlocks.totalBlocks,
       trailingBytes: eBlocks.trailingBytes,
       healthy: !unreadable && bad === 0,
-      jobs: { open: openJobs, closed: closedJobs, incomplete, badBlocks: jDec.bad },
+      jobs: { open: openJobs, closed: closedJobs, incomplete, failed: failedJobs, badBlocks: jDec.bad },
       /* atoms 的条数用块头（块数 = 原子条数：atoms 是纯事件流，一块一条），
        * 坏块用缓存诊断值（请求路径不解密）。 */
       atoms: { total: aBlocks.totalBlocks, badBlocks: aDec.bad },

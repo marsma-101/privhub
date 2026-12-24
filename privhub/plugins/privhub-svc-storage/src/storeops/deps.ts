@@ -35,6 +35,8 @@ export interface PrivHubLike {
   route(path: string, h: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>, label?: string): void
   readonly standby: boolean
   readonly dataRoot: string
+  /** 蓝图 6.8：个人空间目录权威判定（含已退休旧名映射）；缺失时按索引 personal 标记兜底。 */
+  isPersonalDir?(name: string): boolean
   onActivate(fn: () => void | Promise<void>): () => void
 }
 
@@ -70,13 +72,24 @@ export interface FileIndexEntryLike {
   size?: number
   contentHash?: string
   sha256?: string
+  encrypted?: boolean
+  trashed?: boolean
+  personal?: boolean
+  legacyPath?: string
+  legacyRoot?: string
+  physicalPath?: string
+  physical_path?: string
 }
 
 export interface I3ApiLike {
   allocName(opts?: {
     date?: string; ext?: string; isEncrypted?: boolean; diskExists?: (name: string) => boolean
-  }): { ok: boolean; value?: { physicalName: string; candidate: number; date: string }; error?: string }
+  }): { ok: boolean; value?: { physicalName: string; candidate: number; date: string; snowflake_id: string }; error?: string }
   repoint(input: { snowflake_id: string; volume_id: string; physical_name: string; actor?: string }): { ok: boolean; error?: string }
+  /** 索引变更流水（蓝图 bp-data 二：先记流水再摘除重复索引条目）。 */
+  tables?: {
+    appendLog(row: { id: string; snowflake_id: string; action: string; detail: string; occurred_at: number }): void
+  }
 }
 
 /** I3 主索引（ctx.fileindex）。 */
@@ -87,6 +100,8 @@ export interface FileIndexLike {
   resolvePhysical(e: FileIndexEntryLike): string | null
   /** 阶段二事务：在同一逻辑事务内写 source/encrypted/size 等字段（内部 reindex+markDirty，不落盘）。 */
   bridgeMutate?(id: string, mutate: (e: FileIndexEntryLike) => void): FileIndexEntryLike | null
+  /** 仅摘除索引条目，**不删物理字节**（蓝图 6.9 红线）。 */
+  bridgeDrop?(id: string): boolean
   /** 单一落盘路径：每条落位后调用一次。 */
   commit(): Promise<void>
   /* ---- 哈希倒排表（蓝图 3-D §3.2）---- */
@@ -164,8 +179,9 @@ export interface FilesLike {
 
 /** I6 加解密机（ctx.crypto）；缺失时由 storage 的等价能力兜底。 */
 export interface CryptoLike {
-  encrypt(bytes: Buffer): Buffer | Promise<Buffer>
-  decrypt(bytes: Buffer): Buffer | Promise<Buffer>
+  encrypt(bytes: Buffer, key?: Buffer | string): Buffer | Promise<Buffer>
+  /** 蓝图 6.7：老密钥可显式传入（32B Buffer 或字符串），不传用当前全局密钥。 */
+  decrypt(bytes: Buffer, key?: Buffer | string): Buffer | Promise<Buffer>
   md5(bytes: Buffer): string
   isEncrypted?(bytes: Buffer): boolean
   /** issue #7：线程池版（批量路径用；缺失时回落 encrypt/decrypt）。 */
@@ -229,8 +245,8 @@ export function createDepsResolver(ctx: Context): () => StoreOpsDeps | null {
     }>(ctx, 'storage')
     const crypto: CryptoLike = cryptoSvc && typeof cryptoSvc.encrypt === 'function' && typeof cryptoSvc.decrypt === 'function'
       ? {
-          encrypt: (b) => cryptoSvc.encrypt(b),
-          decrypt: (b) => cryptoSvc.decrypt(b),
+          encrypt: (b, key) => cryptoSvc.encrypt(b, key),
+          decrypt: (b, key) => cryptoSvc.decrypt(b, key),
           md5: (b) => (typeof cryptoSvc.md5 === 'function' ? cryptoSvc.md5(b) : md5Of(b)),
           isEncrypted: cryptoSvc.isEncrypted ? (b) => cryptoSvc.isEncrypted!(b) : undefined,
           /* issue #7：批量路径优先走线程池（主线程不被同步 AES/md5 阻塞）。 */

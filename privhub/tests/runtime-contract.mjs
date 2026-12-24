@@ -6,7 +6,7 @@
  *
  *   · 稳定层（runtime/control.mjs、update.mjs）只许 import node 内置模块，
  *     一旦 import release 里的东西，「更新器跟着业务代码一起坏」；
- *   · 控制层的切换顺序必须是「预热 → 冻结 → 排空 → 重读 → 激活 → nginx → 停旧」，
+ *   · 控制层的切换顺序必须是「预热 → 冻结 → 排空 → 重读 → 激活 → nginx → 观察窗口（旧槽不停机）→ 观察通过后旧槽停机保留」，
  *     顺序错了要么双写共享 data/，要么新槽带着陈旧会话先服务；
  *   · 待命槽必须由 PRIVHUB_STANDBY 驱动，且所有后台写任务都挂在激活钩子上
  *     （回收站/审计/RAG/全文索引/git 备份/文件 Agent）；
@@ -84,13 +84,19 @@ const iActivate = control.indexOf("'/privhub/api/runtime/activate'")
 const iSave = control.indexOf('saveActive(nextActive)')
 const iNginx = control.indexOf('await prepareNginxConfig(nextActive)')
 const iBroadcast = control.indexOf('broadcastVersion(nextActive)')
-const iStopOld = control.indexOf('await stopSlot(oldSlot)')
+const iObserve = control.indexOf('startObserve(target.id, info.version, oldSlot)')
+const iObserveFn = control.indexOf('function startObserve(')
+const iStopAfterObserve = control.indexOf('await stopSlot(oldSlot)', iObserveFn)
 ok(iPre >= 0 && iFreeze > iPre, '顺序①预热在冻结之前')
 ok(iFreeze > 0 && iReload > iFreeze && iActivate > iReload, '顺序②冻结/排空 → 重读状态 → 激活')
 ok(iActivate > 0 && iSave > iActivate, '顺序③激活后才落盘 active.json')
 ok(iSave > 0 && iNginx > iSave, '顺序④先落盘切换意图，再切 nginx')
 ok(iNginx > 0 && iBroadcast > iNginx, '顺序⑤nginx 生效后广播 SSE')
-ok(iBroadcast > 0 && iStopOld > iBroadcast, '顺序⑥切换完成才停旧槽')
+ok(iBroadcast > 0 && iObserve > iBroadcast, '顺序⑥转接切与推送版本变更后才开观察窗口')
+ok(iObserveFn > 0 && iStopAfterObserve > iObserveFn && iStopAfterObserve > iObserve,
+  '顺序⑦观察通过后旧槽才停机保留（观察期内旧槽不停机、可立即切回）')
+ok(/观察窗口正常结束[\s\S]{0,240}await stopSlot\(oldSlot\)/.test(control),
+  '旧槽停机保留挂在观察窗口正常结束分支，而非转接完成分支')
 ok(/unfreezeSlot\(prev\)/.test(control), '切换失败路径会解冻旧槽')
 ok(/PRIVHUB_DRAIN_TIMEOUT/.test(control), '旧槽写请求排不空时取消切换（不带着在途写切流）')
 ok(/PRIVHUB_SLOT_STUCK/.test(control), '强杀后确认进程真的结束（否则端口假释放）')

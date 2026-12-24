@@ -113,8 +113,10 @@ export const StoragePanel = {
       /* 缺陷 3.2：明文迁移备份清单（GET /storage/backups）。null = 未取到，不猜。 */
       plainBackups: null,
       plainBackupsBusy: false,
-      /* 2026-12-10：全明文总开关生效值，打开时隐藏"迁移为密文"入口。 */
+      /* 蓝图 bp-gen.md:31-45：全库明文总开关生效值（管理控制台显式切换，二次确认+审计）。 */
       plainAll: false,
+      plainAllBusy: false,
+      plainAllLocked: false,
     }
   },
   computed: {
@@ -292,6 +294,7 @@ export const StoragePanel = {
       /* 2026-12-10：全明文总开关生效值（后端 effective.plainAll）。打开时隐藏
        * 「一键迁移为密文」按钮与"待迁移"催促文案——后端也会 410 兜底拒绝。 */
       this.plainAll = !!(s.ok && s.data && s.data.effective && s.data.effective.plainAll === true)
+      this.plainAllLocked = !!(s.ok && s.data && s.data.effective && s.data.effective.plainAllLockedByEnv === true)
       this.loading = false
     },
     /** 切换「用户文件明文落盘」。如实提交、如实回读，失败就还原勾选。 */
@@ -315,6 +318,26 @@ export const StoragePanel = {
       this.plainLib = typeof applied === 'boolean' ? applied : want
       this.plainSaving = true
       adminToast('已保存：用户文件将' + (this.plainLib ? '明文' : '加密') + '落盘（重启后生效）', 'ok')
+    },
+    /** 蓝图 bp-gen.md:31-45：全库明文总开关，仅系统管理员、须二次确认、写审计、两槽共享。 */
+    async togglePlainAll(ev) {
+      const want = !!(ev && ev.target && ev.target.checked)
+      if (!window.confirm(want
+        ? '确认打开「全库明文总开关」？\n切换后新写入的用户文件、系统数据与账本一律明文落盘；此操作会写审计，两槽共享。'
+        : '确认关闭「全库明文总开关」（回到混合态）？\n关闭后新写入的用户文件仍明文、系统数据与账本恢复加密；已解明的存量不变。')) {
+        if (ev && ev.target) ev.target.checked = !want
+        return
+      }
+      this.plainAllBusy = true
+      const r = await vsend('/privhub/api/settings/plain-all', { enabled: want, confirm: true })
+      this.plainAllBusy = false
+      if (!r.ok) {
+        adminToast(r.error || '切换失败', 'error')
+        if (ev && ev.target) ev.target.checked = !want
+        return
+      }
+      this.plainAll = !!r.data.plainAll
+      adminToast(r.data.message || '已切换', 'ok')
     },
     /** 探测候选路径：挂载前先看容量，避免挂一个错的盘。 */
     async doProbe() {
@@ -565,11 +588,23 @@ export const StoragePanel = {
             </div>
             <div v-if="plainSaving" class="ad-dim" style="margin-top:6px;color:var(--admin-warn, var(--warn))">已保存，重启后生效</div>
 
+              <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--admin-border)">
+                <div style="font-weight:600;margin-bottom:6px">全库明文总开关</div>
+                <label class="st-switch">
+                  <input type="checkbox" :checked="plainAll" :disabled="plainAllBusy || plainAllLocked" @change="togglePlainAll($event)" />
+                  <span>{{ plainAll ? '全库明文态（已打开）' : '混合态（默认关）' }}</span>
+                </label>
+                <div class="ad-dim" style="margin-top:6px;line-height:1.7">
+                  切换须二次确认并写审计，状态随系统数据根两槽共享；本期不提供主动加密，不产生新密文。
+                  <span v-if="plainAllLocked">（当前由环境变量 PRIVHUB_PLAIN_ALL 锁定，管理控制台不可切换）</span>
+                </div>
+              </div>
+
               <details class="st-details" style="margin-top:12px">
                 <summary>三类数据分别是什么形态？</summary>
                 <div class="st-details-body">
                   <div>· <strong>用户文件</strong>（上传的文档/图片）：受上面开关控制。</div>
-                  <div v-if="!plainAll">· <strong>系统数据</strong>（账号、审计、会话、密钥）：目标形态为加密，当前仍有 {{ (plainFiles && plainFiles.total) || 0 }} 个明文文件待迁移（见下方清单）。</div>
+                  <div v-if="!plainAll">· <strong>系统数据</strong>（账号、审计、会话、密钥）：本期两态口径下系统数据保持加密，当前仍有 {{ (plainFiles && plainFiles.total) || 0 }} 个明文文件待迁移（见下方清单）。</div>
                   <div v-else>· <strong>系统数据</strong>（账号、审计、会话、密钥）：全明文模式已开启，不再迁移为密文。</div>
                   <div>· <strong>历史密文</strong>（老库遗留）：读取时自动解密；搬迁后按当前模式落盘。</div>
                 </div>
@@ -583,7 +618,7 @@ export const StoragePanel = {
                   <div v-if="!plainFiles.encryptionEnabled" class="ad-dim">加密未启用，无需迁移。</div>
                   <template v-else>
                     <div v-if="plainFiles.total > 0" class="ad-dim" style="margin-bottom:8px">
-                      目标形态为加密，当前仍有 <strong>{{ plainFiles.total }}</strong> 个明文文件待迁移。（全明文模式已忽略本提示）
+                      本期两态口径下系统数据保持加密，当前仍有 <strong>{{ plainFiles.total }}</strong> 个明文文件待迁移。（全明文模式已忽略本提示）
                     </div>
                     <div v-else class="ad-dim">系统数据已全部加密 ✅</div>
                     <div v-if="plainFiles.files && plainFiles.files.length" style="margin:8px 0;line-height:1.8">
@@ -592,10 +627,9 @@ export const StoragePanel = {
                         <span class="ad-chip">{{ kindLabel(f.kind) }}</span>
                       </div>
                     </div>
-                    <div class="ad-actions" style="margin-top:8px" v-if="!plainAll && plainFiles.total > 0">
-                      <button class="ad-btn ad-btn-primary ad-btn-sm" :disabled="plainFilesBusy" @click="migratePlain">
-                        {{ plainFilesBusy ? '迁移中…' : '一键迁移为密文' }}
-                      </button>
+                    <!-- 蓝图 bp-gen.md:41：两态下均不提供主动加密、不产生新密文；后端 /storage/migrate 一律 410。 -->
+                    <div class="ad-dim" style="margin-top:8px" v-if="!plainAll && plainFiles.total > 0">
+                      本期不提供「一键迁移为密文」，不产生新密文。
                     </div>
                     <div v-if="plainResults && plainResults.length" style="margin-top:8px;line-height:1.7">
                       <div style="font-weight:600;margin-bottom:4px">迁移结果</div>

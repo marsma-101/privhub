@@ -211,8 +211,10 @@ export class StorageService extends Service {
   /** 密钥加载单飞 Promise（并发首触发只执行一次，避免并发写同一密钥文件）。 */
   private keyPromise: Promise<Buffer> | null = null
   private readonly enabled: boolean
-  /** 全明文总开关（默认关；env PRIVHUB_PLAIN_ALL 覆盖）。 */
-  private readonly plainAll: boolean
+  /** 全明文总开关（默认关；env PRIVHUB_PLAIN_ALL 覆盖；管理控制台可显式切换）。 */
+  private plainAll: boolean
+  /** env 是否显式指定；指定时以 env 为准，管理控制台不得覆盖。 */
+  private readonly plainAllEnvOverride: boolean
   private readonly keyFile: string
   private readonly auditMagic: Buffer
   /** 文件库根（明文前缀的基准目录；绝对路径，无尾分隔符）。 */
@@ -225,6 +227,8 @@ export class StorageService extends Service {
     this.enabled = config.enabled
     /* env 覆盖与 plainFileLib 同口径：1/true/yes 打开，0/false/no 关闭，不设听 Config（默认关）。 */
     const plainAllEnv = (process.env.PRIVHUB_PLAIN_ALL || '').toLowerCase()
+    this.plainAllEnvOverride = ['1', 'true', 'yes'].includes(plainAllEnv)
+      || ['0', 'false', 'no'].includes(plainAllEnv)
     this.plainAll = ['1', 'true', 'yes'].includes(plainAllEnv) ? true
       : ['0', 'false', 'no'].includes(plainAllEnv) ? false
         : config.plainAll === true
@@ -249,6 +253,28 @@ export class StorageService extends Service {
 
   /** 全明文总开关是否生效（svc-audit/admin/settings 读取；默认关）。 */
   get plaintextAll(): boolean { return this.plainAll }
+
+  /** env 是否显式锁定了总开关（锁定时管理控制台不可覆盖）。 */
+  get plainAllLockedByEnv(): boolean { return this.plainAllEnvOverride }
+
+  /** 管理控制台显式切换总开关：返回是否生效（env 覆盖时拒绝）。 */
+  setPlainAll(value: boolean): boolean {
+    if (this.plainAllEnvOverride) return false
+    this.plainAll = value === true
+    return true
+  }
+
+  /** 从系统数据根的 settings.json 回读总开关（蓝绿两槽共享同一数据根）。 */
+  async syncPlainAllFromSettings(): Promise<void> {
+    if (this.plainAllEnvOverride) return
+    try {
+      const text = await this.readText(join(dataRootDir, 'data', 'settings.json'))
+      const parsed = JSON.parse(text) as { plainAll?: unknown }
+      if (typeof parsed.plainAll === 'boolean') this.plainAll = parsed.plainAll
+    } catch {
+      /* 首次启动 settings.json 尚不存在或不可读：保持默认关，不猜测。 */
+    }
+  }
 
   /**
    * 该绝对路径是否落在「文件库明文前缀」内 —— 决定「要不要为它加密」。
@@ -1466,6 +1492,8 @@ export function apply(ctx: Context, config: Config): void {
    * `data/logs/privhub-YYYY-MM-DD.log` 里，就必须走 console。 */
   // 启动即确保密钥就绪（密钥缺失尽早暴露，而非首个请求时）
   void svc.ensureKey().catch((e) => console.error('[storage] 密钥初始化失败: ' + msgOf(e)))
+  /* 蓝图 bp-gen.md:36：总开关两槽共享（随系统数据根），新槽/重启从 settings.json 回读生效值。 */
+  void svc.syncPlainAllFromSettings().catch((e) => console.warn('[storage] 回读全明文总开关失败：' + msgOf(e)))
 
   /* ── 2026-11-24 C 项家族合并：存储运维三兄弟随本插件装配 ──
    * ① ctx.volumes（原 privhub-svc-volumes）：**必须在本 apply 内立刻建** ——

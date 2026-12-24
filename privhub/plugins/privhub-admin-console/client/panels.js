@@ -623,6 +623,7 @@ const BackupPanel = {
       /* 备份恢复（P1-6）：快照列表 + 恢复操作。恢复是**覆盖写**，不可撤销 ——
        * 必须二次确认（第一道说明影响范围，第二道要求逐字输入关键词）。 */
       snapshots: [], snapLoading: false, snapError: '', restoring: '',
+      reconciling: false,
     }
   },
   computed: {
@@ -739,13 +740,35 @@ const BackupPanel = {
       this.restoring = commit
       const r = await send('/privhub/api/backup/restore', {
         method: 'POST',
-        body: JSON.stringify({ point: commit, project: s.project || '*' }),
+        body: JSON.stringify({ point: commit, project: s.project || '*', confirm: true }),
       })
       this.restoring = ''
       if (!r.ok) { adminToast(r.error || '恢复失败', 'error'); return }
       adminToast('已从快照 ' + commit.slice(0, 8) + ' 恢复完成', 'ok')
       await this.load()
       await this.loadSnapshots()
+      if (r.data && r.data.reconcileRequired) {
+        adminToast('恢复完成，维护态已生效：用户写操作已隔离，须强制对账通过后才解除', 'warn')
+      }
+    },
+    /** 恢复后强制对账（bp-ops.md:155）：差异归零即解除维护态；有差异须逐条确认。 */
+    async reconcileMaintenance() {
+      if (this.reconciling) return
+      const ok = await confirmAction({
+        title: '强制对账并解除维护态',
+        message: '将跑一次全库对账（盘与索引比对）。三类差异归零或逐条确认后才解除维护态。',
+        confirmText: '开始对账',
+      })
+      if (!ok) return
+      this.reconciling = true
+      const r = await send('/privhub/api/backup/reconcile-confirm', { method: 'POST', body: JSON.stringify({ confirm: true }) })
+      this.reconciling = false
+      if (!r.ok) {
+        adminToast(r.error || '对账解除失败', 'error')
+        return
+      }
+      adminToast('强制对账通过，维护态已解除', 'ok')
+      await this.load()
     },
   },
   mounted() { void this.load(); void this.loadSnapshots() },
@@ -768,6 +791,13 @@ const BackupPanel = {
           <div v-if="lastResult" class="ad-dim" style="margin-top:8px">{{ lastResult }}</div>
           <div v-if="status && !status.gitAvailable" class="ad-warn-block">
             未检测到 git，自动备份已停用。请在服务器安装 git 并确保它在 PATH 中，然后重启服务。
+          </div>
+          <div v-if="status && status.maintenance && status.maintenance.active" class="ad-warn-block" data-maintenance-banner>
+            <b>维护态生效中</b>：恢复期间已隔离用户写操作（仅登录与状态查询可用）。
+            恢复后须强制对账通过才解除维护态。
+            <button class="ad-btn ad-btn-sm" style="margin-left:8px" :disabled="reconciling" @click="reconcileMaintenance">
+              {{ reconciling ? '对账中…' : '强制对账并解除维护态' }}
+            </button>
           </div>
         </div>
         <div class="ad-hint-block">

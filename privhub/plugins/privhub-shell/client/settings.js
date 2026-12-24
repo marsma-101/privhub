@@ -25,8 +25,8 @@ const SettingsPanel = {
       plainStorage: false,
       /* G16 · 系统设置（管理员页签）：回收站 / 备份策略。 */
       trashRetentionDays: 30,
-      backupKeepCount: 7,
-      backupIntervalMin: 60,
+      backupKeepCount: 30,
+      backupIntervalMin: 1440,
       systemSaved: false,
       storageSaved: false,
       saved: false,
@@ -77,8 +77,8 @@ const SettingsPanel = {
           this.plainStorage = r.settings.plainStorage === true
           /* G16 · 系统设置回显。 */
           this.trashRetentionDays = Number(r.settings.trashRetentionDays) || 30
-          this.backupKeepCount = Number(r.settings.backupKeepCount) || 7
-          this.backupIntervalMin = Number(r.settings.backupIntervalMin) || 60
+          this.backupKeepCount = Number(r.settings.backupKeepCount) || 30
+          this.backupIntervalMin = Number(r.settings.backupIntervalMin) || 1440
           // 后端设置的默认主题若与本地不同，以本地（用户选择优先）为准
         }
       } catch { /* 读取失败用默认值 */ }

@@ -50,7 +50,7 @@ const UpdatePanel = {
       form: {
         enabled: true,
         source: 'http',
-        manifestUrl: '',
+        url: '',
         remote: '',
         branch: 'main',
         subdir: 'privhub',
@@ -203,7 +203,7 @@ const UpdatePanel = {
       if (!cfg || !cfg.exists) return
       this.form.enabled = cfg.enabled !== false
       this.form.source = cfg.source || 'http'
-      this.form.manifestUrl = cfg.manifestUrl || ''
+      this.form.url = cfg.url || cfg.manifestUrl || ''
       this.form.remote = cfg.remote || ''
       this.form.branch = cfg.branch || 'main'
       this.form.subdir = cfg.subdir || ''
@@ -226,7 +226,10 @@ const UpdatePanel = {
       this.busy = 'save'
       try {
         const body = { ...this.form }
-        if (body.source !== 'http') body.manifestUrl = this.form.manifestUrl || ''
+        /* 蓝图 type=http|repo|dir 与既有 source 一一映射，一次保存写回 config/update.json。 */
+        body.type = body.source === 'git' ? 'repo' : body.source
+        if (body.source === 'git') body.repository = this.form.remote || ''
+        body.url = this.form.url || ''
         const r = await api('/privhub/api/update/config', { method: 'POST', body: JSON.stringify(body) })
         if (!r || !r.ok) { this.say((r && r.error) || '保存失败', 'error'); return }
         this.say('更新源已保存，守护进程已按新配置重启', 'ok')
@@ -380,7 +383,7 @@ const UpdatePanel = {
               <div :style="label">更新源</div>
               <div style="font-size:13px">{{ config.source ? (sourceLabel(config.source) + '（' + config.source + '）') : '未配置' }}</div>
               <div style="font-size:11px;color:var(--muted);word-break:break-all">
-                {{ config.source === 'http' ? (config.manifestUrl || '未填清单地址')
+                {{ config.source === 'http' ? (config.url || config.manifestUrl || '未填清单地址')
                    : (config.source === 'dir' ? (config.path || '未填目录')
                    : (config.remote || '未填仓库')) }}
               </div>
@@ -493,8 +496,8 @@ const UpdatePanel = {
               </select>
             </div>
             <div v-if="form.source === 'http'">
-              <label :style="label">清单地址 manifestUrl</label>
-              <input v-model.trim="form.manifestUrl" :style="input" placeholder="https://…/latest.json">
+              <label :style="label">清单地址 url</label>
+              <input v-model.trim="form.url" :style="input" placeholder="https://…/latest.json">
             </div>
             <div v-if="form.source === 'dir'">
               <label :style="label">共享目录 path</label>
@@ -508,6 +511,10 @@ const UpdatePanel = {
               <div>
                 <label :style="label">分支 branch</label>
                 <input v-model.trim="form.branch" :style="input" placeholder="main">
+              </div>
+              <div>
+                <label :style="label">标签前缀 tagPrefix（可选）</label>
+                <input v-model.trim="form.tagPrefix" :style="input" placeholder="v">
               </div>
               <div>
                 <label :style="label">应用子目录 subdir</label>

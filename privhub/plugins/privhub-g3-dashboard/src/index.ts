@@ -496,6 +496,47 @@ export function apply(ctx: Context): void {
       })
     }
 
+    /* P1-06：五项精确口径（bp-fe.md §3.6）。?project= 指定当前项目时按该项目算，
+     * 否则按全部可见项目聚合；数据源不可用时返回 null（前台显示「—」，不以 0 冒充）。 */
+    const projectParam = String(new URL(req.url ?? '/', 'http://x').searchParams.get('project') ?? '').trim()
+    const metricProjects = projectParam ? (all.includes(projectParam) && !ph!.isPersonalDir?.(projectParam) ? [projectParam] : []) : all
+    let fileCount: number | null = null
+    let storageBytes: number | null = null
+    if (fileindex?.api && typeof fileindex.api.stats === 'function') {
+      try {
+        fileCount = 0; storageBytes = 0
+        for (const p of metricProjects) {
+          const r = await fileindex.api.stats({ project_id: p })
+          if (r && r.ok && r.value) { fileCount += r.value.count; storageBytes += r.value.bytes || 0 }
+        }
+      } catch { fileCount = null; storageBytes = null }
+    }
+    const scopedRows = projectParam ? rows.filter((r) => r.project_id === projectParam) : rows.filter((r) => metricProjects.includes(r.project_id))
+    const notArchived = scopedRows.filter((r) => String(r.status) !== 'archived')
+    const doneCards = notArchived.filter((r) => r.status === 'done').length
+    const completionRate = notArchived.length > 0 ? Math.round((doneCards / notArchived.length) * 100) : (canTasks ? 0 : null)
+    const ledger = (ctx as any).reflect?.get?.('ledger', false) ?? (ctx as any).ledger
+    const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0); dayStart.setMilliseconds(0)
+    const dayEnd = new Date(dayStart.getTime() + 86400000)
+    const OPS = new Set(['upload', 'delete', 'restore', 'rename', 'save', 'move', 'card:create', 'card:update', 'card:move', 'card:review', 'card:delete'])
+    let todayOps: number | null = null
+    let failedChains: number | null = null
+    if (ledger && typeof ledger.query === 'function') {
+      try {
+        const entries = await ledger.query({ from: dayStart.getTime(), to: dayEnd.getTime(), limit: 100000 })
+        todayOps = entries.filter((e: any) => OPS.has(String(e.action ?? '').replace(/^audit:/, ''))
+          && (!projectParam || String(e.target ?? '').includes(projectParam))).length
+      } catch { todayOps = null }
+    }
+    if (ledger && typeof ledger.stats === 'function') {
+      try { failedChains = (await ledger.stats()).jobs?.failed ?? null } catch { failedChains = null }
+    }
+    const t0 = dayStart.getTime()
+    const overdueCards = notArchived.filter((r) => r.status !== 'done' && typeof r.due_date === 'number' && r.due_date < t0).length
+    const blockerAlerts = (failedChains === null && overdueCards === 0)
+      ? null
+      : { overdueCards, failedChains, total: overdueCards + (failedChains ?? 0) }
+
     json(res, 200, {
       ok: true,
       ...result,
@@ -504,6 +545,19 @@ export function apply(ctx: Context): void {
       tasksDisabled: !canTasks,
       mine: { total: mine, open: mineOpen, project: mineProject, tasks: myTasks, partial: tasksPartial },
       personal,
+      fiveMetrics: {
+        fileCount, storageBytes, completionRate, todayOps,
+        blockerAlerts,
+        scope: projectParam || 'visible',
+        refreshSeconds: 30,
+        definitions: {
+          fileCount: '当前项目状态「正常」的索引条目数（不含回收站中/悬空/孤儿，不含个人空间）',
+          storageBytes: '上述条目大小之和（索引聚合计数，不整库重扫）',
+          completionRate: '已完成/全部未归档卡片数，四舍五入整数百分比',
+          todayOps: '当日已收口操作条数（本地时区自然日，不含查询与系统自检）',
+          blockerAlerts: '逾期卡片数 + 失败任务链数，任一≥1 显示告警',
+        },
+      },
     })
   }, 'g3-dashboard-overview')
 }

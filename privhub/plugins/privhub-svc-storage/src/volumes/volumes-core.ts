@@ -42,8 +42,31 @@
  * @module privhub-svc-fileindex/volumes-core
  */
 
-/** 卷的角色：决定写入优先级与是否参与分层搬移。 */
+/** 卷的角色：决定写入优先级与是否参与分层搬移（存量兼容值）。 */
 export type VolumeRole = 'hot' | 'cold' | 'any'
+
+/**
+ * 蓝图 bp-3D.md:22-35：角色为**独立标记集合**，不是单选枚举。
+ * hot + owner 可共存；hot + backup、owner + backup 互斥。
+ */
+export type VolumeRoleFlag = 'hot' | 'owner' | 'backup'
+
+export function validateVolumeRoles(flags: readonly string[]): string | null {
+  const allowed: VolumeRoleFlag[] = ['hot', 'owner', 'backup']
+  const bad = flags.filter((f) => !allowed.includes(f as VolumeRoleFlag))
+  if (bad.length) return '角色标记只能是 hot / owner / backup，收到非法值：' + bad.join(', ')
+  if (flags.includes('hot') && flags.includes('backup')) return '角色互斥：hot 与 backup 不可同时标记'
+  if (flags.includes('owner') && flags.includes('backup')) return '角色互斥：owner 与 backup 不可同时标记'
+  return null
+}
+
+/** 读取卷的独立角色标记（兼容旧版 role/purpose 字段）。 */
+export function volumeRoles(v: { role?: string; purpose?: string; roles?: readonly string[] } | null | undefined): VolumeRoleFlag[] {
+  if (!v) return []
+  if (Array.isArray(v.roles)) return [...new Set(v.roles.filter((f): f is VolumeRoleFlag => f === 'hot' || f === 'owner' || f === 'backup'))]
+  if (v.purpose === 'backup') return ['backup']
+  return v.role === 'hot' ? ['hot'] : []
+}
 
 /**
  * 卷的用途标记（2026-12-10 三层卷模型）。
@@ -80,8 +103,10 @@ export interface VolumeRecord {
    * 本地：`D:\privhub-store`；网络：`\\192.168.1.10\share\privhub`。
    */
   root: string
-  /** 角色。 */
+  /** 角色（存量兼容单选值；新卷以 roles 独立标记为准）。 */
   role: VolumeRole
+  /** 角色独立标记集合（蓝图 bp-3D.md:28）。 */
+  roles?: VolumeRoleFlag[]
   /**
    * 写入水位（百分比，1~99）。剩余空间低于此值时**不再往这个卷写新文件**。
    *
@@ -255,11 +280,17 @@ export function normalizeVolume(raw: unknown): VolumeRecord | null {
   const hw = Number(o.highWatermark)
   const highWatermark = Number.isFinite(hw) ? Math.max(1, Math.min(99, Math.round(hw))) : 10
 
+  const roles = Array.isArray(o.roles)
+    ? [...new Set(o.roles.filter((f): f is VolumeRoleFlag => f === 'hot' || f === 'owner' || f === 'backup'))]
+    : null
+  const safeRoles = roles && !validateVolumeRoles(roles) ? roles : null
+
   return {
     id,
     label,
     root,
     role,
+    ...(safeRoles ? { roles: safeRoles } : {}),
     highWatermark,
     enabled: o.enabled !== false,
     ...(o.layout === 'tiered' || o.layout === 'flat'
@@ -286,8 +317,10 @@ export function layoutOf(v: { layout?: string } | null | undefined): VolumeLayou
  * 卷是否「备份专用」。备份专用卷不参与分层写入（既不作下沉目标，也不接收写入）。
  * 只认显式 `purpose === 'backup'`，缺省/非法值一律 false（存量卷照旧参与分层）。
  */
-export function isBackupVolume(v: { purpose?: string } | null | undefined): boolean {
-  return !!v && v.purpose === 'backup'
+export function isBackupVolume(v: { purpose?: string; roles?: readonly string[] } | null | undefined): boolean {
+  if (!v) return false
+  if (v.purpose === 'backup') return true
+  return Array.isArray(v.roles) && v.roles.includes('backup')
 }
 
 /**

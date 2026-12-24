@@ -355,8 +355,9 @@ let controlServer = null
 let updaterChild = null
 
 /* 观察窗口由稳定层（控制层）持有：其存续不依赖任何发布槽的进程状态。
- * 蓝图十之二功能三§4 / 四章§21 —— 切槽后旧槽会被 stopSlot，宿主在槽内的 watchdog
- * 会随之消失，自动回退就成了空壳。这里把 watchdog 放进常驻控制层。 */
+ * 蓝图 bp-ops.md:92-104 第 6/7 步 —— 观察期内旧槽仍在运行、是可立即切回的回退目标，
+ * 不得在观察期内停掉旧槽；只有观察通过后旧槽才「停机保留」。
+ * 这里把 watchdog 放进常驻控制层，使其在槽进程崩溃时也能执行回退。 */
 const OBSERVE_WINDOW_MS = 10 * 60 * 1000
 const OBSERVE_POLL_MS = 5_000
 const OBSERVE_FAIL_STREAK = 3
@@ -1452,14 +1453,16 @@ async function performSwitch({ releaseArg, version, slotId, reason, observe = fa
       broadcastVersion(nextActive)
       log(`切换完成：${prev ? prev.version + '（' + prev.slot + '）→ ' : ''}${info.version}（${target.id}），原因：${reason}`)
 
-      if (prev) {
-        const oldSlot = slotById(prev.slot)
-        /* 等旧槽真正停下再返回：否则下一次切换可能与后台停止过程竞争同一端口/进程。 */
-        await stopSlot(oldSlot).catch((e) => log(`警告：旧槽 ${prev.slot} 停止失败（已冻结，不影响新槽）：${e.message}`))
+      /* 蓝图 bp-ops.md:92-104 唯一权威序列：
+       * ⑤转接切与推送版本变更 → ⑥观察窗口（稳定层持有、旧槽仍在运行作为可立即切回的回退目标，
+       * 观察期内不得停机）→ ⑦观察通过后旧槽停机保留（进程停止、部署目录与现场留存）。
+       * 手动 switch / rollback 不自动观察，按旧逻辑转接后即停机保留。 */
+      const oldSlot = prev ? slotById(prev.slot) : null
+      if (observe) {
+        startObserve(target.id, info.version, oldSlot)
+      } else if (oldSlot) {
+        await stopSlot(oldSlot).catch((e) => log(`警告：旧槽 ${prev.slot} 停机保留失败（已冻结，不影响新槽）：${e.message}`))
       }
-      /* 更新类切换（经 update.mjs → /control/switch）启动稳定层观察窗口；
-       * 手动 switch / rollback 不自动观察，避免介入管理员的显式操作。 */
-      if (observe) startObserve(target.id, info.version)
       return {
         ok: true,
         version: info.version,
@@ -1503,12 +1506,12 @@ function cancelObserve() {
 }
 
 /**
- * 切槽成功后启动观察窗口（稳定层持有，旧槽停机不影响它）。
- * 蓝图十之二功能三§4 / 四章§21：从转接完成起算，默认 10 分钟；
- * 连续 OBSERVE_FAIL_STREAK 次健康检查失败 → 由稳定层直接执行回退并记账；
- * 正常结束或回退完成后才收尾。整个窗口内旧槽作为回退目标保持可切回能力。
+ * 切槽转接完成后启动观察窗口（稳定层持有，不依赖任何发布槽进程状态）。
+ * 蓝图 bp-ops.md:92-104 第 6/7 步：从转接完成起算默认十分钟，观察期内旧槽仍在运行、
+ * 是可立即切回的回退目标，不得停机；连续 OBSERVE_FAIL_STREAK 次健康检查失败 →
+ * 稳定层直接把转接切回原槽并记回滚；观察通过后旧槽才停机保留（进程停止、现场留存）。
  */
-function startObserve(targetSlot, expectedVersion) {
+function startObserve(targetSlot, expectedVersion, oldSlot = null) {
   cancelObserve()
   const st = {
     targetSlot,
@@ -1520,13 +1523,17 @@ function startObserve(targetSlot, expectedVersion) {
     timer: null,
   }
   observeState = st
-  log(`观察窗口开始：slot=${targetSlot} version=${expectedVersion} 期限=${OBSERVE_WINDOW_MS}ms（稳定层持有）`)
+  log(`观察窗口开始：slot=${targetSlot} version=${expectedVersion} 期限=${OBSERVE_WINDOW_MS}ms（稳定层持有，旧槽仍在运行）`)
   const tick = async () => {
     if (observeState !== st || busy) return
     if (Date.now() >= st.deadline) {
       st.finished = 'ok'
       cancelObserve()
       log(`观察窗口正常结束：slot=${targetSlot} version=${expectedVersion}`)
+      if (oldSlot) {
+        /* 第 7 步：观察通过后旧槽停机保留（目录与现场留存，下次部署重新拉起）。 */
+        await stopSlot(oldSlot).catch((e) => log(`警告：旧槽 ${oldSlot.slot} 停机保留失败：${e.message}`))
+      }
       return
     }
     const h = await healthCheck(slotById(targetSlot).port, 1500)
@@ -1825,7 +1832,7 @@ async function handleControlRequest(req, res) {
     if (path === '/control/update/config') {
       if (req.method !== 'POST') return jsonReply(res, 405, { ok: false, error: 'method not allowed' })
       const body = await readJsonBody(req)
-      return jsonReply(res, 200, { ok: true, config: saveUpdateConfig(body) })
+      return jsonReply(res, 200, { ok: true, config: await saveUpdateConfig(body) })
     }
     if (path === '/control/update/rollback') {
       if (req.method !== 'POST') return jsonReply(res, 405, { ok: false, error: 'method not allowed' })
@@ -1966,7 +1973,12 @@ function updateConfigSummary() {
     exists: existsSync(UPDATE_CONF),
     enabled: conf.enabled !== false,
     source: conf.source || 'git',
-    manifestUrl: maskUrl(conf.manifestUrl),
+    type: conf.type || (conf.source === 'git' ? 'repo' : (conf.source || 'git')),
+    repository: maskUrl(conf.repository || conf.remote),
+    tagPrefix: conf.tagPrefix || '',
+    /* bp-ops.md §十之二功能四：HTTP 清单源规范字段 url；manifestUrl 仅为旧配置兼容别名。 */
+    url: maskUrl(conf.url || conf.manifestUrl),
+    manifestUrl: maskUrl(conf.manifestUrl || conf.url),
     remote: maskUrl(conf.remote),
     branch: conf.branch || 'main',
     subdir: conf.subdir || '',
@@ -2116,25 +2128,83 @@ function startUpdateRollback() {
 }
 
 const UPDATE_CONFIG_KEYS = new Set([
-  'enabled', 'source', 'remote', 'branch', 'subdir', 'path', 'manifestUrl',
+  'enabled', 'type', 'source', 'repository', 'tagPrefix', 'credentials',
+  'remote', 'branch', 'subdir', 'path', 'url', 'manifestUrl',
   'autoApply', 'intervalMinutes', 'keepReleases', 'requireNewer', 'allowUnverified',
 ])
 
-function saveUpdateConfig(body) {
+/** 蓝图 bp-ops.md §十之二功能四：三源统一 type=http|repo|dir；repo 用 repository+tagPrefix。
+ *  保存前必须做连通性校验（可达/可访问/可读），不通过不保存为可用源。 */
+async function verifyUpdateSource(conf) {
+  const type = conf.type || (conf.source === 'git' ? 'repo' : conf.source)
+  if (type === 'http') {
+    const manifestUrl = String(conf.url || conf.manifestUrl || '')
+    if (!manifestUrl) throw httpError(400, 'HTTP 清单源缺少 url', 'PRIVHUB_BAD_UPDATE_CONFIG')
+    try {
+      const u = new URL(manifestUrl)
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('protocol')
+    } catch {
+      throw httpError(400, 'url 必须是 http(s) 地址', 'PRIVHUB_BAD_UPDATE_CONFIG')
+    }
+    try {
+      const res = await fetch(manifestUrl, { signal: AbortSignal.timeout(8000) })
+      if (!res.ok) throw new Error('HTTP ' + res.status)
+      const text = await res.text()
+      JSON.parse(text)
+    } catch (e) {
+      throw httpError(400, `HTTP 清单源连通性校验失败（不保存）：${e.message}`, 'PRIVHUB_UPDATE_SOURCE_UNREACHABLE')
+    }
+    return
+  }
+  if (type === 'repo') {
+    const remote = String(conf.repository || conf.remote || '').trim()
+    if (!remote) throw httpError(400, '代码仓库源缺少 repository', 'PRIVHUB_BAD_UPDATE_CONFIG')
+    try {
+      await execFileAsync('git', ['ls-remote', remote], { timeout: 10000 })
+    } catch (e) {
+      throw httpError(400, `代码仓库源连通性校验失败（不保存）：${e.message}`, 'PRIVHUB_UPDATE_SOURCE_UNREACHABLE')
+    }
+    return
+  }
+  if (type === 'dir') {
+    const p = String(conf.path || '').trim()
+    if (!p || !existsSync(p)) throw httpError(400, '共享目录源 path 不存在（不保存）', 'PRIVHUB_UPDATE_SOURCE_UNREACHABLE')
+    try {
+      const items = readdirSync(p)
+      if (!Array.isArray(items)) throw new Error('不可读')
+    } catch (e) {
+      throw httpError(400, `共享目录源连通性校验失败（不保存）：${e.message}`, 'PRIVHUB_UPDATE_SOURCE_UNREACHABLE')
+    }
+    return
+  }
+  throw httpError(400, 'type 只支持 http / repo / dir', 'PRIVHUB_BAD_UPDATE_CONFIG')
+}
+
+async function saveUpdateConfig(body) {
   const src = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
   const conf = {}
   for (const key of UPDATE_CONFIG_KEYS) {
     if (Object.prototype.hasOwnProperty.call(src, key)) conf[key] = src[key]
   }
+  /* 蓝图字段 ↔ 现有运行字段映射：一份配置、同一份真相，不双轨并行。 */
+  if (conf.type !== undefined) {
+    const t = String(conf.type)
+    if (!['http', 'repo', 'dir'].includes(t)) throw httpError(400, 'type 只支持 http / repo / dir', 'PRIVHUB_BAD_UPDATE_CONFIG')
+    conf.source = t === 'repo' ? 'git' : t
+  }
+  if (conf.repository !== undefined) conf.remote = conf.repository
   if (conf.source !== undefined && !['git', 'dir', 'http'].includes(String(conf.source))) {
     throw httpError(400, 'source 只支持 git / dir / http', 'PRIVHUB_BAD_UPDATE_CONFIG')
   }
-  if (conf.manifestUrl) {
+  /* 蓝图字段统一为 url；旧 manifestUrl 仅在输入侧兼容读取，写回 config/update.json 不留双轨。 */
+  if (conf.url === undefined && conf.manifestUrl !== undefined) conf.url = conf.manifestUrl
+  delete conf.manifestUrl
+  if (conf.url) {
     try {
-      const u = new URL(String(conf.manifestUrl))
+      const u = new URL(String(conf.url))
       if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('protocol')
     } catch {
-      throw httpError(400, 'manifestUrl 必须是 http(s) 地址', 'PRIVHUB_BAD_UPDATE_CONFIG')
+      throw httpError(400, 'url 必须是 http(s) 地址', 'PRIVHUB_BAD_UPDATE_CONFIG')
     }
   }
   for (const key of ['intervalMinutes', 'keepReleases']) {
@@ -2144,6 +2214,7 @@ function saveUpdateConfig(body) {
       conf[key] = n
     }
   }
+  await verifyUpdateSource(conf)
   ensureDir(CONFIG_DIR)
   const tmp = UPDATE_CONF + '.tmp'
   writeFileSync(tmp, JSON.stringify(conf, null, 2) + '\n', 'utf8')
@@ -2151,7 +2222,7 @@ function saveUpdateConfig(body) {
   /* 配置改变后重启守护：否则它仍按启动时的旧源检查。 */
   stopUpdater()
   setTimeout(() => { try { startUpdater() } catch (e) { log(`重启更新守护失败：${e.message}`) } }, 200)
-  log(`更新源配置已写入：${UPDATE_CONF}（source=${conf.source || '未指定'}）`)
+  log(`更新源配置已写入：${UPDATE_CONF}（source=${conf.source || '未指定'}, type=${conf.type || '未指定'}）`)
   return updateConfigSummary()
 }
 

@@ -173,7 +173,9 @@ export function build() {
     const c2 = await POST('/privhub/api/taskboard/cards', { token: admin, body: { project: PROJECT, title: '给智能体的任务B' } })
     const card2 = c2.json.card.id
     await PATCH('/privhub/api/taskboard/cards', { token: admin, body: { project: PROJECT, id: card2, assignee: '_roster_human2' } })
-    await POST('/privhub/api/taskboard/cards/move', { token: admin, body: { project: PROJECT, id: card2, toColumnId: 'col_done', order: 0 } })
+    for (const col of ['col_doing', 'col_review', 'col_done']) {
+      await POST('/privhub/api/taskboard/cards/move', { token: admin, body: { project: PROJECT, id: card2, toColumnId: col, order: 0 } })
+    }
 
     const r = await GET('/privhub/api/roster?project=' + encodeURIComponent(PROJECT), { token: admin })
     ok(r.json && r.json.ok, '读项目名册失败：' + r.text.slice(0, 120))

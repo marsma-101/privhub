@@ -43,7 +43,7 @@ import {
 import {
   STORE_FILE, STORE_VERSION, MAX_ENTRIES, MAX_ALIASES,
   normalizePath, nameOf, dirOf, extOf, joinVirtual, isDirectChild,
-  newFileId, newPhysicalName, PHYSICAL_ID_RE,
+  newFileId, newPhysicalName, newPhysicalNameWithId, PHYSICAL_ID_RE,
   normalizeStore, toListItem, compareListItems,
   findSameName, suggestName, pushAlias,
   type FileEntry, type FileIndexStore, type ListItem,
@@ -821,6 +821,10 @@ export class FileIndexService extends Service {
     const nm = nameOf(vp)
     const now = Date.now()
     const source = opts.source ?? 'pool'
+    /* 3A §二两阶段契约：阶段一在这里领候选物理名，同时把同一发号源的雪花 ID
+     * 暂存在 candidate_snowflake 上（不占水位、不产生正式全局编号）；阶段二
+     * I3.register 登记成功时把这枚编号正式生效为 snowflake_id 并原子推进水位。 */
+    const alloc = opts.physicalId === undefined && source === 'pool' ? newPhysicalNameWithId() : null
     const e: FileEntry = {
       id: newFileId(),
       project: opts.project,
@@ -830,7 +834,8 @@ export class FileIndexService extends Service {
       isDir: false,
       size: opts.size ?? 0,
       mtime: opts.mtime ?? now,
-      physicalId: opts.physicalId === undefined ? (source === 'pool' ? newPhysicalName() : null) : opts.physicalId,
+      physicalId: opts.physicalId === undefined ? (alloc ? alloc.physicalName : null) : opts.physicalId,
+      ...(alloc ? { candidate_snowflake: alloc.snowflakeId } : {}),
       source,
       /* 只有真的落在某个卷上才写这个字段。默认卷留空 —— 这样单卷部署的索引
        * 与改造前**字节级一致**，不会因为升级多出一堆 `volumeId: null`。 */

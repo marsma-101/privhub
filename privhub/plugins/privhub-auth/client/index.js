@@ -27,7 +27,9 @@ const AuthView = {
           AUTH.token = r.token; AUTH.user = r.user
           localStorage.setItem('privhub_token', r.token)
         } else {
-          if (this.password.length < 6) { this.err = '密码至少6位'; return }
+          if (this.password.length < 8 || this.password.length > 64 || !/[A-Za-z]/.test(this.password) || !/[0-9]/.test(this.password)) {
+            this.err = '密码需 8~64 位，且至少包含字母与数字'; return
+          }
           if (!this.displayName.trim()) { this.err = '请填写真实姓名（用于创建你的文件夹）'; return }
           const r = await api('/privhub/api/register', { method: 'POST', body: JSON.stringify({ username: this.username, password: this.password, displayName: this.displayName }) })
           if (!r.ok) { this.err = r.error || '注册失败'; return }
@@ -53,14 +55,8 @@ const AuthView = {
         <div class="field"><label>密码</label><input v-model="password" type="password" @keyup.enter="submit" placeholder="请输入密码" /></div>
         <button class="btn btn-primary" :disabled="busy" @click="submit">{{ busy ? '提交中…' : (mode === 'login' ? '登 录' : '注 册') }}</button>
         <div class="auth-err">{{ err }}</div>
-        <div class="auth-switch">
-          <template v-if="mode === 'login'">
-            没有账号？<a @click="mode='register'; err=''">申请注册</a>
-          </template>
-          <template v-else>
-            已有账号？<a @click="mode='login'; err=''">返回登录</a>
-          </template>
-        </div>
+        <!-- 蓝图 bp-be.md:43：本期不开放自助注册，登录页不提供注册入口，账号由管理员新建。 -->
+        <div class="auth-switch">账号由管理员新建，如需开通请联系管理员。</div>
         <!-- JT-19：匿名面最小可发现信息。
              外部集成方常拿到密钥却联不通（不知请求头与前缀），这里给一句指路。
              2026-12-13（小白实测 P1）：网关当前版本未开放，此前只写「具体开放时间以系统内公告为准」，

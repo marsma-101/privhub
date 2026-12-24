@@ -151,6 +151,70 @@ async function unitTests() {
     okc(!!alert && /jobOpen 失败/.test(alert[2] || ''),
       'G20：jobOpen 失败写 g20:job-open-failed 告警（不留孤儿，实测 ' + JSON.stringify(alert?.[1] ?? null) + '）')
   }
+
+  /* --- 阿测①（2026-12-23）：3 处其它账本调用点 jobClose 失败不得空吞 --- */
+  // 场景5：J2 privhub-files FileService.jobClose 失败 → 告警
+  {
+    const calls = []
+    const ledger = {
+      entry: async (e) => { calls.push(['entry', e.action, e.detail]); return {} },
+      jobClose: async () => { throw new Error('注入：J2 jobClose 失败') },
+    }
+    const ctx = { reflect: { get: (k) => (k === 'ledger' ? ledger : undefined) } }
+    const { FileService } = await import('../plugins/privhub-files/src/index.ts')
+    const svc = new FileService(ctx)
+    await svc.jobClose('J-J2-A', 'done')
+    const alert = calls.find((c) => c[0] === 'entry' && c[1] === 'g1:job-close-failed')
+    okc(!!alert && /g1:jobClose 失败/.test(alert[2] || ''),
+      'J2：jobClose 失败写 g1:job-close-failed 告警（不空吞，实测 ' + JSON.stringify(alert?.[1] ?? null) + '）')
+  }
+
+  // 场景6：G1 privhub-files-explorer-v3 G1Orchestrator.jobClose 失败 → 告警
+  {
+    const calls = []
+    const ledger = {
+      entry: async (e) => { calls.push(['entry', e.action, e.detail]); return {} },
+      jobClose: async () => { throw new Error('注入：G1 jobClose 失败') },
+    }
+    const { G1Orchestrator } = await import('../plugins/privhub-files-explorer-v3/src/index.ts')
+    const orch = new G1Orchestrator({}, undefined, undefined, ledger, undefined)
+    await orch.jobClose('J-G1-A', 'done')
+    const alert = calls.find((c) => c[0] === 'entry' && c[1] === 'g1:job-close-failed')
+    okc(!!alert && /g1:jobClose 失败/.test(alert[2] || ''),
+      'G1：jobClose 失败写 g1:job-close-failed 告警（不空吞，实测 ' + JSON.stringify(alert?.[1] ?? null) + '）')
+  }
+
+  // 场景7：G8 privhub-git-backup runBackup 正常/异常两条收口路径 jobClose 失败 → 告警
+  {
+    const savedFiles = process.env.PRIVHUB_DATA_FILES
+    process.env.PRIVHUB_DATA_FILES = join(TESTROOT, 'g8files')
+    mkdirSync(process.env.PRIVHUB_DATA_FILES, { recursive: true })
+    const { runBackup } = await import('../plugins/privhub-git-backup/src/orchestrator.ts')
+    /* 恢复 env：B 段会重建 TESTROOT 并起隔离服务，不能继承 g8files 这个一次性目录。 */
+    if (savedFiles === undefined) delete process.env.PRIVHUB_DATA_FILES
+    else process.env.PRIVHUB_DATA_FILES = savedFiles
+    for (const mode of ['done', 'failed']) {
+      const calls = []
+      const ledger = {
+        entry: async (e) => { calls.push(['entry', e.action, e.detail]); return {} },
+        jobOpen: async () => 'J-G8-' + mode,
+        jobAtom: async () => {},
+        jobClose: async () => { throw new Error('注入：G8 jobClose 失败') },
+      }
+      const services = {
+        ledger,
+        storage: { readText: async () => { throw new Error('无设置文件') } },
+        backup: mode === 'done'
+          ? { snapshot: async () => ({ id: 'SNAP-1', project: '*' }), list: async () => [] }
+          : { snapshot: async () => { throw new Error('注入：备份失败') }, list: async () => [] },
+      }
+      const ctx = { reflect: { get: (k) => services[k] ?? undefined }, logger: { error: () => {}, warn: () => {} } }
+      await runBackup(ctx, { actor: 'cc', source: 'manual' })
+      const alert = calls.find((c) => c[0] === 'entry' && c[1] === 'g8:job-close-failed')
+      okc(!!alert && /g8:jobClose 失败/.test(alert[2] || ''),
+        'G8（' + mode + '）：jobClose 失败写 g8:job-close-failed 告警（不空吞，实测 ' + JSON.stringify(alert?.[1] ?? null) + '）')
+    }
+  }
 }
 
 /* ==================== B. HTTP 端到端（真实 I4 数据路径） ==================== */
@@ -238,8 +302,11 @@ async function main() {
 
   // 5. drain 复验：僵尸归零（stale 从 expectStale 降 0），新鲜任务不受影响
   const d2 = await GET('/privhub/api/status/drain', { token: admin })
-  okc(d2.json?.stale === 0 && d2.json?.pending === expectFresh,
-    'drain：收口后 stale=0、新鲜 pending 仍=' + expectFresh + '（实测 stale=' + d2.json?.stale + ' pending=' + d2.json?.pending + '）')
+  const jobsAfter = await GET('/privhub/api/status/jobs?limit=200', { token: admin })
+  const freshAfter = (jobsAfter.json?.jobs || []).filter((j) => j.status === 'running' && now - Number(j.openedAt) <= DAY)
+  okc(d2.json?.stale === 0 && d2.json?.pending === freshAfter.length
+    && freshAfter.length >= expectFresh && freshAfter.some((j) => j.jobId === 'J-FRESH-RUN'),
+    'drain：收口后 stale=0、新鲜 pending 仍≥' + expectFresh + ' 且与实时 running 一致（实测 stale=' + d2.json?.stale + ' pending=' + d2.json?.pending + '）')
 
   // 6. 非超管 403
   const anonClose = await POST('/privhub/api/status/close', { body: { job_id: 'J-ZOMBIE-OLD' } })

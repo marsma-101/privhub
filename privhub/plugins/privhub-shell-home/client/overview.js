@@ -32,8 +32,9 @@ const BUCKETS = [
   { id: 'done', label: '已完成' },
 ]
 
-/** 卡点口径：界面上必须明说，否则「3 个卡点」是个没人能复核的数字。 */
-const BLOCKER_HINT = '卡点 = 逾期未完成的任务 + 超出 WIP 上限的在制品 + 计划里标记为受阻的条目'
+/* 卡点口径（bp-fe.md §3.6 P1-06）：界面上必须明说，否则「3 个卡点」是个没人能复核的数字。
+ * 本期精确口径 = 逾期卡片数 + 失败任务链数；旧口径含 WIP 上限与计划受阻条目，已按蓝图收敛。 */
+const BLOCKER_HINT = '卡点 = 逾期未完成卡片数 + 失败任务链数'
 
 /** 项目卡片排序口径（下拉里逐项写明，控件必须反映当前选中态）。 */
 const SORTS = [
@@ -62,6 +63,15 @@ function sinceText(ts) {
   if (days < 30) return days + ' 天前更新'
   return dayText(ts) + ' 更新'
 }
+
+/* P1-06 事件触发防抖刷新：当前客户端总线只承载浏览器内产生的文件/看板侧变更事件
+ * （服务端 eventBus 的 task:changed / file:changed 未桥接到浏览器，见「我判不了的」）。
+ * 这些事件到达后在 300ms 防抖窗内合并为一次 load()，前台可见才发请求，
+ * 刷新时保留上一帧 ov 数值不闪空白。 */
+const REFRESH_EVENTS = [
+  'file:uploaded', 'file:saved', 'md:changed', 'trash:changed',
+  'files:refresh', 'upload:done', 'g1:transform:settled',
+]
 
 const Overview = {
   name: 'home-overview',
@@ -185,6 +195,17 @@ const Overview = {
       this._findTimer = setTimeout(() => { this.load() }, 300)
     },
 
+    /** 事件到达后 300ms 防抖合并刷新（前台可见才发请求，避免连续上传/保存打爆总览接口）。 */
+    scheduleEventRefresh() {
+      if (typeof document !== 'undefined' && document.hidden) return
+      if (this._eventTimer) clearTimeout(this._eventTimer)
+      this._eventTimer = setTimeout(() => {
+        this._eventTimer = null
+        if (typeof document !== 'undefined' && document.hidden) return
+        if (!this.loading) void this.load()
+      }, 300)
+    },
+
     /** 整卡可点 → 进项目（落地页由骨架的 PROJECT_LANDING 决定：项目看板优先）。 */
     openProject(p) {
       if (!p) return
@@ -243,16 +264,30 @@ const Overview = {
   },
   async mounted() {
     await this.load()
-    /* 本组件随「切到总览视图」挂载、离开即卸载，所以每次进来都是一次新快照 ——
-     * 不挂全局事件监听：客户端总线上并没有服务端的 task:changed（那是 eventBus 的域事件），
-     * 订一个永远不来的事件只会留下看着像生效、其实不刷新的死代码。
-     * 只留一个分钟级计时器让「N 天前更新 / 还有几天到期」自己走字，卸载即清。 */
+    /* 本组件随「切到总览视图」挂载、离开即卸载。
+     * 分钟级计时器让「N 天前更新 / 还有几天到期」自己走字，卸载即清。 */
     this._timer = setInterval(() => { this.now = Date.now() }, 60000)
+    /* P1-06：进入取一次 + 30 秒前台周期刷新（仅前台可见时发请求；后台标签页不刷）。 */
+    this._refreshTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
+      if (!this.loading) void this.load()
+    }, 30000)
+    /* P1-06：项目内文件/看板变更事件到达后防抖刷新（仅订阅真实存在的客户端总线事件）。 */
+    const bus = window.PrivHub && window.PrivHub.bus
+    if (bus && typeof bus.on === 'function') {
+      this._offEvents = REFRESH_EVENTS.map((ev) => bus.on(ev, () => this.scheduleEventRefresh()))
+    }
   },
   beforeUnmount() {
     if (this._timer) clearInterval(this._timer)
+    if (this._refreshTimer) clearInterval(this._refreshTimer)
     /* 防抖计时器也要清：离开视图后它还会发一次请求并写已卸载组件的状态。 */
+    if (this._eventTimer) clearTimeout(this._eventTimer)
     if (this._findTimer) clearTimeout(this._findTimer)
+    if (Array.isArray(this._offEvents)) {
+      for (const off of this._offEvents) { try { if (typeof off === 'function') off() } catch {} }
+      this._offEvents = []
+    }
   },
   template: `
     <section class="ov-root">

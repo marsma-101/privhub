@@ -7,12 +7,13 @@
  *   GET    /privhub/api/lock?project=&path=        查询锁状态（读权限）
  *   POST   /privhub/api/lock { project, path, ttlMs? }   申请独占编辑锁（写权限；被占 → 409 + 占用人）
  *   POST   /privhub/api/lock/renew { project, path }     心跳续期（仅持有人）
- *   DELETE /privhub/api/lock?project=&path=&force=1      释放锁（持有人；admin 可 force 强解）
+ *   DELETE /privhub/api/lock?project=&path=         释放锁（仅持有人，不提供强制解锁）
  *   GET    /privhub/api/lock/stats                 锁表统计（仅 admin）
  *
  * 权限：申请/续期/释放要求该文件「可编辑」（ctx.acl 的 edit 动作；未命中规则即放行）。
+ * 蓝图 bp-be.md:64-77 / bp-fe.md:190-207：不提供强制抢占与管理员强解；
  * 为什么不用 admin-acl 的 GUARD_PATHS 守卫：本组路由的 DELETE 走 query 传参，
- * 且释放语义需要区分「持有人」与「admin 强解」，这两点 guard 都不表达，故在此显式校验。
+ * 且释放语义需显式判持有人，guard 不表达，故在此显式校验。
  *
  * @module privhub-files-lock
  */
@@ -23,9 +24,9 @@ import { json, readBody } from '../../privhub-core/src/index'
 export const name = 'privhub-files-lock'
 export const inject = ['privhub', 'acl', 'lock', 'cap']
 
-/** 冲突文案：对应用户诉求「有人正在修改，请稍后重试」。 */
+/** 冲突文案：蓝图 bp-fe.md:201「该文件正在由他人修改」+ 只读查看/稍后重试语义。 */
 function busyMessage(holder: string): string {
-  return '文件正被 ' + holder + ' 修改，请稍后重试'
+  return '文件正被 ' + holder + ' 修改（该文件正在由他人修改，可只读查看或稍后重试；不提供强制抢占）'
 }
 
 export function apply(ctx: Context): void {
@@ -57,10 +58,9 @@ export function apply(ctx: Context): void {
         json(res, 200, { ok: true, ...ctx.lock.status(project, path) })
         return
       }
-      // DELETE：释放（持有人，或 admin force 强解）
-      const canForce = ctx.cap.can(u, 'admin.lock', 'write')
-      if (force && !canForce) return json(res, 403, { ok: false, error: '仅管理员可强制解锁' })
-      const released = ctx.lock.release(u.username, project, path, { force: force && canForce })
+      // DELETE：仅持有人释放（蓝图 bp-be.md:70 不提供强制抢占/管理员强解）
+      if (force) return json(res, 400, { ok: false, error: '不提供强制解锁（编辑锁无强制抢占）' })
+      const released = ctx.lock.release(u.username, project, path)
       json(res, 200, { ok: true, released })
       return
     }

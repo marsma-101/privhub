@@ -153,21 +153,23 @@ export class I3IndexApi {
   allocName(opts: {
     date?: string; ext?: string; isEncrypted?: boolean
     diskExists?: (name: string) => boolean
-  } = {}): ApiResult<{ physicalName: string; candidate: number; date: string }> {
+  } = {}): ApiResult<{ physicalName: string; candidate: number; date: string; snowflake_id: string }> {
     const date = opts.date && /^\d{8}$/.test(opts.date) ? opts.date : dayStamp()
     const ext = String(opts.ext ?? '').replace(/^\.+/, '')
     const used = new Set(this.bridge.bridgeAll().map((e) => e.physical_name ?? e.physicalId ?? '').filter(Boolean))
     /* 理论上雪花 ID 不撞号，重试只为兜住「磁盘上有手工造的同名文件」这类外部占用。
      * 4096 次远超合理冲突量；一旦触顶说明调用方磁盘检查有系统性问题，明确报错。 */
     for (let attempt = 0; attempt < 0x1000; attempt++) {
-      const candidate = candidateFromSnowflake(this.snowflake.next(), date)
+      const snowflake_id = this.snowflake.next()
+      const candidate = candidateFromSnowflake(snowflake_id, date)
       /* 撞槽守卫（与 newPhysicalName 共用）：同毫秒 seq 相差 25 的倍数会产生同一候选，
        * 只靠已登记集合 / 磁盘检查挡不住「尚未登记」的并发领名。 */
       if (!claimSlot(candidate, date)) continue
       const name = formatPhysicalName(date, candidate, ext, opts.isEncrypted === true)
       if (used.has(name)) continue
       if (opts.diskExists?.(name)) continue
-      return ok({ physicalName: name, candidate, date })
+      /* 3A §二阶段一：返回同源雪花 ID，由阶段二 register 凭它正式生效，不二次发号。 */
+      return ok({ physicalName: name, candidate, date, snowflake_id })
     }
     return fail('E_NO_NAME', '连续 4096 次领名均冲突（雪花 ID 不重复，请检查磁盘占用回调）')
   }
@@ -194,6 +196,8 @@ export class I3IndexApi {
     project_id: string
     logical_path: string
     actor?: string
+    /** 阶段一 allocName 领出的同源雪花 ID；给出则不再另发一枚，登记成功即正式生效。 */
+    snowflake_id?: string
   }): ApiResult<{ snowflake_id: string }> {
     const p = String(input.project_id ?? '').trim()
     const md5 = String(input.md5 ?? '').trim()
@@ -204,7 +208,6 @@ export class I3IndexApi {
       && (e.physical_name ?? e.physicalId) === input.physical_name && !e.trashed)
     if (dup?.snowflake_id) return ok({ snowflake_id: dup.snowflake_id })
 
-    const sf = this.snowflake.next()
     const now = Date.now()
     const ext = String(input.file_ext ?? input.original_name.split('.').pop() ?? '').replace(/^\.+/, '')
     const physicalId = physicalIdOf(input.physical_name)
@@ -221,6 +224,9 @@ export class I3IndexApi {
     const placeholder = physicalId === '' ? undefined : this.bridge.bridgeAll().find((e) => !e.isDir && !e.snowflake_id && !e.md5
       && e.project === p && !e.trashed && e.physicalId === physicalId
       && /^M(\.[^/]*)?$/.test(e.virtualPath))
+    /* 3A §二阶段二：这枚编号取自阶段一同源发号（占位行 candidate_snowflake 或
+     * allocName 返回的 snowflake_id），登记成功才正式生效；无候选时才新发号。 */
+    const sf = input.snowflake_id || (placeholder as { candidate_snowflake?: string } | undefined)?.candidate_snowflake || this.snowflake.next()
     if (placeholder) {
       this.bridge.bridgeMutate(placeholder.id, (x) => {
         /* id 归一成 `F`<雪花>（与新建行同口径），`get('F'+sf)` / `find()` 两条查法
@@ -237,6 +243,7 @@ export class I3IndexApi {
         x.physical_path = input.physical_path
         x.volumeId = input.volume_id
         x.snowflake_id = sf
+        delete x.candidate_snowflake
         x.md5 = md5
         x.status = 'normal' as FileStatus
         x.at = now

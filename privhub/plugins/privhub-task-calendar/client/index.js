@@ -235,7 +235,7 @@ const TaskCalendarView = {
      * 断线语义（ARCH-20261204-02 §3 / 蓝图 A18）三必做：
      *   ① error 监听必写：收到即 `es.close()`，禁止 EventSource 原生无限重连；
      *   ② 收到 error 先探一次 `/privhub/api/me`（走全局 api()，401 自动登出 + 提示）：
-     *      会话有效 → 指数退避重连（5s → 15s → 60s 封顶）；401/未登录 → 停流，
+     *      会话有效 → 退避重连（1s → 4s → 10s → 30s 封顶，成功即重置）；401/未登录 → 停流，
      *      注册一次性 `auth:login` 监听，重登录后重开流；
      *   ③ 任何重连成功（onopen）后强制重拉 `/calendar/dues` 快照对账 ——
      *      断线期间错过的增量由快照覆盖，**不依赖增量流保最终一致**。
@@ -297,7 +297,7 @@ const TaskCalendarView = {
     },
     /* §3 ① / ②：SSE 错误状态机。
      * 顺序：立即关掉当前连接（停原生重连）→ 探一次 me 判会话 →
-     *   会话有效：按 5s/15s/60s 退避重连；会话失效：停流并挂一次性 auth:login。 */
+     *   会话有效：按 1s/4s/10s/30s 退避重连（上限 30s，成功即重置）；会话失效：停流并挂一次性 auth:login。 */
     async onStreamError(project, token) {
       /* 只处理「当前这一轮」的错误：已切项目/已关流 ⇒ 丢弃（避免旧连接的 error 把新流关掉）。 */
       if (this._projectToken !== token) return
@@ -335,8 +335,8 @@ const TaskCalendarView = {
         }
         /* 网络错误（会话仍在）：落到下面的退避重连。 */
       }
-      /* 会话有效 → 指数退避重连：5s → 15s → 60s 封顶。 */
-      const steps = [5000, 15000, 60000]
+      /* 蓝图 bp-fe.md:264：会话有效 → 1s/4s/10s/30s 逐步拉长、上限 30s、成功即重置。 */
+      const steps = [1000, 4000, 10000, 30000]
       const wait = this._reconnectWait || steps[0]
       this._reconnectWait = steps[Math.min(this._streamFails + 1, steps.length - 1)] || steps[steps.length - 1]
       this._streamFails = (this._streamFails || 0) + 1
@@ -378,60 +378,8 @@ const TaskCalendarView = {
     goToday() { this.cursor = startOfDay(Date.now()) },
     openDay(ms) { this.cursor = startOfDay(ms); this.mode = 'day' },
 
-    /* ---------- 拖动改期（仍回写 G4 接口） ---------- */
-    onDragStart(card, ev) {
-      this.dragId = card.id
-      if (ev && ev.dataTransfer) {
-        ev.dataTransfer.effectAllowed = 'move'
-        try { ev.dataTransfer.setData('text/plain', card.id) } catch { /* 某些浏览器限制 */ }
-      }
-    },
-    onDragEnd() { this.dragId = ''; this.dragOver = '' },
-    onDragOver(key) { if (this.dragId) this.dragOver = key },
-    async dropOn(key) {
-      const id = this.dragId
-      this.dragId = ''
-      this.dragOver = ''
-      if (!id) return
-      const ms = key === 'undated' ? null : dayKeyToMs(key)
-      const card = this.cards.find((c) => c.id === id)
-      if (!card) return
-      const cur = card.dueDate ? startOfDay(card.dueDate) : null
-      if (cur === ms) return
-      await this.patchDate(card, ms)
-    },
-    async patchDate(card, ms) {
-      this.busy = true
-      try {
-        const r = await api('/privhub/api/taskboard/cards', {
-          method: 'PATCH',
-          body: JSON.stringify({ project: this.project, id: card.id, dueDate: ms }),
-        })
-        if (!r || !r.ok) { toast((r && r.error) || '改期失败', 'error'); return }
-        /* 写成功后立刻本地更新；服务端缓存再由 I5 事件同步（幂等）。 */
-        const i = this.cards.findIndex((c) => c.id === card.id)
-        if (ms === null && i >= 0) this.cards.splice(i, 1)
-        else if (i >= 0) this.cards.splice(i, 1, Object.assign({}, card, { dueDate: ms }))
-        toast(ms ? '已改到 ' + fmtDayLabel(ms) : '已移出排期')
-      } finally { this.busy = false }
-    },
-    async clearDate(card) { await this.patchDate(card, null) },
-
-    /* ---------- 新建 / 选中 ---------- */
-    newTask(dayMs) {
-      if (!this.project) return
-      const when = dayMs ? fmtDayLabel(startOfDay(dayMs)) : '未排期'
-      nav.askInput('新建任务（' + when + '）：', '', async (title) => {
-        const t = String(title || '').trim()
-        if (!t) return
-        const r = await api('/privhub/api/taskboard/cards', {
-          method: 'POST',
-          body: JSON.stringify({ project: this.project, title: t, dueDate: dayMs ? startOfDay(dayMs) : null }),
-        })
-        if (!r || !r.ok) { toast((r && r.error) || '新建失败', 'error'); return }
-        toast('已新建任务，日历将自动更新')
-      })
-    },
+    /* 蓝图 bp-fe.md:251-268：日历无独立日程数据、看板→日历单向联动；
+     * 不提供拖动改期、日历内新建/删除/移出排期，点投影只定位到看板卡片。 */
     select(card) { this.selected = this.selected && this.selected.id === card.id ? null : card },
     openBoard() { nav.setActiveView('taskboard') },
   },
@@ -466,17 +414,16 @@ const TaskCalendarView = {
         <div v-if="mode === 'month'" class="cal-month">
           <div class="cal-wd" v-for="w in weekdays" :key="w">{{ w }}</div>
           <div v-for="cell in monthCells" :key="cell.key" class="cal-cell"
-               :class="{ out: !cell.inMonth, today: cell.today, over: dragOver === cell.key }"
-               @dragover.prevent="onDragOver(cell.key)" @dragleave="dragOver = ''" @drop.prevent="dropOn(cell.key)">
+               :class="{ out: !cell.inMonth, today: cell.today }">
             <div class="cal-cell-head">
               <span class="cal-daynum" @click="openDay(cell.ms)">{{ cell.day }}</span>
-              <button class="cal-add" title="当天新建任务" @click.stop="newTask(cell.ms)">＋</button>
+              
             </div>
             <div class="cal-chips">
               <div v-for="c in cell.tasks.slice(0, 3)" :key="c.id" class="cal-chip"
                    :class="{ done: isDone(c), sel: selected && selected.id === c.id }"
                    :style="{ borderLeftColor: pri(c.priority).color }"
-                   draggable="true" @dragstart="onDragStart(c, $event)" @dragend="onDragEnd" @click="select(c)">
+                   @click="select(c)">
                 <span class="cal-chip-t">{{ c.title }}</span>
               </div>
               <div v-if="cell.tasks.length > 3" class="cal-more" @click="openDay(cell.ms)">还有 {{ cell.tasks.length - 3 }} 项</div>
@@ -487,17 +434,16 @@ const TaskCalendarView = {
         <!-- ===== 周视图 ===== -->
         <div v-else-if="mode === 'week'" class="cal-week">
           <div v-for="cell in weekCells" :key="cell.key" class="cal-wcol"
-               :class="{ today: cell.today, over: dragOver === cell.key }"
-               @dragover.prevent="onDragOver(cell.key)" @dragleave="dragOver = ''" @drop.prevent="dropOn(cell.key)">
+               :class="{ today: cell.today }">
             <div class="cal-wcol-head">
               <span class="cal-daynum" @click="openDay(cell.ms)">{{ cell.day }}</span>
-              <button class="cal-add" title="当天新建任务" @click.stop="newTask(cell.ms)">＋</button>
+              
             </div>
             <div class="cal-chips">
               <div v-for="c in cell.tasks" :key="c.id" class="cal-chip"
                    :class="{ done: isDone(c), sel: selected && selected.id === c.id }"
                    :style="{ borderLeftColor: pri(c.priority).color }"
-                   draggable="true" @dragstart="onDragStart(c, $event)" @dragend="onDragEnd" @click="select(c)">
+                   @click="select(c)">
                 <span class="cal-chip-t">{{ c.title }}</span>
                 <span class="cal-chip-a" v-if="c.assignee">{{ c.assignee }}</span>
               </div>
@@ -508,11 +454,11 @@ const TaskCalendarView = {
 
         <!-- ===== 日视图 ===== -->
         <div v-else class="cal-day">
-          <div class="cal-daylist" @dragover.prevent="onDragOver(cursorKey)" @dragleave="dragOver = ''" @drop.prevent="dropOn(cursorKey)">
-            <div v-if="!dayTasks.length" class="cal-none">这一天没有任务。按右上「＋ 新任务」加一个。</div>
+          <div class="cal-daylist">
+            <div v-if="!dayTasks.length" class="cal-none">这一天没有到期任务（在任务看板设置截止日）。</div>
             <div v-for="c in dayTasks" :key="c.id" class="cal-row"
                  :class="{ done: isDone(c), sel: selected && selected.id === c.id }"
-                 draggable="true" @dragstart="onDragStart(c, $event)" @dragend="onDragEnd" @click="select(c)">
+                 @click="select(c)">
               <span class="cal-dot" :style="{ background: pri(c.priority).color }"></span>
               <span class="cal-row-t">{{ c.title }}</span>
               <span class="cal-badge">{{ colTitle(c.columnId) }}</span>
@@ -523,14 +469,13 @@ const TaskCalendarView = {
         </div>
 
         <!-- ===== 未排期 ===== -->
-        <div class="cal-undated" :class="{ over: dragOver === 'undated' }"
-             @dragover.prevent="onDragOver('undated')" @dragleave="dragOver = ''" @drop.prevent="dropOn('undated')">
-          <span class="cal-undated-h">未排期（拖动到此可清除截止日期）</span>
+        <div class="cal-undated">
+          <span class="cal-undated-h">未排期（无截止日的看板卡片）</span>
           <div class="cal-chips">
             <div v-for="c in undated" :key="c.id" class="cal-chip"
                  :class="{ done: isDone(c), sel: selected && selected.id === c.id }"
                  :style="{ borderLeftColor: pri(c.priority).color }"
-                 draggable="true" @dragstart="onDragStart(c, $event)" @dragend="onDragEnd" @click="select(c)">
+                 @click="select(c)">
               <span class="cal-chip-t">{{ c.title }}</span>
             </div>
             <div v-if="!undated.length" class="cal-none">（都已排期）</div>
@@ -552,7 +497,6 @@ const TaskCalendarView = {
           </div>
           <div v-if="selected.desc" class="cal-desc">{{ selected.desc }}</div>
           <div class="cal-detail-actions">
-            <button class="cal-btn" v-if="selected.dueDate" @click="clearDate(selected)">移出排期</button>
             <button class="cal-btn" @click="openBoard">在任务看板中打开</button>
           </div>
         </div>
@@ -560,7 +504,7 @@ const TaskCalendarView = {
 
       <!-- 页脚钉在滚动视口之外（.cal-wrap 底部），内容再长也不随滚动消失 -->
       <div v-if="project && !error" class="cal-foot">
-        任务截止日来自任务看板：改期即时同步，无需手动刷新。
+        任务截止日来自任务看板（看板 → 日历单向投影）；改期请到任务看板操作。
       </div>
     </div>
   `,

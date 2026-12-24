@@ -123,6 +123,24 @@ export interface Candidate {
   size: number
   /** 扫不出来时的原因（如读头失败），有值则仅作提示，不影响其它类判定。 */
   note?: string
+  /** 老库只读盘点的回收站登记口径（3-C §7.2 / §6.2）：仅额外老库根 .trash 内文件带此字段。 */
+  trash?: {
+    /** 固定「回收站中」。 */
+    status: '回收站中'
+    /** 归属项目（按 6.4 从 .trash 下顶层目录推导）。 */
+    project: string
+    /** 原地址（相对老库根的回收站前路径）。 */
+    originalPath: string
+    /** 软删时间（缺失时按盘点时间起算并告警）。 */
+    deletedAt: number
+    /** 剩余保留天数（默认 30，按 ttlMs 计算）。 */
+    remainingDays: number
+    /** 缺失删除时间时的告警。 */
+    warning?: string
+  }
+  /** 回收站中条目不参与项目空间哈希去重、不二次移入回收站。 */
+  noDedup?: boolean
+  noRetrash?: boolean
 }
 
 export interface ScanCounts {
@@ -282,8 +300,9 @@ export async function scanCandidates(ctx: Context, extraRoots?: readonly string[
   }
 
   let sinceYield = 0
-  /** 扫一个目录（递归）。depth 用于判 nested-path；池根第一层是平层，更深是 tiered。 */
-  const walk = async (dir: string, root: string, poolRoot: string | null, depth: number, allowTrash: boolean): Promise<void> => {
+  /** 扫一个目录（递归）。depth 用于判 nested-path；池根第一层是平层，更深是 tiered。
+   *  trashBase 非 null 表示当前正处于「额外老库根 .trash」内，按 3-C §7.2 登记回收站口径。 */
+  const walk = async (dir: string, root: string, poolRoot: string | null, depth: number, allowTrash: boolean, trashBase: string | null = null): Promise<void> => {
     let ents
     try {
       ents = await fsReaddir(dir, { withFileTypes: true })
@@ -294,13 +313,14 @@ export async function scanCandidates(ctx: Context, extraRoots?: readonly string[
       if (ent.name.startsWith('.')) {
         /* 额外老库根的 .trash 纳入扫描（蓝图 3-C §6.2：回收站文件也在迁移范围）；
          * 系统库根自身的 .trash 跳过，避免把本系统已入回收站的条目当孤儿重复收编。 */
-        if (!(ent.name === '.trash' && allowTrash)) continue
+        if (!(ent.name === '.trash' && allowTrash && trashBase === null)) continue
       }
       if (ent.name === '.library-view') continue
       const abs = join(dir, ent.name)
       if (ent.isSymbolicLink()) continue // 不跟随链接，防止扫出卷根
       if (ent.isDirectory()) {
-        await walk(abs, root, poolRoot, depth + 1, allowTrash)
+        await walk(abs, root, poolRoot, depth + 1, allowTrash,
+          trashBase ?? (ent.name === '.trash' && allowTrash ? abs : null))
         continue
       }
       if (!ent.isFile()) continue
@@ -332,14 +352,37 @@ export async function scanCandidates(ctx: Context, extraRoots?: readonly string[
       /* 类 3：非平层路径。池内只有第一层（depth=0）算平层；tiered 子目录、项目子目录算非平层。 */
       if (depth > 0) c.classes.push('nested-path')
 
+      let deletedAt = 0
       try {
         const st = await fsStat(abs)
         c.size = st.size
+        deletedAt = st.mtimeMs
       } catch (e) {
         c.note = c.note ?? ('取文件大小失败：' + msgOf(e))
       }
 
-      if (c.classes.length > 0) {
+      /* 3-C §7.2 回收站登记口径：额外老库根 .trash 内的文件按 6.4 推导归属、
+       * 状态登记「回收站中」、保留原地址与剩余天数；不参与哈希去重、不二次移入回收站。 */
+      if (trashBase !== null) {
+        const rel = relative(trashBase, abs).replace(/\\/g, '/')
+        const parts = rel.split('/')
+        const project = parts.length > 1 ? parts[0] : ''
+        const retentionDays = 30
+        const at = deletedAt > 0 ? deletedAt : report.startedAt
+        const remainingDays = Math.max(0, Math.ceil(retentionDays - (Date.now() - at) / 86400000))
+        c.trash = {
+          status: '回收站中',
+          project,
+          originalPath: project ? rel.slice(project.length + 1) : rel,
+          deletedAt: at,
+          remainingDays,
+          ...(deletedAt === 0 ? { warning: '缺失删除时间，按盘点时间起算' } : {}),
+        }
+        c.noDedup = true
+        c.noRetrash = true
+      }
+
+      if (c.classes.length > 0 || c.trash) {
         report.candidates.push(c)
         if (c.classes.includes('legacy-unindexed')) report.counts.legacyUnindexed++
         if (c.classes.includes('encrypted')) report.counts.encrypted++

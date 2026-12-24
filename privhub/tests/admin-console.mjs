@@ -461,8 +461,10 @@ const model = routes.navModel()
  * more（低频，收起后可展开）。查条目要同时覆盖两处，否则会漏掉低频项。 */
 const itemOf = (k) => model.flatMap((g) => [...(g.items || []), ...(g.more || [])]).find((i) => i.key === k)
 ok(itemOf('access/users').available === true, '声明了 admin 视图 → 用户管理条目可用')
-ok(itemOf('access/acl').available === true, '声明了 acl 视图 → ACL 条目可用')
-ok(itemOf('ops/audit').available === true, '声明了 audit 视图 → 审计条目可用')
+ok(itemOf('access/acl') === undefined, '蓝图 §六：目录级 ACL 属后续开放，主导航隐藏')
+ok(itemOf('ops/audit') === undefined, '蓝图 §六：审计台属后续开放，主导航隐藏')
+ok(routes.isAvailable(routes.ROUTES.find((r) => r.key === 'access/acl')) === true, 'ACL 路由仍在册（旧书签不 404）')
+ok(routes.isAvailable(routes.ROUTES.find((r) => r.key === 'ops/audit')) === true, '审计路由仍在册（旧书签不 404）')
 ok(itemOf('overview').available === true, '概览由外壳自渲染 → 恒可用')
 /* 2026-12-08 系统运维 UI 重排 v1 第 4 点：水印配置已 deprecated 停用，**从菜单移除**。
  * 口径随之改钉两件事（原断言是「侧栏在册且可用」，已不适用于「菜单里不再出现」）：
@@ -494,9 +496,10 @@ ok(itemOf('ops/status') === undefined, '项目管理员侧栏不含「状态看�
 /* 卸载插件后的行为：智能体接入插件消失（视图 'agent' 不再有任何声明），条目应变为「待接入」 */
 const removed = barItemsStub.filter((b) => b.view === 'agent')
 for (let i = barItemsStub.length - 1; i >= 0; i--) if (barItemsStub[i].view === 'agent') barItemsStub.splice(i, 1)
-const afterUnload = routes.navModel().flatMap((g) => [...(g.items || []), ...(g.more || [])]).find((i) => i.key === 'access/agents')
-ok(afterUnload.available === false && afterUnload.pending === true,
-  '视图消失（插件卸载）后条目自动标记「待接入」而不是点进空白')
+const afterUnload = routes.ROUTES.find((i) => i.key === 'access/agents')
+ok(afterUnload && afterUnload.deferred === true
+  && !routes.navModel().flatMap((g) => [...(g.items || []), ...(g.more || [])]).some((i) => i.key === 'access/agents'),
+  '蓝图 §六：智能体密钥属后续开放，主导航隐藏、路由在册')
 for (const b of removed) barItemsStub.push(b)
 
 /* ══════════ 5. 挂载 AdminShell（真实渲染模板） ══════════ */
@@ -583,7 +586,8 @@ ok(tree.includes('ad-content-inner'), '渲染出内容区（.ad-content-inner）
  * 因为 19 项平铺太难扫）。所以这里断言的是**主项**数量，并额外确认
  * 折叠按钮存在、且「更多」里的项默认不渲染。 */
 const navCount = (tree.match(/ad-nav-item(?![\w-])/g) || []).length
-ok(navCount >= 8, '侧栏渲染出各组常用项（' + navCount + ' 项）')
+/* 蓝图 §六：审计台归后续开放从常用项撤下 → 常用项由 8 降为 7。 */
+ok(navCount >= 7, '侧栏渲染出各组常用项（' + navCount + ' 项）')
 ok(navCount < 15, '默认折叠后项数明显少于全部 19 项（实际 ' + navCount + '）')
 ok(tree.includes('ad-nav-more'), '侧栏有「更多 N 项」折叠按钮')
 ok(tree.includes('ad-group-title'), '侧栏渲染出分组标题')
@@ -677,6 +681,11 @@ mod.store.setCollapsed(false)
 await vueGlobal.nextTick()
 ok(!String(mountHost.children[0].className).includes('side-collapsed'), '展开侧栏 → 去掉 collapsed 标记')
 
+/* 蓝图 §六：目录级 ACL 属「后续开放」，主导航隐藏；改用仍可见的「用户管理」验高亮唯一性。 */
+mod.panelbus.openAdminRoute('access/users')
+await vueGlobal.nextTick()
+await Promise.resolve()
+await vueGlobal.nextTick()
 const navItems = (() => {
   const side = findByClass(mountHost, 'ad-side')
   const out = []
@@ -691,7 +700,7 @@ const navItems = (() => {
 })()
 const activeItems = navItems.filter((c) => String(c.className).split(/\s+/).includes('on'))
 ok(activeItems.length === 1, '侧栏同一时刻只有 1 个高亮项（当前导航项唯一）：' + activeItems.length)
-ok(activeItems.length === 1 && textOf(activeItems[0]).includes('ACL'), '高亮项就是当前页（ACL 规则）')
+ok(activeItems.length === 1 && textOf(activeItems[0]).includes('用户管理'), '高亮项就是当前页（用户管理）')
 
 /* ── 列表-详情主从布局（需求 §4）：发布链接页是参考实现 ── */
 mod.panelbus.openAdminRoute('content/publish')

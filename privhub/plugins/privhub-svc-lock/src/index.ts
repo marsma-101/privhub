@@ -121,11 +121,34 @@ export class LockService extends Service {
     return kind + '|' + project + '|' + path
   }
 
-  /** 清掉已过期的锁；返回清掉的数量。 */
+  /** 清掉已过期的锁，以及会话已失效用户持有的锁；返回清掉的数量。 */
   private prune(now = Date.now()): number {
     let n = 0
+    /* 蓝图 bp-be.md:49/72：登出或会话过期立即释放该用户持有的全部锁。
+     * ctx.privhubAuth（I1）在 L1 挂载，运行期经 reflect 取活会话集合；
+     * 无会话记录即视为已失效（含过期/停用/重置密码/删号）。 */
+    const auth = this.ctx.reflect?.get?.('privhubAuth', false) as
+      { sessions?: Map<string, { username?: string }> } | undefined
+    let activeUsers: Set<string> | null = null
+    if (auth && auth.sessions instanceof Map) {
+      activeUsers = new Set<string>()
+      for (const entry of auth.sessions.values()) {
+        if (entry && entry.username) activeUsers.add(entry.username)
+      }
+    }
     for (const [k, v] of this.locks) {
-      if (now - v.at >= v.ttl) { this.locks.delete(k); n++ }
+      if (now - v.at >= v.ttl || (activeUsers && !activeUsers.has(v.user))) {
+        this.locks.delete(k); n++
+      }
+    }
+    return n
+  }
+
+  /** 登出 / 会话失效路径：立即释放该用户持有的全部锁，不等十分钟自动过期。 */
+  releaseAllForUser(user: string): number {
+    let n = 0
+    for (const [k, v] of this.locks) {
+      if (v.user === user) { this.locks.delete(k); n++ }
     }
     return n
   }
@@ -204,16 +227,15 @@ export class LockService extends Service {
   }
 
   /**
-   * 释放 content 锁。默认仅持有人可释放；force=true（管理员强解）忽略持有人。
+   * 释放 content 锁（蓝图 bp-be.md:70：不提供强制抢占/管理员强解，仅持有人可释放）。
    * 返回是否真的释放了一条锁。
    */
-  release(user: string, project: string, path: string, opts?: { force?: boolean }): boolean {
+  release(user: string, project: string, path: string): boolean {
     const p = normPath(path)
     this.prune()
     const k = this.key('content', project, p)
     const rec = this.locks.get(k)
-    if (!rec) return false
-    if (!opts?.force && rec.user !== user) return false
+    if (!rec || rec.user !== user) return false
     this.locks.delete(k)
     return true
   }
@@ -272,5 +294,14 @@ export class LockService extends Service {
 /** 插件挂载：注册 LockService 到 ctx.lock。 */
 export const name = 'privhub-svc-lock'
 export function apply(ctx: Context, config: Config): void {
-  new LockService(ctx, config)
+  const svc = new LockService(ctx, config)
+  /* 蓝图 bp-be.md:49/72：会话失效实时释放该用户全部锁。
+   * ① auth 登出/改密/停用直接调 releaseAllForUser；② admin 重置密码或删号写审计时同样清理；
+   * ③ prune() 每次按活会话集合核对（过期会话亦立即视为失锁）。 */
+  ctx.effect(() => ctx.on('audit:logged', (rec: { action?: string; target?: string; user?: string }) => {
+    if (!rec) return
+    if (rec.action === 'user-reset-password' || rec.action === 'user-delete') {
+      if (rec.target) svc.releaseAllForUser(rec.target)
+    }
+  }))
 }

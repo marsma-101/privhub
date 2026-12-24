@@ -156,10 +156,12 @@ export function build() {
     const r1 = await POST('/privhub/api/taskboard/cards', { token: admin, body: { project: PROJECT, title: '联动卡 A' } })
     const r2 = await POST('/privhub/api/taskboard/cards', { token: admin, body: { project: PROJECT, title: '联动卡 B' } })
     ok(r1.json && r1.json.ok && r2.json && r2.json.ok, '建卡失败：' + r1.text.slice(0, 120) + r2.text.slice(0, 120))
-    const mv = await POST('/privhub/api/taskboard/cards/move', {
-      token: admin, body: { project: PROJECT, id: r2.json.card.id, toColumnId: 'col_done' },
-    })
-    ok(mv.json && mv.json.ok, '挪到已完成失败：' + mv.text.slice(0, 120))
+    for (const col of ['col_doing', 'col_review', 'col_done']) {
+      const mv = await POST('/privhub/api/taskboard/cards/move', {
+        token: admin, body: { project: PROJECT, id: r2.json.card.id, toColumnId: col },
+      })
+      ok(mv.json && mv.json.ok, '相邻流转到 ' + col + ' 失败：' + mv.text.slice(0, 120))
+    }
 
     // 看板只留一个 tasks 组件
     await PUT('/privhub/api/dashboard', {

@@ -314,7 +314,7 @@ export function build() {
     const c = await POST('/privhub/api/taskboard/cards', { token: admin, body: { project: PROJECT, title: '钩子卡_' + RAND } })
     ok(c.json && c.json.ok, '建卡失败：' + c.text.slice(0, 160))
     cardId = c.json.card.id
-    const mv = await POST('/privhub/api/taskboard/cards/move', { token: admin, body: { project: PROJECT, id: cardId, toColumnId: 'col_done' } })
+    const mv = await POST('/privhub/api/taskboard/cards/move', { token: admin, body: { project: PROJECT, id: cardId, toColumnId: 'col_doing' } })
     ok(mv.json && mv.json.ok, '移卡失败：' + mv.text.slice(0, 160))
     const dl = await DEL('/privhub/api/taskboard/cards?project=' + encodeURIComponent(PROJECT) + '&id=' + encodeURIComponent(cardId), { token: admin })
     ok(dl.json && dl.json.ok, '删卡失败：' + dl.text.slice(0, 160))
@@ -325,7 +325,7 @@ export function build() {
     eq(actions.join(','), 'card-create,card-move,card-delete', '投递要保序且动作正确，实际 ' + actions.join(','))
     const env = JSON.parse(sink.hitsAt('/g')[1].body)
     eq(env.data.fromColumnId, 'col_todo', '跨列移动应带上「从哪列来」')
-    eq(env.data.columnId, 'col_done', '应带上目标列')
+    eq(env.data.columnId, 'col_doing', '应带上目标列（相邻前进）')
   })
 
   s.test('dashboard:changed：还原看板投递', async () => {

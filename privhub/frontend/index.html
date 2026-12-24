@@ -1681,7 +1681,7 @@
         const view = String(loc.activeView || 'files')
         /* ② 视图可用：文件族子视图（files/search/favorites/trash）是骨架主路径，恒可用；
          *    其余必须在当前图标栏里真装得上（barItems 已按 cap / adminOnly 过滤）。 */
-        const FILE_FAMILY = ['files', 'search', 'favorites', 'trash']
+        const FILE_FAMILY = ['files', 'favorites', 'trash']
         if (!FILE_FAMILY.includes(view) && !nav.hasBarView(view)) return false
         /* ③ admin 视图额外要求系统管理员（hasBarView 已按 adminOnly 过滤，这里再显式兜一道）。 */
         if (view === 'admin' && !(window.PrivHub && window.PrivHub.isSystemAdmin && window.PrivHub.isSystemAdmin())) return false
@@ -1871,11 +1871,6 @@
         /* 每次进入都重拉一次（列表可能已过期）。回包前 trash-ui 显示「正在加载…」
          * 而不是「是空的」——见 nav.trashLoaded 与 trash-ui 的空态分支。 */
         await nav.loadTrash()
-      },
-      async openSearch() {
-        nav.setActiveView('search')
-        // 项目上下文保留：搜索限定当前项目
-        nav.entries = []
       },
       async openFavorites() {
         nav.setActiveView('favorites')
@@ -2228,7 +2223,6 @@
     window.PrivHub.openBarItem = (bi) => {
       const view = bi.view || bi.slot
       if (view === 'trash') { nav.openTrash() }
-      else if (view === 'search') { nav.openSearch() }
       else if (view === 'favorites') { nav.openFavorites() }
       else if (view === 'files') { if (nav.project) nav.openProject(nav.project, { view: 'files' }); else nav.backToWelcome() }
       // ⑤ 功能面板 = 视图（llm_wiki 范式）：图标点击切换 activeView，再点回文件视图
@@ -2617,8 +2611,7 @@
               <component v-for="c in slotComps.tabs" :is="c" :key="c.name" v-if="nav.activeView === 'files' && nav.project !== null && slotComps.tabs && slotComps.tabs.length"></component>
               <!-- 回收站视图（F06 trash-ui 提供） -->
               <component v-for="c in slotComps['trash-view']" :is="c" :key="c.name" v-if="nav.activeView === 'trash' && slotComps['trash-view'] && slotComps['trash-view'].length"></component>
-              <!-- 搜索视图（F09 files-search 提供） -->
-              <component v-for="c in slotComps['search-view']" :is="c" :key="c.name" v-else-if="nav.activeView === 'search' && slotComps['search-view'] && slotComps['search-view'].length"></component>
+              <!-- 搜索本期不开放（bp-gen.md §四 / §六）：无顶栏搜索框、无搜索视图分支，不显示空态或灰显占位 -->
               <!-- 收藏视图（F02 shell-favorites 提供） -->
               <component v-for="c in slotComps['fav-view']" :is="c" :key="c.name" v-else-if="nav.activeView === 'favorites' && slotComps['fav-view'] && slotComps['fav-view'].length"></component>
               <!-- 功能面板视图（⑤：设置/用户/权限/审计/标签/模板/图谱/知识库，全宽独占） -->

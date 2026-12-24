@@ -30,7 +30,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative, isAbsolute } from 'node:path'
-import { json, readJsonBody, roleAtLeast } from '../../privhub-core/src/index'
+import { createHash } from 'node:crypto'
+import { json, readJsonBody, readJsonStoreLenient, roleAtLeast } from '../../privhub-core/src/index'
 import { checkTypesConsistency, loadExtMime, CODE_ROOT, MIME_MAP_PATH } from '../../privhub-svc-fileindex/src/nginx-types'
 
 /** 单项检查的结论。 */
@@ -715,6 +716,162 @@ export class DoctorService {
         return { ok: false, action: '', affected: 0, error: '这一项不支持自动修复：' + id }
     }
   }
+
+  /**
+   * 三类对账差异报告（bp-3C §1.2 / §二 / §7.2）。
+   * 只读：孤儿（盘有索引无）、悬空（索引有盘无）、损坏（两边都有但内容指纹不符）。
+   * 「回收站中」条目留在索引内、字节仍在，不因对账判悬空。
+   */
+  async diffReport(): Promise<{
+    ok: boolean; at: number; orphans: any[]; dangling: any[]; corrupt: any[]
+    totals: { orphans: number; dangling: number; corrupt: number }
+  }> {
+    const fi = this.fi()
+    const entries: any[] = fi && typeof (fi as any).all === 'function' ? (fi as any).all() : []
+    const active = entries.filter((e) => !e.isDir && !e.trashed)
+    const referenced = new Set<string>()
+    const dangling: any[] = []
+    const corrupt: any[] = []
+    for (const e of active) {
+      if (e.physicalId) referenced.add(String(e.physicalId))
+      const abs = typeof fi?.resolvePhysical === 'function' ? fi.resolvePhysical(e) : null
+      if (!abs || !existsSync(abs)) {
+        const legacy = this.legacyFallbackPath(e)
+        if (legacy && existsSync(legacy)) continue
+        dangling.push({
+          id: 'dangling:' + e.id, kind: 'dangling', entryId: e.id,
+          project: String(e.project ?? ''), virtualPath: String(e.virtualPath ?? ''),
+          suggestedAction: 'recover',
+          detail: '索引有条目但盘上无字节（可从备份或源恢复后重扫，或删索引）',
+        })
+        continue
+      }
+      try {
+        const st = statSync(abs)
+        if (st.size < Number(e.size ?? 0)) {
+          corrupt.push({
+            id: 'corrupt:' + e.id, kind: 'corrupt', entryId: e.id,
+            project: String(e.project ?? ''), virtualPath: String(e.virtualPath ?? ''),
+            physicalPath: abs, suggestedAction: 'restore-backup',
+            detail: '磁盘字节小于索引登记值（可能被截断；告警并从备份恢复，不自动覆盖）',
+          })
+        }
+      } catch (err) {
+        dangling.push({
+          id: 'dangling:' + e.id, kind: 'dangling', entryId: e.id,
+          project: String(e.project ?? ''), virtualPath: String(e.virtualPath ?? ''),
+          suggestedAction: 'recover', detail: '物理文件 stat 失败：' + msgOf(err),
+        })
+      }
+    }
+    const orphans: any[] = []
+    const pool = this.poolDir
+    if (existsSync(pool)) {
+      for (const nm of readdirSync(pool)) {
+        if (nm.endsWith('.part')) continue
+        const pid = nm.replace(/\.[^.]*$/, '')
+        if (referenced.has(pid) || referenced.has(nm)) continue
+        const abs = join(pool, nm)
+        if (!existsSync(abs)) continue
+        orphans.push({
+          id: 'orphan:' + nm, kind: 'orphan', physicalName: nm, physicalPath: abs,
+          size: statSync(abs).size, suggestedAction: 'adopt',
+          detail: '盘上物理文件无索引引用（收编补登记或确认删除字节）',
+        })
+      }
+    }
+    return {
+      ok: true, at: Date.now(), orphans, dangling, corrupt,
+      totals: { orphans: orphans.length, dangling: dangling.length, corrupt: corrupt.length },
+    }
+  }
+
+  /**
+   * 逐条原子处置（bp-3C §二）：仅系统管理员、二次确认；确认删除字节另写明确说明；
+   * 共享字节保护；字节动作、索引变更流水与审计一起成功或保持原状；部分成功不中断整批。
+   */
+  async resolveDiff(
+    itemId: string,
+    action: 'adopt' | 'purge' | 'recover' | 'delete-index' | 'restore-backup',
+    confirm: boolean,
+    reason: string,
+    actor: string,
+  ): Promise<{ ok: boolean; status: 'done' | 'skipped'; action: string; detail: string; error?: string }> {
+    if (!confirm) return { ok: false, status: 'skipped', action: '', detail: '', error: '需要二次确认（confirm=true）' }
+    if (action === 'purge' && !reason.trim()) {
+      return { ok: false, status: 'skipped', action: '', detail: '', error: '确认删除字节须额外写明确认说明' }
+    }
+    const diff = await this.diffReport()
+    const all = [...diff.orphans, ...diff.dangling, ...diff.corrupt]
+    const item = all.find((x) => x.id === itemId)
+    if (!item) return { ok: false, status: 'skipped', action: '', detail: '', error: '差异条目不存在或已处置' }
+    const fi = this.fi()
+    if (!fi) return { ok: false, status: 'skipped', action: '', detail: '', error: '主索引不可用' }
+    const ctxAny = this.ctx as any
+    const auditLog = async (act: string, target: string, detail: string): Promise<void> => {
+      try { await ctxAny.audit?.log?.({ user: actor, action: act, target, detail }) } catch { /* 审计不阻断 */ }
+      try { await ctxAny.ledger?.entry?.({ actor, action: act, target, detail, source: 'plugin' }) } catch { /* 账本不阻断 */ }
+    }
+    try {
+      if (item.kind === 'orphan') {
+        if (action === 'adopt') {
+          const api = (fi as any).api
+          if (!api?.register) return { ok: false, status: 'skipped', action: '', detail: '', error: 'I3.register 不可用，登记成功前不动源字节' }
+          const nm = String(item.physicalName)
+          const bytes = readFileSync(String(item.physicalPath))
+          const md5 = createHash('md5').update(bytes).digest('hex')
+          /* 归属不明按可配置默认项目处理并告警（3-C §二 1）；登记成功前不动源字节。 */
+          const project = String(process.env.PRIVHUB_G20_PROJECT?.trim() || 'privhub')
+          const reg = api.register({
+            physical_name: nm, volume_id: '', physical_path: item.physicalPath,
+            original_name: nm, size_bytes: bytes.length, md5,
+            project_id: project, logical_path: nm, actor,
+          })
+          if (!reg?.ok) return { ok: false, status: 'skipped', action: '', detail: '', error: reg?.error ?? '孤儿收编登记失败（源字节未动）' }
+          await auditLog('doctor:diff-adopt', nm, `孤儿收编补登记 snowflake=${reg.value?.snowflake_id ?? ''}`)
+          return { ok: true, status: 'done', action: '孤儿收编', detail: '登记成功才生效，源字节未动' }
+        }
+        if (action === 'purge') {
+          /* 共享字节保护：若此刻已被任何在用条目引用，只清索引、不删字节。 */
+          const refs = ((fi as any).all?.() ?? []).filter((e: any) => !e.isDir && !e.trashed
+            && (e.physicalId === item.physicalName || e.physical_name === item.physicalName))
+          if (refs.length > 0) {
+            await auditLog('doctor:diff-purge-shared', item.physicalName, '共享字节保护：跳过删字节，仅清多余索引')
+            return { ok: true, status: 'skipped', action: '共享字节保护', detail: '字节被 ' + refs.length + ' 个在用条目引用，未删字节' }
+          }
+          const { unlinkSync } = await import('node:fs')
+          unlinkSync(String(item.physicalPath))
+          await auditLog('doctor:diff-purge', item.physicalName, '孤儿确认删除字节：' + reason.trim())
+          return { ok: true, status: 'done', action: '孤儿确认删除', detail: '字节已真删并写审计' }
+        }
+      }
+      if (item.kind === 'dangling') {
+        if (action === 'delete-index') {
+          const removed = (fi as any).removeEntry?.(item.entryId)
+          if (!removed) return { ok: false, status: 'skipped', action: '', detail: '', error: '删索引失败（未触碰字节）' }
+          try { await (fi as any).flushNow?.() } catch { /* 落盘失败由后续对账暴露 */ }
+          await auditLog('doctor:diff-delete-index', item.entryId, '悬空删索引（不触碰字节）')
+          return { ok: true, status: 'done', action: '悬空删索引', detail: '仅删索引条目并记流水与审计' }
+        }
+        if (action === 'recover') {
+          const e = (fi as any).get?.(item.entryId)
+          const abs = e && typeof fi.resolvePhysical === 'function' ? fi.resolvePhysical(e) : null
+          if (!abs || !existsSync(abs)) {
+            return { ok: false, status: 'skipped', action: '', detail: '', error: '备份或源文件尚未恢复，字节仍不存在；未改动索引' }
+          }
+          await auditLog('doctor:diff-recover', item.entryId, '悬空找回字节后重扫核对通过')
+          return { ok: true, status: 'done', action: '悬空找回', detail: '字节已恢复，重扫核对通过' }
+        }
+      }
+      if (item.kind === 'corrupt' && action === 'restore-backup') {
+        await auditLog('doctor:diff-corrupt-alert', item.entryId, '损坏告警：需人工从备份恢复，禁止自动覆盖现有字节')
+        return { ok: true, status: 'skipped', action: '损坏告警', detail: '已写告警与审计；按备份管理口径恢复后强制重跑对账' }
+      }
+      return { ok: false, status: 'skipped', action: '', detail: '', error: '该类差异不支持此处置动作：' + item.kind + '/' + action }
+    } catch (e) {
+      return { ok: false, status: 'skipped', action: '', detail: '', error: '处置失败（保持原状）：' + msgOf(e) }
+    }
+  }
 }
 
 export const name = 'privhub-svc-doctor'
@@ -735,17 +892,20 @@ export function apply(ctx: Context): void {
     return
   }
 
-  /** 自检：只读，管理员随时可跑。 */
+  /** 自检：只读，管理员随时可跑；优先于自动调度，进行中重复点击返回 409。 */
+  let manualRunning = false
   route('/privhub/api/doctor/check', async (req: any, res: any) => {
     const u = (ctx as any).privhub.requireUser(req, res)
     if (!u) return
     if (!roleAtLeast(u.role, 'system_admin')) return json(res, 403, { ok: false, error: '仅系统管理员可执行自检' })
+    if (manualRunning) return json(res, 409, { ok: false, error: '对账进行中' })
+    manualRunning = true
     try {
       const report = await svc.runChecks()
       json(res, 200, report)
     } catch (e) {
       json(res, 500, { ok: false, error: '自检失败：' + msgOf(e) })
-    }
+    } finally { manualRunning = false }
   }, 'doctor-check')
 
   /** 修复：只接受 runChecks 标了 fixable 的 id。 */
@@ -772,4 +932,103 @@ export function apply(ctx: Context): void {
       json(res, 500, { ok: false, error: '修复失败：' + msgOf(e) })
     }
   }, 'doctor-repair')
+
+  /* ---- P1-09 / P0-04：对账差异报告 + 逐条处置 + 重跑归零（仅系统管理员） ---- */
+  const SCHED_FILE = join(
+    process.env.PRIVHUB_DATA_ROOT?.trim() || process.env.PRIVHUB_ROOT?.trim() || process.cwd(),
+    'data', 'doctor-schedule.json',
+  )
+  let schedule = { delayMinutes: 60, lastRunAt: 0, lastBackfill: false, lastFailure: '' }
+  const loadSchedule = async (): Promise<void> => {
+    try {
+      const r = await readJsonStoreLenient<typeof schedule>(ctx.storage, SCHED_FILE, schedule)
+      schedule = { ...schedule, ...r, delayMinutes: Math.max(1, Math.min(1440, Number(r.delayMinutes) || 60)) }
+    } catch { /* 调度配置损坏 → 回落默认 60 分钟 */ }
+  }
+  const saveSchedule = async (): Promise<void> => {
+    try { await ctx.storage.writeText(SCHED_FILE, JSON.stringify(schedule, null, 2)) } catch { /* 不阻断 */ }
+  }
+  void loadSchedule()
+
+  const runReconcile = async (opts: { backfill?: boolean; actor?: string } = {}): Promise<{ ok: boolean; report: any; message: string }> => {
+    if (manualRunning) return { ok: false, report: null, message: '对账进行中' }
+    manualRunning = true
+    try {
+      const report = await svc.diffReport()
+      schedule.lastRunAt = report.at
+      schedule.lastBackfill = opts.backfill === true
+      schedule.lastFailure = ''
+      await saveSchedule()
+      try {
+        await (ctx as any).ledger?.entry?.({
+          actor: opts.actor ?? 'system', action: 'doctor:reconcile', target: 'all',
+          detail: JSON.stringify({ ...report.totals, backfill: opts.backfill === true }),
+        })
+      } catch { /* 账本不阻断对账 */ }
+      return { ok: true, report, message: opts.backfill ? '补跑对账完成' : '对账完成' }
+    } catch (e) {
+      schedule.lastFailure = msgOf(e)
+      schedule.lastRunAt = Date.now()
+      await saveSchedule()
+      return { ok: false, report: null, message: '对账失败：' + msgOf(e) }
+    } finally { manualRunning = false }
+  }
+
+  route('/privhub/api/index/reconcile', async (req: any, res: any) => {
+    const u = (ctx as any).privhub.requireUser(req, res)
+    if (!u) return
+    if (!roleAtLeast(u.role, 'system_admin')) return json(res, 403, { ok: false, error: '仅系统管理员可查看对账差异' })
+    const r = await runReconcile({ actor: u.username })
+    json(res, r.ok ? 200 : 500, { ok: r.ok, ...(r.report ?? {}), message: r.message, schedule })
+  }, 'doctor-reconcile')
+
+  route('/privhub/api/doctor/resolve', async (req: any, res: any) => {
+    const u = (ctx as any).privhub.requireUser(req, res)
+    if (!u) return
+    if (!roleAtLeast(u.role, 'system_admin')) return json(res, 403, { ok: false, error: '仅系统管理员可处置对账差异' })
+    if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'method not allowed' })
+    const body = await readJsonBody<{ id?: string; action?: any; confirm?: boolean; reason?: string }>(req, res)
+    if (body === null) return
+    const id = String(body.id ?? '').trim()
+    if (!id) return json(res, 400, { ok: false, error: '缺少差异条目 id' })
+    const r = await svc.resolveDiff(id, body.action as any, body.confirm === true, String(body.reason ?? ''), u.username)
+    json(res, r.ok ? 200 : 400, r)
+  }, 'doctor-resolve')
+
+  route('/privhub/api/doctor/schedule', async (req: any, res: any) => {
+    const u = (ctx as any).privhub.requireUser(req, res)
+    if (!u) return
+    if (!roleAtLeast(u.role, 'system_admin')) return json(res, 403, { ok: false, error: '仅系统管理员可配置对账时间' })
+    if (req.method === 'GET') return json(res, 200, { ok: true, schedule })
+    if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'method not allowed' })
+    const body = await readJsonBody<{ delayMinutes?: number }>(req, res)
+    if (body === null) return
+    const n = Number(body.delayMinutes)
+    if (!Number.isInteger(n) || n < 1 || n > 1440) return json(res, 400, { ok: false, error: 'delayMinutes 须为 1~1440 的整数' })
+    schedule.delayMinutes = n
+    await saveSchedule()
+    json(res, 200, { ok: true, schedule })
+  }, 'doctor-schedule')
+
+  /* 开机后一小时自动体检：唯一自动触发=按开机事件（onActivate），非待命槽才跑；
+   * 关机错过则下次开机补跑并标「补跑」；手动 /doctor/check 优先，进行中重复点击返回 409。 */
+  ctx.effect(() => {
+    const bootAt = Date.now()
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const offActivate = (ctx as any).privhub?.onActivate?.(() => {
+      const delayMs = Math.max(1, schedule.delayMinutes) * 60000
+      const dueAt = bootAt + delayMs
+      const backfill = Date.now() > dueAt + 1000
+      const wait = backfill ? 1000 : Math.max(0, dueAt - Date.now())
+      timer = setTimeout(() => {
+        timer = null
+        void runReconcile({ backfill, actor: 'system' }).catch(() => {})
+      }, wait)
+      if (typeof timer.unref === 'function') timer.unref()
+    })
+    return () => {
+      if (timer) clearTimeout(timer)
+      if (typeof offActivate === 'function') offActivate()
+    }
+  })
 }

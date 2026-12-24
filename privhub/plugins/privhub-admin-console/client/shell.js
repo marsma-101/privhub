@@ -197,8 +197,8 @@ const AdminShell = {
               <AdminEmptyState
                 v-if="deprecated"
                 icon="🚫"
-                :title="'「' + (route ? route.label : '该功能') + '」已停用'"
-                :desc="(route && route.deprecatedReason) || '该功能已停用，后续开放时间以系统内公告为准。'"
+                :title="'「' + (route ? route.label : '该功能') + '」本期未接入'"
+                :desc="(route && route.deprecatedReason) || '该功能本期未接入，后续开放时间以系统内公告为准。'"
               ></AdminEmptyState>
 
               <AdminErrorState

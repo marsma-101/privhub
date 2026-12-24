@@ -695,8 +695,8 @@ console.log('\n── 过程态：SSE 断线 / 未保存保护 / 导航落点 �
   ok(/addEventListener\('open'/.test(calSrc) && /resyncSnapshot\s*\(/.test(calSrc),
     '§3 重连成功（open）后强制重拉快照对账（不依赖增量流保最终一致）')
   ok(/auth:login/.test(calSrc), '§3 401/未登录时停流并等 auth:login 重开（会话过期不重连风暴）')
-  ok(/\/privhub\/api\/me/.test(calSrc) && /\[5000,\s*15000,\s*60000\]/.test(calSrc),
-    '§3 探测 /me 判会话 + 5s/15s/60s 指数退避')
+  ok(/\/privhub\/api\/me/.test(calSrc) && /\[1000,\s*4000,\s*10000,\s*30000\]/.test(calSrc),
+    '§3 探测 /me 判会话 + 蓝图 1s/4s/10s/30s 退避（上限 30s，成功即重置）')
 
   /* §4 A19：md 编辑器 beforeunload 拦截 + sessionStorage 草稿（按用户隔离） */
   const mdSrc = asLF('plugins/privhub-files-edit-md/client/index.js')

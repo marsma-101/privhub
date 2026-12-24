@@ -83,7 +83,7 @@ export const FEATURES: readonly FeatureSpec[] = [
   { id: 'admin.invite', group: '管理', title: '邀请码', desc: '生成 / 查看 / 撤销邀请码', userDefault: 'none', minRole: 'admin' },
   { id: 'admin.template', group: '管理', title: '模板管理', desc: '新建 / 编辑 / 删除文件模板（读取模板对所有人开放）', userDefault: 'none', minRole: 'admin' },
   { id: 'admin.trash.clean', group: '管理', title: '清空回收站', desc: '彻底清空回收站（不可恢复）', userDefault: 'none', minRole: 'admin' },
-  { id: 'admin.lock', group: '管理', title: '锁管理', desc: '强制解锁他人占用、查看锁统计', userDefault: 'none', minRole: 'admin' },
+  { id: 'admin.lock', group: '管理', title: '锁管理', desc: '查看锁统计（本期不提供强制解锁他人占用）', userDefault: 'none', minRole: 'admin' },
   /* 系统设置/系统更新是「系统本体」，管理员碰不到（主人明确：这些归系统管理员） */
   { id: 'admin.settings', group: '管理', title: '系统设置', desc: '全局设置：读取对所有人开放，写入仅系统管理员', userDefault: 'none', minRole: 'system_admin' },
   { id: 'admin.update', group: '管理', title: '系统更新', desc: '检查 / 一键更新 / 回滚（仅系统管理员，仅蓝绿部署可用）', userDefault: 'none', minRole: 'system_admin' },
@@ -127,7 +127,7 @@ export const FEATURES: readonly FeatureSpec[] = [
    * 等于保持这些入口上线前「所有登录用户都看得到」的现状 —— 开关是给「关」用的。
    * 关掉 = 把入口从图标栏摘掉；用户仍可通过其它路径（如搜索结果）到达部分视图。 */
   { id: 'nav.home', group: '导航', title: '工作台入口', desc: '左栏「工作台」（跨项目的最近打开 / 收藏 / AI 状态）', userDefault: 'read' },
-  { id: 'nav.search', group: '导航', title: '搜索入口', desc: '左栏「搜索」入口', userDefault: 'read' },
+  /* 蓝图 bp-gen.md:88-96 / 118-133：搜索属「后续开放」，权限表不列「搜索」、主导航隐藏。 */
   { id: 'nav.favorites', group: '导航', title: '收藏入口', desc: '左栏「收藏」入口', userDefault: 'read' },
   { id: 'nav.trash', group: '导航', title: '回收站入口', desc: '左栏「回收站」入口（清空权限另由 admin.trash.clean 管）', userDefault: 'read' },
   { id: 'nav.wiki', group: '导航', title: '知识库入口', desc: '左栏「知识库」入口', userDefault: 'read' },
@@ -138,7 +138,8 @@ export const FEATURES: readonly FeatureSpec[] = [
   { id: 'nav.template', group: '导航', title: '新建文档入口', desc: '左栏「新建文档」入口（用模板建文档；管理模板另由 admin.template 管）', userDefault: 'read' },
   { id: 'nav.refcheck', group: '导航', title: '引用检查入口', desc: '左栏「引用检查」入口（只报告，不改文件）', userDefault: 'read' },
   { id: 'nav.rag', group: '导航', title: 'AI 工具入口', desc: '左栏「AI 工具」入口（对当前项目提问 / 检索）', userDefault: 'read' },
-  { id: 'nav.agent', group: '导航', title: '智能体接入入口', desc: '左栏「智能体接入」入口（查看接入信息；签发密钥仍为管理员专属）', userDefault: 'read' },
+  /* 蓝图 bp-gen.md:127：智能体相关属「后续开放」，不授予本期员工级默认权限、主导航隐藏。 */
+  { id: 'nav.agent', group: '导航', title: '智能体接入入口', desc: '左栏「智能体接入」入口（后续开放，本期不开放；签发密钥仍为管理员专属）', userDefault: 'none' },
 
   /* ---- 管家（宿主机智能体管家车道；2026-10-13 新增，方案见
    *      docs/PrivHub-宿主机智能体管家-MCP-方案-2026-10-13.md） ----

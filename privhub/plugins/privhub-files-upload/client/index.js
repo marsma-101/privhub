@@ -100,7 +100,7 @@ function responseError(r) {
  * 单次断网只影响一个 8MB 分片，刷新页面后重新选择同一文件可从已传分片继续
  * （服务端按 uploadId 记录到账分片，见 files 插件 /upload/chunk）。
  * 阈值以下的文件继续走单次上传，避免小文件多付三次往返。 */
-const CHUNK_THRESHOLD = 32 * 1024 * 1024
+const CHUNK_THRESHOLD = 64 * 1024 * 1024
 
 /**
  * 断点续传用的文件身份：项目 + 目录 + 文件名 + 大小 + 修改时间。

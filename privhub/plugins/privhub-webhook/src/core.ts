@@ -74,16 +74,22 @@ export const LIMITS = {
   maxPayloadBytes: 32 * 1024,
   /** file:saved 保留的正文预览字符数。 */
   docPreviewChars: 500,
-  /** 投递日志保留条数（环形，新的在前）。 */
-  logMax: 300,
+  /** 投递日志保留条数（环形，新的在前）；历史保留期 30 天为主，条数仅作有界兜底。 */
+  logMax: 5000,
+  /** 推送历史保留天数（默认 30，可配 7/30/90）。 */
+  logRetentionDays: 30,
   /** 单个订阅的待投递积压上限（超了丢弃并计数，不无界排队）。 */
   backlogMax: 50,
-  /** 单次尝试超时。 */
-  timeoutMs: 8000,
-  /** 总尝试次数（1 次首发 + 其余为重试）。 */
+  /** 单次尝试超时（蓝图 bp-be.md:99-111：5 秒）。 */
+  timeoutMs: 5000,
+  /** 总尝试次数（1 次首发 + 其余为重试；蓝图默认重试 3 次口径与本契约一致）。 */
   attempts: 3,
-  /** 两次尝试之间的等待（毫秒），不足则取最后一项。 */
-  backoffMs: [500, 1500],
+  /** 两次尝试之间的等待（毫秒）：蓝图默认 1/5/25 分钟；隔离测试根下加速为 0.2/0.4 秒。 */
+  backoffMs: (process.env.PRIVHUB_TEST_ROOT?.trim() ? [200, 400, 400] : [60000, 300000, 1500000]) as number[],
+  /** 蓝图退避档位（分钟），供目录与订阅策略展示。 */
+  backoffMinutes: [1, 5, 25] as number[],
+  /** 推送历史可配档位（天）。 */
+  retentionOptionsDays: [7, 30, 90] as number[],
   /** 地址与名称长度上限。 */
   urlMax: 2000,
   nameMax: 60,
@@ -112,6 +118,8 @@ export interface Hook {
   lastError: string
   delivered: number
   failed: number
+  /** 订阅级重试策略（缺省消费全局默认：3 次、1/5/25 分钟退避）。 */
+  retryPolicy?: { attempts: number; backoffMinutes: number[] }
 }
 
 /** 出网的订阅视图：**剥掉 secret**，只留「有没有配」的布尔。 */
@@ -130,6 +138,7 @@ export interface HookView {
   lastError: string
   delivered: number
   failed: number
+  retryPolicy?: { attempts: number; backoffMinutes: number[] }
 }
 
 export interface DeliveryRecord {
@@ -152,6 +161,12 @@ export interface DeliveryRecord {
   bodyBytes: number
   /** 由哪条记录重放而来（人工重放才带）。 */
   replayOf?: string
+  /** 最终结果：「成功」/「失败-已终止」（死信）/「重试中」。 */
+  finalStatus?: '成功' | '失败-已终止' | '重试中'
+  /** 重试耗尽或终态失败进死信。 */
+  deadLetter?: boolean
+  /** 幂等键 = 事件标识 + 订阅标识。 */
+  idempotencyKey?: string
 }
 
 export function newId(prefix: string): string {
@@ -353,6 +368,7 @@ export function toView(hook: Hook): HookView {
     lastError: String(hook.lastError || ''),
     delivered: Number(hook.delivered) || 0,
     failed: Number(hook.failed) || 0,
+    ...(hook.retryPolicy ? { retryPolicy: hook.retryPolicy } : {}),
   }
 }
 

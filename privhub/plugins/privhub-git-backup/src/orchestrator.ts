@@ -216,18 +216,26 @@ export async function runBackup(ctx: Context, opts: { actor?: string; source?: '
 
     state.lastRunAt = Date.now()
     await saveState(ctx)
-    if (jobId && ledger?.jobClose) {
-      try { await ledger.jobClose(jobId, { status: 'done' }) } catch { /* 已终态则忽略 */ }
-    }
+    await closeJob('done')
     return { ok: true, jobId, projects, snapshots, trimmed, keep }
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e)
     await atom('backup:run', '*', '', 'fail', error)
-    if (jobId && ledger?.jobClose) {
-      try { await ledger.jobClose(jobId, { status: 'failed', error }) } catch { /* 已终态则忽略 */ }
-    }
+    await closeJob('failed', error)
     ctx.logger?.error?.('[gitbackup] G8 编排备份失败: ' + error)
     return { ok: false, jobId, projects, snapshots, trimmed, keep, error }
+  }
+
+  /** 6.2（issue#13）：jobClose 失败不得空吞——结构化日志 + I4 entry() 告警。 */
+  async function closeJob(status: 'done' | 'failed', error?: string): Promise<void> {
+    if (!jobId || !ledger?.jobClose) return
+    try { await ledger.jobClose(jobId, { status, ...(error ? { error } : {}) }) }
+    catch (e) {
+      const detail = 'g8:jobClose 失败（任务可能残留 running）: ' + jobId + ' ' + status + ' → ' + (e instanceof Error ? e.message : String(e))
+      console.warn('[gitbackup] ' + detail)
+      try { await ledger.entry?.({ actor: 'system', action: 'g8:job-close-failed', target: jobId, detail, source: 'plugin' }) }
+      catch { /* 告警不可阻断备份 */ }
+    }
   }
 }
 

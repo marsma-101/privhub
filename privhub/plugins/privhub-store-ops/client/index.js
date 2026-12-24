@@ -47,9 +47,8 @@ function soToast(msg, type) {
 const SO_DEFAULT = '__default_root__'
 
 const MODE_HINT = {
-  decrypt: '解密成明文：搬完目标盘上是明文（为运行速度推荐）。',
-  encrypt: '加密成密文：目标盘上的文件以 PHENC1 加密存放（读取时自动解密）。',
-  keep: '保持不变：源是密文就仍密文、源是明文就仍明文，原样字节复制。',
+  decrypt: '解密成明文：仅对存量密文可选，明文置灰；按 36 字节封装开销精确校验后删源。',
+  keep: '保持不变：源是密文就仍密文、源是明文就仍明文，原样字节复制；本期不提供主动加密。',
 }
 
 /* 「地址需校正的文件 N 个」的完整解释——只进 ? 图标的悬停/点击，不铺首屏。
@@ -109,8 +108,23 @@ const StoreOpsPanel = {
       pvMsg: '',
       /* W-SCAN-FE-01：按项目 + 按条目勾选（不加批次号字段） */
       mvChecked: {},          // { [id]: true } —— 用户勾选的条目，move/预览的 ids 来源
+      /* 面板 C：目标盘预对齐（蓝图 3-C §6.9 / issue#14，只改索引不删字节） */
+      paTargetId: SO_DEFAULT,
+      paProject: '',
+      /* 蓝图 3-C §6.7/§6.9：界面标明老密钥形态并把 oldKey 传入预对齐。
+       * env=未指定（走 PRIVHUB_G20_LEGACY_KEY(S)）；file=32B 密钥文件；string=密钥字符串。 */
+      paKeyForm: 'env',
+      paKeyFile: '',
+      paKeyFileName: '',
+      paKeyString: '',
+      paKeyErr: '',
+      paBusy: false,
+      paStatus: null,         // prealign-status
+      paPreview: null,        // 只读预览清单
+      paMsg: '',
       _scanTimer: null,
       _mvTimer: null,
+      _paTimer: null,
     }
   },
   computed: {
@@ -129,6 +143,19 @@ const StoreOpsPanel = {
       const v = (this.volumes || []).find((x) => x.id === this.scanVolumeId)
       return this.scanVolumeId === SO_DEFAULT ? '默认库根' : (v ? (v.label || v.root) : this.scanVolumeId)
     },
+    /* 老密钥形态：只传当前选中的那一种，不把空串/未选择项发给后端。 */
+    paOldKey() {
+      if (this.paKeyForm === 'file') return this.paKeyFile || undefined
+      if (this.paKeyForm === 'string') return (this.paKeyString || '').trim() || undefined
+      return undefined
+    },
+    paKeyFormLabel() {
+      if (this.paKeyForm === 'file') return this.paKeyFile
+        ? '当前老密钥形态：32 字节文件（' + this.paKeyFileName + '，32B）'
+        : '当前老密钥形态：32 字节文件（尚未选择）'
+      if (this.paKeyForm === 'string') return '当前老密钥形态：密钥字符串（长度 ' + (this.paKeyString || '').length + '）'
+      return '当前老密钥形态：未指定（使用服务端 PRIVHUB_G20_LEGACY_KEY / PRIVHUB_G20_LEGACY_KEYS）'
+    },
     modeHint() { return MODE_HINT[this.mvMode] || '' },
     /* 保留规则的人话说明：不再用一句「静默改指向」糊过去。 */
     migrationModeHint() {
@@ -143,6 +170,7 @@ const StoreOpsPanel = {
         : '命中重复时保留的是目标卷里已有的那份，源卷那份跳过并改指向；目标卷在上方选择。'
     },
     mvRunning() { return !!(this.mvStatus && this.mvStatus.running) },
+    paRunning() { return !!(this.paStatus && this.paStatus.running) },
     mvPhase() {
       const s = this.mvStatus
       if (!s || !s.running) return ''
@@ -285,6 +313,8 @@ const StoreOpsPanel = {
        * 面板 B 搬移必须有等价逻辑 —— 否则搬移进行中刷新/切页再回来，mvStatus 恒 null、
        * mvRunning 恒 false，UI 显示「空闲」且进度丢失。这里与 scan 恢复并列回读一次。 */
       await this.restoreMove()
+      /* 蓝图 3-C §8.1：预对齐是新轮询任务，面板加载时一并回读状态并恢复轮询。 */
+      await this.restorePrealign()
     },
     /* 页面加载时的搬移状态恢复（与 pollScan 恢复成对）。 */
     async restoreMove() {
@@ -317,7 +347,12 @@ const StoreOpsPanel = {
       this.scanBusy = true; this.scanMsg = ''
       const vid = this.scanVolumeId === SO_DEFAULT ? '' : this.scanVolumeId
       const r = await vsend('/privhub/api/storeinfo/scan', { volumeId: vid })
-      if (!r.ok) { this.scanBusy = false; soToast(r.error || '启动扫描失败', 'error'); return }
+      if (!r.ok) {
+        this.scanBusy = false
+        this.scanMsg = '扫描登记未启动：' + (r.error || '启动扫描失败')
+        soToast(this.scanMsg, 'error')
+        return
+      }
       soToast('扫描已开始（后台执行）')
       this.pollScan()
     },
@@ -361,7 +396,12 @@ const StoreOpsPanel = {
       this.buildBusy = true; this.scanMsg = ''
       const vid = this.scanVolumeId === SO_DEFAULT ? '' : this.scanVolumeId
       const r = await vsend('/privhub/api/storeops/scan+build', { volumeId: vid })
-      if (!r.ok) { this.buildBusy = false; soToast(r.error || '启动失败', 'error'); return }
+      if (!r.ok) {
+        this.buildBusy = false
+        this.scanMsg = '扫描登记未启动：' + (r.error || '启动失败')
+        soToast(this.scanMsg, 'error')
+        return
+      }
       soToast('扫描登记已启动（不会自动搬移；要搬移请在「物理搬移」单独发起）')
       this.pollScan()
     },
@@ -391,7 +431,10 @@ const StoreOpsPanel = {
       this.pvMsg = '候选 ' + this.pvCount + ' 条'
         + (this.pvDedupSkip > 0 ? '（将跳过 ' + this.pvDedupSkip + ' 个已存在文件）' : '')
         + (ids.length ? '（按已勾选 ' + ids.length + ' 条预览）' : '（按项目预览全部；请勾选要搬的条目）')
-        + '——下面表格就是候选明细，勾选后「开始搬移」只搬勾选的'
+        + (this.pvCount === 0
+          ? '——0 条可搬候选：文件多半还在老布局、尚未登记入池，请先到上面「① 先扫一遍」做老库扫描登记，'
+            + '再回来「预览候选」勾选并「搬运解密入池」，之后再做卷内搬迁'
+          : '——下面表格就是候选明细，勾选后「开始搬移」只搬勾选的')
     },
     /* 勾选只能来自预览候选集合：保证"看到的就是搬的"。 */
     toggleCandidate(id) {
@@ -458,7 +501,7 @@ const StoreOpsPanel = {
       this.mvMismatch = ''
 
       const targetText = this.mvTargetId === SO_DEFAULT ? '默认库根（就地）' : shownLabel
-      const modeText = this.mvMode === 'decrypt' ? '解密成明文' : this.mvMode === 'encrypt' ? '加密成密文' : '保持不变'
+      const modeText = this.mvMode === 'decrypt' ? '解密成明文' : '保持不变'
       const okGo = await this.soConfirm({
         title: '开始物理搬移 → ' + targetText,
         message: '· 范围：仅勾选的 ' + ids.length + ' 条候选（先扫描登记、再单独发起搬移）'
@@ -565,6 +608,100 @@ const StoreOpsPanel = {
       }, 1000)
     },
     stopMovePoll() { if (this._mvTimer) { clearInterval(this._mvTimer); this._mvTimer = null } },
+    /* ---------- 面板 C：目标盘预对齐（只读预览 → 确认后只改索引） ---------- */
+    paApiTarget() { return this.paTargetId === SO_DEFAULT ? null : this.paTargetId },
+    /* 选 32B 老密钥文件：浏览器只把原始字节以 b64: 传给后端，不记录明文、不落 localStorage。 */
+    async onPaKeyFile(e) {
+      const f = e && e.target && e.target.files && e.target.files[0]
+      this.paKeyErr = ''
+      if (!f) { this.paKeyFile = ''; this.paKeyFileName = ''; return }
+      try {
+        const buf = await f.arrayBuffer()
+        if (buf.byteLength !== 32) throw new Error('老密钥文件必须是 32 字节（实为 ' + buf.byteLength + ' 字节）')
+        const bytes = new Uint8Array(buf)
+        let bin = ''
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i])
+        this.paKeyFile = 'b64:' + btoa(bin)
+        this.paKeyFileName = f.name
+      } catch (err) {
+        this.paKeyFile = ''; this.paKeyFileName = ''
+        this.paKeyErr = (err && err.message) || '读取老密钥文件失败'
+        soToast(this.paKeyErr, 'error')
+      }
+    },
+    async previewPrealign() {
+      if (this.paBusy || this.paRunning) return
+      this.paBusy = true; this.paMsg = ''
+      const r = await vsend('/privhub/api/storeops/prealign', {
+        targetVolumeId: this.paApiTarget(),
+        project: (this.paProject || '').trim() || undefined,
+        oldKey: this.paOldKey,
+        confirm: false,
+      })
+      this.paBusy = false
+      if (!r.ok) { this.paMsg = r.error || '预览失败'; soToast(this.paMsg, 'error'); return }
+      this.paPreview = r.data
+      this.paMsg = '只读预览完成：可桥接 ' + ((r.data.matches || []).length)
+        + '，歧义 ' + ((r.data.ambiguous || []).length)
+        + '，未匹配池文件 ' + ((r.data.unmatchedPool || []).length)
+        + '，未匹配老库条目 ' + ((r.data.unmatchedLegacy || []).length)
+      if (r.data.keyWarning) soToast(r.data.keyWarning, 'warn')
+    },
+    async startPrealign() {
+      if (this.paBusy || this.paRunning) return
+      if (!this.paPreview) { soToast('请先出只读预览清单', 'warn'); return }
+      const m = (this.paPreview.matches || []).length
+      if (!m) { soToast('没有一对一命中项，不需要桥接', 'warn'); return }
+      const okGo = await this.soConfirm({
+        title: '确认目标盘预对齐',
+        message: '将按「明文 sha256 + 扩展名 + 一对一」把 ' + m + ' 条老库条目改指向目标卷 .pool 里的字节，'
+          + '并摘除对应新库重复索引条目。\n\n只改索引、不删任何字节：老库源文件、.pool 目标字节均不动；'
+          + '全部改动先写索引变更流水，可审计重建。歧义与未匹配项不自动处理。',
+        confirmText: '确认改指向',
+      })
+      if (!okGo) return
+      this.paBusy = true
+      const r = await vsend('/privhub/api/storeops/prealign', {
+        targetVolumeId: this.paApiTarget(),
+        project: (this.paProject || '').trim() || undefined,
+        oldKey: this.paOldKey,
+        confirm: true,
+      })
+      this.paBusy = false
+      if (!r.ok || !r.data.started) { soToast((r.data && r.data.error) || r.error || '预对齐未能启动', 'error'); return }
+      this.paMsg = '预对齐已开始（只改索引）；进度见下方'
+      soToast('预对齐已开始')
+      this.pollPrealign()
+    },
+    async restorePrealign() {
+      const r = await vget('/privhub/api/storeops/prealign-status')
+      if (!r.ok) return
+      this.paStatus = r.data
+      if (this.paStatus && this.paStatus.running) this.pollPrealign()
+      else this.paBusy = false
+    },
+    pollPrealign() {
+      this.stopPrealignPoll()
+      this._paTimer = setInterval(async () => {
+        const r = await vget('/privhub/api/storeops/prealign-status')
+        if (!r.ok) return
+        this.paStatus = r.data
+        if (!r.data.running) {
+          this.stopPrealignPoll()
+          this.paBusy = false
+          const res = r.data.lastResult
+          if (res) {
+            const text = '预对齐完成：桥接 ' + res.bridged + '，摘除重复索引 ' + res.droppedIndex
+              + '，跳过 ' + res.skipped + '，失败 ' + res.failed
+              + '；歧义 ' + res.ambiguous + '，未匹配（池 ' + res.unmatchedPool + ' / 老库 ' + res.unmatchedLegacy + '）'
+            this.paMsg = text
+            soToast(text, res.failed ? 'warn' : 'success')
+          } else if (r.data.lastError) soToast('预对齐异常：' + r.data.lastError, 'error')
+          this.previewPrealign()
+        }
+      }, 1000)
+    },
+    stopPrealignPoll() { if (this._paTimer) { clearInterval(this._paTimer); this._paTimer = null } },
     async cancelMove() {
       const r = await vsend('/privhub/api/storeops/move-cancel', {})
       if (!r.ok) { soToast(r.error || '取消失败', 'error'); return }
@@ -672,7 +809,7 @@ const StoreOpsPanel = {
     else this.loading = false
   },
   beforeUnmount() {
-    this.stopScanPoll(); this.stopMovePoll()
+    this.stopScanPoll(); this.stopMovePoll(); this.stopPrealignPoll()
     try { window.removeEventListener('privhub:keep-rule', this.onKeepRule) } catch { /* 忽略 */ }
   },
   template: `
@@ -724,6 +861,7 @@ const StoreOpsPanel = {
                 </div>
               </details>
             </div>
+            <div v-if="scanMsg" class="ad-warn-block" style="margin-top:8px;line-height:1.6" role="alert" data-role="scan-msg">{{ scanMsg }}</div>
             <div class="ad-dim" style="margin-top:8px;line-height:1.6;color:var(--ad-primary)">
               扫完在下面看清单；要搬文件到下面的「再挑着搬」逐条勾选。
             </div>
@@ -884,9 +1022,6 @@ const StoreOpsPanel = {
               <div class="so-modes">
                 <label class="so-mode" :class="{ on: mvMode === 'decrypt' }">
                   <input type="radio" value="decrypt" v-model="mvMode" /> 解密成明文
-                </label>
-                <label class="so-mode" :class="{ on: mvMode === 'encrypt' }">
-                  <input type="radio" value="encrypt" v-model="mvMode" /> 加密成密文
                 </label>
                 <label class="so-mode" :class="{ on: mvMode === 'keep' }">
                   <input type="radio" value="keep" v-model="mvMode" /> 保持不变
@@ -1092,6 +1227,94 @@ const StoreOpsPanel = {
           </div>
         </template>
       </template>
+
+      <!-- ═══ 面板 C：目标盘预对齐（蓝图 3-C §6.9） ═══ -->
+      <div class="ad-section-card" data-role="prealign-panel">
+        <div class="ad-section-card-head">
+          <span class="ad-section-card-title">③ 目标盘预对齐：文件已手搬进 .pool、索引对应关系丢了</span>
+          <span class="ad-chip" :class="paRunning ? 'on' : 'off'">{{ paRunning ? '预对齐中 ' + (paStatus.done || 0) + '/' + (paStatus.total || 0) : '空闲' }}</span>
+        </div>
+        <div class="ad-dim" style="line-height:1.6;margin-bottom:10px">
+          先出只读预览清单，核对后确认才动手。只按「明文哈希 + 扩展名 + 一对一」把老库条目改指向目标卷（卷根或 .pool），
+          <strong>只改索引、不删任何字节</strong>；个人空间不参与，歧义与未匹配项只列清单不自动处理。
+        </div>
+        <div class="ad-field">
+          <label class="ad-label">目标卷（留空 = 全部已启用卷 + 默认库根）</label>
+          <select class="ad-input" v-model="paTargetId" data-role="prealign-target" style="width:340px">
+            <option :value="SO_DEFAULT">全部卷（逐卷只读扫 .pool）</option>
+            <option v-for="v in volumesAll.filter(x => x.id !== SO_DEFAULT)" :key="v.id" :value="v.id">
+              {{ v.label }}{{ v.root ? ' — ' + v.root : '' }}
+            </option>
+          </select>
+          <input class="ad-input" v-model="paProject" placeholder="项目名（留空=全部项目，排除个人空间）" data-role="prealign-project" style="width:340px;margin-top:6px" />
+          <div style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <label class="ad-dim" for="so-pa-keyform">老密钥形态</label>
+            <select id="so-pa-keyform" class="ad-input" v-model="paKeyForm" data-role="prealign-key-form" style="width:220px">
+              <option value="env">服务端环境变量（未指定）</option>
+              <option value="file">32 字节密钥文件</option>
+              <option value="string">密钥字符串</option>
+            </select>
+            <input v-if="paKeyForm === 'file'" type="file" class="ad-input" data-role="prealign-key-file" @change="onPaKeyFile" style="width:240px" />
+            <input v-if="paKeyForm === 'string'" type="password" class="ad-input" v-model="paKeyString" placeholder="老库密钥字符串" data-role="prealign-key-string" style="width:240px" />
+          </div>
+          <div class="ad-dim" style="margin-top:6px" data-role="prealign-key-state">{{ paKeyFormLabel }}</div>
+          <div v-if="paKeyErr" class="ad-warn-block" style="margin-top:4px" role="alert">{{ paKeyErr }}</div>
+        </div>
+        <div class="ad-actions">
+          <button class="ad-btn ad-btn-sm" :disabled="paBusy || paRunning" @click="previewPrealign" data-role="prealign-preview">出只读预览清单</button>
+          <button class="ad-btn ad-btn-primary ad-btn-sm" :disabled="paBusy || paRunning || !paPreview || !(paPreview.matches || []).length" @click="startPrealign" data-role="prealign-apply">确认后改指向</button>
+        </div>
+        <div v-if="paMsg" class="ad-hint-block" style="margin-top:8px;line-height:1.7">{{ paMsg }}</div>
+        <div v-if="paStatus && paStatus.lastResult" class="ad-dim" style="margin-top:6px;line-height:1.7">
+          上次任务 {{ paStatus.jobId }}：桥接 {{ paStatus.lastResult.bridged }} · 摘除重复索引 {{ paStatus.lastResult.droppedIndex }}
+          · 跳过 {{ paStatus.lastResult.skipped }} · 失败 {{ paStatus.lastResult.failed }}（任务链可查）
+        </div>
+        <div v-if="paPreview" class="so-list" style="margin-top:10px">
+          <details class="so-details" data-role="prealign-matches">
+            <summary>可一对一桥接 {{ (paPreview.matches || []).length }} 条</summary>
+            <div class="so-table-wrap" style="margin-top:6px">
+              <table class="so-table">
+                <thead><tr><th>老库条目（显示名/项目内路径不变）</th><th>目标卷</th><th>物理编号</th><th>明文大小</th></tr></thead>
+                <tbody>
+                  <tr v-for="m in (paPreview.matches || []).slice(0, 100)" :key="m.key">
+                    <td class="so-td-path" :title="m.legacy.project + '/' + m.legacy.virtualPath">{{ m.legacy.virtualPath }}</td>
+                    <td>{{ soVolumeLabel(m.pool.volumeId) }}</td>
+                    <td><code>{{ m.pool.physicalName }}</code></td>
+                    <td>{{ soSize(m.pool.size) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </details>
+          <details class="so-details" data-role="prealign-ambiguous">
+            <summary>歧义清单 {{ (paPreview.ambiguous || []).length }} 组（不自动判定）</summary>
+            <div v-if="!(paPreview.ambiguous || []).length" class="ad-dim" style="margin-top:4px">无</div>
+            <div v-for="(a, i) in (paPreview.ambiguous || []).slice(0, 50)" :key="i" class="so-fail" style="margin-top:4px">
+              <code>{{ a.sha256.slice(0, 16) }}…</code> · {{ a.reason }} · 老库 {{ a.legacy.length }} 条 / 池 {{ a.pool.length }} 个
+            </div>
+          </details>
+          <details class="so-details" data-role="prealign-unmatched">
+            <summary>未匹配清单：池文件 {{ (paPreview.unmatchedPool || []).length }} · 老库条目 {{ (paPreview.unmatchedLegacy || []).length }}（不自动搬/删/收编）</summary>
+            <div class="so-table-wrap" style="margin-top:6px">
+              <table class="so-table">
+                <thead><tr><th>侧</th><th>位置</th><th>大小</th><th>哈希</th><th>建议动作</th></tr></thead>
+                <tbody>
+                  <tr v-for="(u, i) in (paPreview.unmatchedPool || []).slice(0, 50)" :key="'p' + i">
+                    <td>.pool</td><td class="so-td-path" :title="u.physicalPath"><code>{{ u.physicalPath }}</code></td>
+                    <td>{{ soSize(u.size) }}</td><td><code>{{ (u.sha256 || '').slice(0, 12) || '—' }}</code></td>
+                    <td>{{ u.reason || u.suggestedAction }}</td>
+                  </tr>
+                  <tr v-for="(u, i) in (paPreview.unmatchedLegacy || []).slice(0, 50)" :key="'l' + i">
+                    <td>老库</td><td class="so-td-path" :title="u.sourcePath"><code>{{ u.virtualPath }}</code></td>
+                    <td>{{ soSize(u.size) }}</td><td><code>{{ (u.sha256 || '').slice(0, 12) || '—' }}</code></td>
+                    <td>{{ u.reason || u.suggestedAction }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </details>
+        </div>
+      </div>
 
       <!-- 本地确认框（预检文案都在这里过一遍才发请求） -->
       <div v-if="mvConfirm" class="so-mask" @click.self="soConfirmDone(false)">

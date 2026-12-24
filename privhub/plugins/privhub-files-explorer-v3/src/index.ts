@@ -144,6 +144,7 @@ interface FilesLike {
   chunkInit(input: { user: string; project: string; subPath: string; name: string; size: number; key?: string }): Promise<J2Result<{ uploadId: string; chunkSize: number; total: number; uploaded: number[] }>>
   chunkPut(input: { sessionId: string; user: string; index: number; bytes: Buffer }): Promise<J2Result<{ ok: true }>>
   chunkFinish(input: { sessionId: string; user: string; actor?: string; md5?: string }): Promise<J2Result<{ snowflake_id: string; physicalName: string; dedup?: boolean }>>
+  retryMerge(sessionId: string, user: string, actor?: string): Promise<J2Result<{ snowflake_id: string; size: number }>>
 }
 
 function getSvc<T>(ctx: Context, name: string): T | undefined {
@@ -151,7 +152,7 @@ function getSvc<T>(ctx: Context, name: string): T | undefined {
 }
 
 /* ============ 编排上下文：I1 / I2 / I4 / I5 收敛点 ============ */
-class G1Orchestrator {
+export class G1Orchestrator {
   constructor(
     private readonly privhub: PrivHubLike,
     private readonly acl: AclLike | undefined,
@@ -193,10 +194,16 @@ class G1Orchestrator {
     if (!this.ledger || !jobId) return
     try { await this.ledger.jobAtom(jobId, { action, target, status, detail: detail ?? '' }) } catch { /* 忽略 */ }
   }
-  /** I4 jobClose：成功/失败都收口，终态原子落定（供蓝绿"排空在途写入"判断）。判空吞错不阻断业务。 */
+  /** I4 jobClose：成功/失败都收口，终态原子落定（供蓝绿"排空在途写入"判断）。
+   *  6.2（issue#13）：失败不空吞——结构化日志 + I4 entry() 告警，让运维能发现残留 running。 */
   async jobClose(jobId: string, status: 'done' | 'failed', error?: string): Promise<void> {
     if (!jobId || !this.ledger?.jobClose) return
-    try { await this.ledger.jobClose(jobId, { status, ...(error ? { error } : {}) }) } catch { /* 审计不阻断 */ }
+    try { await this.ledger.jobClose(jobId, { status, ...(error ? { error } : {}) }) }
+    catch (e) {
+      const detail = 'g1:jobClose 失败（任务可能残留 running）: ' + jobId + ' ' + status + ' → ' + (e instanceof Error ? e.message : String(e))
+      console.warn('[G1] ' + detail)
+      await this.entry('system', 'g1:job-close-failed', jobId, detail)
+    }
   }
 
   /** I5 广播。 */
@@ -264,6 +271,11 @@ class G1Orchestrator {
     } finally {
       await this.jobClose(jobId, succeeded ? 'done' : 'failed', succeeded ? undefined : failErr)
     }
+  }
+  /** P2-01 手动「重试合并」：委托 J2 真实实现，归属校验由 FileService.retryMerge 按 user 执行。 */
+  async retryMerge(u: User, sessionId: string): Promise<J2Result> {
+    if (!this.files) return this.noJ2()
+    return this.files.retryMerge(sessionId, u.username, u.username)
   }
 
   /* ---------- 下载/预览读链：I1 → I2(view) → J2.read ---------- */
@@ -438,6 +450,11 @@ export function apply(ctx: Context): void {
     const b = await bodyOf(req)
     okOrErr(res, await orch.chunkFinish(u, String(b.id ?? ''), b.md5 ? String(b.md5) : undefined))
   }, 'g1-chunk-finish')
+  route('/privhub/api/g1/chunk-retry-merge', async (req, res) => {
+    const u = userOf(req, res); if (!u) return
+    const b = await bodyOf(req)
+    okOrErr(res, await orch.retryMerge(u, String(b.id ?? '')))
+  }, 'g1-chunk-retry-merge')
 
   /* ---- 下载/预览读链：I1 → I2 → J2.read → 响应流（Range 206/416） ---- */
   route('/privhub/api/g1/read', async (req, res) => {

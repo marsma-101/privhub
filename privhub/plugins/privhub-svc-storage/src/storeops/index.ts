@@ -42,6 +42,7 @@ import { Service } from '@deepseek-ai/cordis'
 import { resolve as resolvePath } from 'node:path'
 import { createDepsResolver, getSvc, type StoreOpsDeps, type UserLike } from './deps'
 import { StoreOpsOrchestrator } from './orchestrator'
+import { PrealignEngine, type PrealignOptions, type PrealignResult } from './prealign'
 import { bindWriteAt } from './pipeline'
 import type { TransformMode } from './deps'
 
@@ -158,6 +159,7 @@ export function registerRoutes(ctx: Context, _svc: StoreOpsService, _hooks?: unk
   const resolveDeps = createDepsResolver(ctx)
   const orch = new StoreOpsOrchestrator(ctx, resolveDeps)
   orch.mount()
+  const prealign = new PrealignEngine()
   /* I2（ctx.acl）：与 deps.ts 同口径的 reflect 惰性取；缺服务时退回项目级 canAccess 兜底。 */
   const acl = getSvc<AclLike>(ctx, 'acl')
 
@@ -235,6 +237,155 @@ export function registerRoutes(ctx: Context, _svc: StoreOpsService, _hooks?: unk
     }
   }, 'storeops-move-preview')
 
+  /* ---------------- 目标盘预对齐（蓝图 bp-3C §6.9 / issue#14，系统管理员） ----------------
+   * POST /privhub/api/storeops/prealign
+   *   body { targetVolumeId?, project?, confirm?, oldKey?, oldKeys? }
+   *   confirm 缺省/false → 只读双侧扫描 + 匹配 + 歧义/未匹配清单（200，不动索引与字节）
+   *   confirm:true       → 202 启动后台桥接任务，进度见 GET prealign-status
+   * 路由自带 method→auth→authz 守卫（storeops/* 不在 admin-acl GUARD_PATHS 表内）。 */
+  ph.route('/privhub/api/storeops/prealign', async (req, res) => {
+    const u = guard(req, res, 'POST', ph)
+    if (!u) return
+    const deps = preflight(res)
+    if (!deps) return
+    const body = await readJsonBody<{
+      targetVolumeId?: string | null
+      project?: string
+      confirm?: boolean
+      oldKey?: string
+      oldKeys?: string[]
+    }>(req, res)
+    if (body === null) return
+    const targetVolumeId = typeof body.targetVolumeId === 'string' && body.targetVolumeId.trim() !== ''
+      ? body.targetVolumeId.trim() : null
+    if (targetVolumeId !== null) {
+      const hit = deps.volumes.list().find((v) => v.id === targetVolumeId)
+      if (!hit) { json(res, 400, { ok: false, error: '目标卷不存在：' + targetVolumeId }); return }
+      if (hit.enabled === false) { json(res, 400, { ok: false, error: '目标卷已停用，不能预对齐' }); return }
+    }
+    const opts: PrealignOptions = {
+      targetVolumeId,
+      project: typeof body.project === 'string' ? body.project.trim() : undefined,
+      oldKey: typeof body.oldKey === 'string' ? body.oldKey : undefined,
+      oldKeys: Array.isArray(body.oldKeys) ? body.oldKeys.map((x) => String(x)) : undefined,
+      confirm: body.confirm === true,
+      actor: u.username,
+    }
+    try {
+      if (!opts.confirm) {
+        const preview = await prealign.preview(deps, opts)
+        json(res, 200, { ok: true, ...preview, note: '只读预览；确认后以 confirm:true 发起桥接（只改索引、不删任何字节）' })
+        return
+      }
+      if (prealign.getStatus().running) {
+        json(res, 409, { ok: false, error: '已有预对齐任务在执行中，请稍后重试' })
+        return
+      }
+      let jobId = 'prealign-local-' + Date.now().toString(36)
+      if (deps.ledger) {
+        try {
+          jobId = await deps.ledger.jobOpen({
+            actor: u.username,
+            action: 'g7:prealign',
+            target: targetVolumeId ?? '全部卷',
+            detail: JSON.stringify({ project: opts.project ?? null }),
+          })
+        } catch (e) {
+          json(res, 500, { ok: false, error: '预对齐任务入账失败：' + (e instanceof Error ? e.message : String(e)) })
+          return
+        }
+      }
+      /* 202 受理 + 后台执行：结果进 I4 任务链与原子记录，完成广播 job:closed（蓝图 8.2）。 */
+      void prealign.apply(deps, opts, jobId)
+        .then(async (result: PrealignResult) => {
+          if (deps.ledger) {
+            try {
+              await deps.ledger.jobClose(jobId, {
+                status: result.failed > 0 ? 'failed' : 'done',
+                ...(result.failed > 0 ? { error: '预对齐失败 ' + result.failed + '/' + result.total + ' 条' } : {}),
+              })
+            } catch (e) {
+              const detail = 'g7:prealign:jobClose 失败：' + jobId + ' → ' + (e instanceof Error ? e.message : String(e))
+              console.warn('[prealign] ' + detail)
+              try { await deps.ledger.entry({ actor: u.username, action: 'g7:prealign:job-close-failed', target: jobId, detail }) } catch { /* 告警不可阻断 */ }
+            }
+            try {
+              await deps.ledger.entry({
+                actor: u.username, action: 'g7:prealign:summary', target: jobId,
+                detail: JSON.stringify({
+                  targetVolumeId, total: result.total, bridged: result.bridged, droppedIndex: result.droppedIndex,
+                  skipped: result.skipped, failed: result.failed, ambiguous: result.ambiguous,
+                  unmatchedLegacy: result.unmatchedLegacy, unmatchedPool: result.unmatchedPool,
+                  neverDeleteBytes: true,
+                }),
+              })
+            } catch { /* 摘要不阻断 */ }
+          }
+          try {
+            const bus = deps.eventBus
+            if (bus && typeof bus.publish === 'function') {
+              const emit = (type: string, payload: unknown): void => { bus.publish(type, payload, 'privhub-storeops') }
+              emit('job:closed', {
+                job_id: jobId, action: 'g7:prealign', actor: u.username,
+                status: result.failed > 0 ? 'failed' : 'done',
+                ok: result.bridged, failed: result.failed, total: result.total,
+                targetVolumeId, ids: result.applied.map((a) => a.oldEntryId),
+                ambiguous: result.ambiguous, unmatchedLegacy: result.unmatchedLegacy, unmatchedPool: result.unmatchedPool,
+                neverDeleteBytes: true,
+              })
+            }
+          } catch { /* 广播不阻断 */ }
+        })
+        .catch((e) => {
+          const msg = e instanceof Error ? e.message : String(e)
+          console.warn('[prealign] 任务异常：' + jobId + ' — ' + msg)
+          if (deps.ledger) {
+            void deps.ledger.jobClose(jobId, { status: 'failed', error: '预对齐异常：' + msg }).catch(() => {})
+          }
+        })
+      json(res, 202, {
+        ok: true, started: true, jobId, phase: 'apply', targetVolumeId,
+        note: '进度见 GET /privhub/api/storeops/prealign-status?jobId=' + encodeURIComponent(jobId),
+      })
+    } catch (e) {
+      json(res, 500, { ok: false, error: e instanceof Error ? e.message : String(e) })
+    }
+  }, 'storeops-prealign')
+
+  /* ---------------- 预对齐状态（面板加载恢复轮询 + 进度） ---------------- */
+  ph.route('/privhub/api/storeops/prealign-status', async (req, res) => {
+    const u = guard(req, res, 'GET', ph)
+    if (!u) return
+    const deps = resolveDeps()
+    const url = new URL(req.url ?? '/', 'http://x')
+    const jobId = url.searchParams.get('jobId') || undefined
+    const local = prealign.getStatus()
+    if (jobId && deps?.ledger) {
+      try {
+        const p = await deps.ledger.progress(jobId)
+        if (p) {
+          const done = p.ok + p.failed
+          json(res, 200, {
+            ok: true,
+            running: p.status === 'running',
+            phase: p.status === 'running' ? 'apply' : 'idle',
+            jobId: p.jobId,
+            action: p.action ?? 'g7:prealign',
+            done, total: p.total, ok: p.ok, failed: p.failed,
+            skipped: local.jobId === jobId ? local.skipped : 0,
+            targetVolumeId: local.jobId === jobId ? local.targetVolumeId : null,
+            startedAt: local.jobId === jobId ? local.startedAt : null,
+            finishedAt: local.jobId === jobId ? local.finishedAt : null,
+            lastError: p.error || null,
+            lastResult: local.jobId === jobId ? local.lastResult : null,
+          })
+          return
+        }
+      } catch { /* 账本抖动 → 回落本地状态 */ }
+    }
+    json(res, 200, { ok: true, ...local })
+  }, 'storeops-prealign-status')
+
   /* ---------------- 启动搬移 ---------------- */
   ph.route('/privhub/api/storeops/move', async (req, res) => {
     const u = guard(req, res, 'POST', ph)
@@ -279,6 +430,10 @@ export function registerRoutes(ctx: Context, _svc: StoreOpsService, _hooks?: unk
     /* 2026-12-10 P0 暗门 D3：全明文模式下禁止 storeops 把文件转成密文。 */
     if (mode === 'encrypt' && (deps.storage as unknown as { plaintextAll?: boolean }).plaintextAll === true) {
       json(res, 410, { ok: false, error: '全明文模式已开启，不能加密成密文（请关闭 PRIVHUB_PLAIN_ALL 后重启）' }); return
+    }
+    /* 蓝图 bp-gen.md:41 / bp-3D.md:110：两态下均不面向新写入提供「加密」，不产生新密文。 */
+    if (mode === 'encrypt') {
+      json(res, 410, { ok: false, error: '本期不提供「加密成密文」形态，仅支持「保持 / 解密」' }); return
     }
     const gapMs = Number.isFinite(Number(body.gapMs)) ? Math.max(0, Math.min(1000, Math.floor(Number(body.gapMs)))) : 20
     /* 迁移方式（蓝图 3-D §2.5）：full = 忽略记录与查重全部重搬；其余一律增量（默认）。 */
@@ -334,6 +489,10 @@ export function registerRoutes(ctx: Context, _svc: StoreOpsService, _hooks?: unk
     /* 2026-12-10 P0 暗门 D3：全明文模式下禁止就地换形态成密文。 */
     if (mode === 'encrypt' && (deps.storage as unknown as { plaintextAll?: boolean }).plaintextAll === true) {
       json(res, 410, { ok: false, error: '全明文模式已开启，不能加密成密文（请关闭 PRIVHUB_PLAIN_ALL 后重启）' }); return
+    }
+    /* 蓝图 bp-gen.md:41 / bp-3D.md:110：两态下均不提供主动加密，就地换形态仅支持 decrypt。 */
+    if (mode === 'encrypt') {
+      json(res, 410, { ok: false, error: '本期不提供「加密成密文」形态，仅支持「解密」' }); return
     }
     const entry = deps.fileindex.get(id)
     if (!entry) { json(res, 404, { ok: false, error: '文件不存在：' + id }); return }

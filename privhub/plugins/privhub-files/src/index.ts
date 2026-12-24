@@ -110,7 +110,7 @@ interface StoreLike {
 }
 /** I3 索引 API（10 个，挂 ctx.fileindex.api）。 */
 interface I3ApiLike {
-  allocName(opts?: { date?: string; ext?: string; isEncrypted?: boolean; diskExists?: (name: string) => boolean }): J2Result<{ physicalName: string; candidate: number; date: string }>
+  allocName(opts?: { date?: string; ext?: string; isEncrypted?: boolean; diskExists?: (name: string) => boolean }): J2Result<{ physicalName: string; candidate: number; date: string; snowflake_id: string }>
   register(input: {
     physical_name: string; volume_id: string; physical_path: string; original_name: string
     file_ext?: string; file_type?: string; mime_type?: string; size_bytes: number; md5: string
@@ -217,6 +217,25 @@ function getSvc<T>(ctx: Context, key: string): T | undefined {
   try { return ctx.reflect?.get?.(key, false) as T | undefined } catch { return undefined }
 }
 
+/** 编辑锁的名字级临界区（蓝图 bp-be.md:64-77）：重命名/移动/删除与 content 锁互相拦截。 */
+interface NameLockLike {
+  withNameLock<T>(user: string, project: string, paths: string[], fn: () => Promise<T>): Promise<
+    { ok: true; value: T } | { ok: false; holder: { user: string } }
+  >
+}
+async function withNameGuard<T>(
+  ctx: Context, res: ServerResponse, user: string, project: string, paths: string[], fn: () => Promise<T>,
+): Promise<boolean> {
+  const lk = getSvc<NameLockLike>(ctx, 'lock')
+  if (!lk) { await fn(); return true }
+  const r = await lk.withNameLock(user, project, paths, fn)
+  if (!r.ok) {
+    json(res, 409, { ok: false, error: '文件正被 ' + (r.holder.user || '他人') + ' 修改，请稍后重试' })
+    return false
+  }
+  return true
+}
+
 const dataRootDir = process.env.PRIVHUB_DATA_ROOT?.trim() || process.env.PRIVHUB_ROOT?.trim() || process.cwd()
 
 /* ============ 分片会话：chunk_sessions 表（P2-26 入库） ============ */
@@ -242,6 +261,9 @@ interface ChunkSession {
   createdAt: number
   updatedAt: number
   chunks: number[]
+  /** P2-01：合并失败状态（临时区保留、自动重试最多 2 次、可手动重试合并）。 */
+  mergeFailed?: boolean
+  mergeAttempts?: number
 }
 interface ChunkSessionsTable { version: 1; sessions: ChunkSession[] }
 
@@ -332,11 +354,17 @@ export class FileService {
     if (!ledger?.jobOpen) return null
     try { return await ledger.jobOpen({ actor, action, target }) } catch { return null }
   }
-  /** I4 jobClose：成功/失败都收口，终态原子落定（供蓝绿"排空在途写入"判断）。判空吞错不阻断业务。 */
+  /** I4 jobClose：成功/失败都收口，终态原子落定（供蓝绿"排空在途写入"判断）。
+   *  6.2（issue#13）：失败不空吞——结构化日志 + I4 entry() 告警，让运维能发现残留 running。 */
   private async jobClose(jobId: string | null, status: 'done' | 'failed', error?: string): Promise<void> {
     const ledger = this.ledger()
     if (!jobId || !ledger?.jobClose) return
-    try { await ledger.jobClose(jobId, { status, ...(error ? { error } : {}) }) } catch { /* 记账不阻断业务 */ }
+    try { await ledger.jobClose(jobId, { status, ...(error ? { error } : {}) }) }
+    catch (e) {
+      const detail = 'g1:jobClose 失败（任务可能残留 running）: ' + jobId + ' ' + status + ' → ' + (e instanceof Error ? e.message : String(e))
+      console.warn('[J2] ' + detail)
+      await this.ledgerEntry('system', 'g1:job-close-failed', jobId, detail)
+    }
   }
   /** I5 事件发布（file:written/deleted/moved/uploaded；publish 同步返回不阻塞）。 */
   private emit(type: string, payload: unknown): void {
@@ -547,9 +575,14 @@ export class FileService {
     this.emit('file:deleted', { snowflake_id: id, soft: true })
     return { ok: true, value: { ok: true } }
   }
-  async restore(id: string, actor = 'system'): Promise<J2Result<{ ok: true }>> {
+  async restore(id: string, actor = 'system', newName?: string): Promise<J2Result<{ ok: true }>> {
     const fi = this.fi()
     if (!fi?.api) return this.bad('E_NOT_READY', 'I3 索引未就绪')
+    /* 冲突改名重试：改名写入条目真实原文件名（逻辑名，物理 M 名不变，bp-data §三）。 */
+    if (newName && typeof fi.renameEntry === 'function') {
+      const renamed = fi.renameEntry(String(id), String(newName).trim())
+      if (!renamed) return this.bad('E_NAME_CONFLICT', '改名失败：目标位置已有同名文件', { conflict: true })
+    }
     /* 同名扫描：I3.restore 内部查 project+logical_path+name 冲突，冲突返回 E_NAME_CONFLICT。 */
     const r = this.i3(fi.api.restore({ snowflake_id: String(id ?? ''), actor }))
     if (!r.ok) {
@@ -780,12 +813,30 @@ export class FileService {
       if (bytes.length !== s.size) {
         return this.bad('E_SIZE', '分片总大小与声明不一致', { status: 409, size: bytes.length, expected: s.size })
       }
-      /* 查重 toast 聚合：与 create 同一口径（create 内部 dedupCheck 带 project）。 */
-      const created = await this.create({
-        bytes, project: s.project, logicalPath: (s.subPath ? s.subPath + '/' : '') + s.name,
-        md5: input.md5, actor: input.actor,
-      })
-      if (!created.ok || !created.value) return this.bad(created.code ?? 'E_FAIL', created.error ?? '合并落盘失败')
+      /* 查重 toast 聚合：与 create 同一口径（create 内部 dedupCheck 带 project）。
+       * P2-01：合并失败时临时区保留、自动重试最多 2 次（1/5 秒），仍失败标「合并失败」可手动重试合并。 */
+      let created: J2Result<{ snowflake_id: string; physicalName: string }> | null = null
+      let lastErr = ''
+      for (let attempt = 0; attempt <= 2; attempt++) {
+        try {
+          created = await this.create({
+            bytes, project: s.project, logicalPath: (s.subPath ? s.subPath + '/' : '') + s.name,
+            md5: input.md5, actor: input.actor,
+          })
+          if (created.ok && created.value) break
+          lastErr = created.error ?? '合并落盘失败'
+        } catch (e) {
+          lastErr = e instanceof Error ? e.message : String(e)
+        }
+        if (attempt < 2) await new Promise((r) => setTimeout(r, attempt === 0 ? 1000 : 5000))
+      }
+      if (!created || !created.ok || !created.value) {
+        const table = await this.loadTable()
+        const cur = table.sessions.find((x) => x.id === s.id)
+        if (cur) { cur.mergeFailed = true; cur.mergeAttempts = 2; cur.updatedAt = Date.now(); await this.saveTable(table) }
+        return this.bad('E_MERGE', '合并失败（已自动重试 2 次，临时区保留，可手动「重试合并」）：' + lastErr,
+          { status: 409, mergeFailed: true, mergeAttempts: 2 })
+      }
       await this.removeSessionFiles(s.id)
       const table = await this.loadTable()
       await this.saveTable({ version: 1, sessions: table.sessions.filter((x) => x.id !== s.id) })
@@ -793,8 +844,23 @@ export class FileService {
         JSON.stringify({ chunks: total, size: bytes.length }))
       return { ok: true, value: { snowflake_id: created.value.snowflake_id, size: bytes.length } }
     } catch (e) {
-      return this.bad('E_MERGE', '合并失败：' + (e instanceof Error ? e.message : String(e)), { status: 409 })
+      return this.bad('E_MERGE', '合并失败：' + (e instanceof Error ? e.message : String(e)),
+        { status: 409, mergeFailed: true })
     }
+  }
+
+  /** P2-01：手动「重试合并」：仅对保留临时区的合并失败会话放行，幂等防重复合并。 */
+  async retryMerge(sessionId: string, user: string, actor?: string): Promise<J2Result<{ snowflake_id: string; size: number }>> {
+    const table = await this.loadTable()
+    const s = table.sessions.find((x) => x.id === sessionId && x.user === user)
+    if (!s) return this.bad('E_SESSION', '上传会话不存在或已过期', { status: 404 })
+    if (!s.mergeFailed) return this.bad('E_STATE', '该会话不是「合并失败」，无需重试合并', { status: 409 })
+    const r = await this.chunkFinish({ sessionId, user, actor })
+    if (r.ok) {
+      const cur = await this.loadTable()
+      await this.saveTable({ version: 1, sessions: cur.sessions.filter((x) => x.id !== sessionId) })
+    }
+    return r
   }
 }
 
@@ -1287,14 +1353,16 @@ export function apply(ctx: Context): void {
     const b = await bodyOf(req)
     const project = String(b.project ?? ''), delPath = String(b.path ?? '')
     if (!privhub.canAccess(u, project)) return json(res, 403, { ok: false, error: '无权限' })
-    const fi = getSvc<FileIndexLike>(ctx, 'fileindex')
-    const entry = fi?.getByPath?.(project, delPath)
-    /* 优先 J2 原子（雪花 ID 软删）；索引查不到（目录/老条目）回退 core.moveToTrash。 */
-    let ok = false
-    if (entry?.snowflake_id) ok = (await svc.delete(entry.snowflake_id, u.username)).ok
-    if (!ok) ok = await privhub.moveToTrash(project, delPath, u.username)
-    json(res, ok ? 200 : 400, ok ? { ok: true } : { ok: false, error: '删除失败' })
-    if (ok) { void audit(u, 'delete', project + '/' + delPath); changed(project, delPath, 'deleted', undefined, true) }
+    if (!await withNameGuard(ctx, res, u.username, project, [delPath], async () => {
+      const fi = getSvc<FileIndexLike>(ctx, 'fileindex')
+      const entry = fi?.getByPath?.(project, delPath)
+      /* 优先 J2 原子（雪花 ID 软删）；索引查不到（目录/老条目）回退 core.moveToTrash。 */
+      let ok = false
+      if (entry?.snowflake_id) ok = (await svc.delete(entry.snowflake_id, u.username)).ok
+      if (!ok) ok = await privhub.moveToTrash(project, delPath, u.username)
+      json(res, ok ? 200 : 400, ok ? { ok: true } : { ok: false, error: '删除失败' })
+      if (ok) { void audit(u, 'delete', project + '/' + delPath); changed(project, delPath, 'deleted', undefined, true) }
+    })) return
   }, 'delete')
 
   /* 重命名：走 J2.rename（物理 M 名不变，只改逻辑名） */
@@ -1303,18 +1371,20 @@ export function apply(ctx: Context): void {
     const b = await bodyOf(req)
     const project = String(b.project ?? ''), renPath = String(b.path ?? ''), newName = String(b.newName ?? '')
     if (!privhub.canAccess(u, project)) return json(res, 403, { ok: false, error: '无权限' })
-    const fi = getSvc<FileIndexLike>(ctx, 'fileindex')
-    const entry = fi?.getByPath?.(project, renPath)
-    let ok = false
-    if (entry?.snowflake_id) ok = (await svc.rename(entry.snowflake_id, newName, u.username)).ok
-    if (!ok) ok = await privhub.renameEntry(project, renPath, newName)
-    json(res, ok ? 200 : 400, ok ? { ok: true } : { ok: false, error: '重命名失败' })
-    if (ok) {
-      void audit(u, 'rename', project + '/' + renPath, '-> ' + newName)
-      const p = renPath.replace(/\\/g, '/')
-      const newPath = p.includes('/') ? p.slice(0, p.lastIndexOf('/') + 1) + newName : newName
-      changed(project, p, 'renamed', newPath)
-    }
+    if (!await withNameGuard(ctx, res, u.username, project, [renPath], async () => {
+      const fi = getSvc<FileIndexLike>(ctx, 'fileindex')
+      const entry = fi?.getByPath?.(project, renPath)
+      let ok = false
+      if (entry?.snowflake_id) ok = (await svc.rename(entry.snowflake_id, newName, u.username)).ok
+      if (!ok) ok = await privhub.renameEntry(project, renPath, newName)
+      json(res, ok ? 200 : 400, ok ? { ok: true } : { ok: false, error: '重命名失败' })
+      if (ok) {
+        void audit(u, 'rename', project + '/' + renPath, '-> ' + newName)
+        const p = renPath.replace(/\\/g, '/')
+        const newPath = p.includes('/') ? p.slice(0, p.lastIndexOf('/') + 1) + newName : newName
+        changed(project, p, 'renamed', newPath)
+      }
+    })) return
   }, 'rename')
 
   /* 移动：物理字节不动，只改 virtualPath（索引 moveEntry）。 */
@@ -1323,35 +1393,37 @@ export function apply(ctx: Context): void {
     const b = await bodyOf(req)
     const project = String(b.project ?? ''), from = String(b.from ?? ''), toDir = String(b.toDir ?? '').trim().replace(/^\/+|\/+$/g, '')
     if (!privhub.canAccess(u, project)) return json(res, 403, { ok: false, error: '无权限' })
-    const fi = getSvc<FileIndexLike>(ctx, 'fileindex') as unknown as {
-      getByPath?: (p: string, v: string) => { id?: unknown } | null
-      moveEntry?: (id: string, toDir: string) => number
-    } | undefined
-    let moved = -1
-    try {
-      const src = fi?.getByPath?.(project, from)
-      if (src && typeof src.id === 'string' && typeof fi?.moveEntry === 'function') moved = fi.moveEntry(src.id, toDir)
-    } catch { /* 落物理分支 */ }
-    if (moved >= 0) {
-      const newPath = toDir === '' ? basename(from) : toDir + '/' + basename(from)
-      json(res, 200, { ok: true, to: toDir === '' ? '' : newPath })
-      void audit(u, 'move', project + '/' + from, '-> ' + newPath)
-      changed(project, from, 'moved', newPath)
-      return
-    }
-    /* 物理回退（含 realpath 安全校验）。 */
-    const base = resolve(privhub.dataRoot, project)
-    const src = resolve(base, from)
-    if (src === base || !src.startsWith(base + sep) || !existsSync(src)) return json(res, 400, { ok: false, error: '源不存在' })
-    const destDir = toDir === '' ? base : resolve(base, toDir)
-    if (destDir !== base && (!destDir.startsWith(base + sep) || !existsSync(destDir))) return json(res, 400, { ok: false, error: '目标目录不存在' })
-    if (destDir === src) return json(res, 400, { ok: false, error: '已在目标目录' })
-    const dest = join(destDir, basename(src))
-    if (existsSync(dest)) return json(res, 400, { ok: false, error: '目标目录已存在同名项' })
-    try { await rename(src, dest) } catch { return json(res, 400, { ok: false, error: '移动失败' }) }
-    json(res, 200, { ok: true, to: toDir === '' ? '' : toDir + '/' + basename(src) })
-    void audit(u, 'move', project + '/' + from, '-> ' + (toDir === '' ? '' : toDir + '/') + basename(src))
-    changed(project, from, 'moved', toDir === '' ? basename(src) : toDir + '/' + basename(src))
+    if (!await withNameGuard(ctx, res, u.username, project, [from], async () => {
+      const fi = getSvc<FileIndexLike>(ctx, 'fileindex') as unknown as {
+        getByPath?: (p: string, v: string) => { id?: unknown } | null
+        moveEntry?: (id: string, toDir: string) => number
+      } | undefined
+      let moved = -1
+      try {
+        const src = fi?.getByPath?.(project, from)
+        if (src && typeof src.id === 'string' && typeof fi?.moveEntry === 'function') moved = fi.moveEntry(src.id, toDir)
+      } catch { /* 落物理分支 */ }
+      if (moved >= 0) {
+        const newPath = toDir === '' ? basename(from) : toDir + '/' + basename(from)
+        json(res, 200, { ok: true, to: toDir === '' ? '' : newPath })
+        void audit(u, 'move', project + '/' + from, '-> ' + newPath)
+        changed(project, from, 'moved', newPath)
+        return
+      }
+      /* 物理回退（含 realpath 安全校验）。 */
+      const base = resolve(privhub.dataRoot, project)
+      const src = resolve(base, from)
+      if (src === base || !src.startsWith(base + sep) || !existsSync(src)) { json(res, 400, { ok: false, error: '源不存在' }); return }
+      const destDir = toDir === '' ? base : resolve(base, toDir)
+      if (destDir !== base && (!destDir.startsWith(base + sep) || !existsSync(destDir))) { json(res, 400, { ok: false, error: '目标目录不存在' }); return }
+      if (destDir === src) { json(res, 400, { ok: false, error: '已在目标目录' }); return }
+      const dest = join(destDir, basename(src))
+      if (existsSync(dest)) { json(res, 400, { ok: false, error: '目标目录已存在同名项' }); return }
+      try { await rename(src, dest) } catch { json(res, 400, { ok: false, error: '移动失败' }); return }
+      json(res, 200, { ok: true, to: toDir === '' ? '' : toDir + '/' + basename(src) })
+      void audit(u, 'move', project + '/' + from, '-> ' + (toDir === '' ? '' : toDir + '/') + basename(src))
+      changed(project, from, 'moved', toDir === '' ? basename(src) : toDir + '/' + basename(src))
+    })) return
   }, 'move')
 
   /* 下载（HTTP Range 206/416） */

@@ -81,6 +81,8 @@
  * | `upload:progress` | upload → 上传队列 | `{ name, sub, status, percent?, index, total, error?, terminal? }` | 单文件进度/失败（`status` = uploading/ok/fail） | 发：`g1upload.js` 的逐文件循环；收：`g1upload.js` 的队列组件 | bus |
  * | `upload:done` | upload → 上传队列 | `{ ok, total, fails }` | 「这一批传完了」→ 队列收尾并刷新列表 | 发：`g1upload.js:318`；收：`g1upload.js:434` | bus |
  * | `upload:retry-failed` | 上传队列 → 上传队列 | `{}` | 「重试失败项」（按钮与队列组件同插件内自循环） | 发：`g1upload.js:416`；收：`g1upload.js:374` | bus |
+ * | `upload:resume-session` | 上传队列 → upload | `{}` | 「手动续传」（恢复已中断/部分失败的分片会话，24h 过期或关标签页提示从头上传；bp-3B §五） | 发：`g1upload.js` 队列按钮；收：`g1upload.js` 控制器 | bus |
+ * | `upload:retry-merge` | 上传队列 → upload | `{}` | 「重试合并」（合并失败临时区保留后手动重试，幂等防重复合并；bp-3B §五） | 发：`g1upload.js` 队列按钮；收：`g1upload.js` 控制器 | bus |
  * | `file:uploaded` | upload → （跨插件） | `{ project, path, name }` | 「这个文件传完了」→ 收藏/最近等侧车登记 | 发：`g1upload.js:305`；收：跨插件消费方 | out |
  * | `invite:open` | 内容区 → invite | `{ project }` | 「打开邀请面板」 | 发：`panel.js:555`；收：`privhub-files-invite` | out |
  * | `dataview:new` | 目录树 → dataview | `{ project, path }` | 「在这里新建数据视图」 | 发：`tree.js:101`；收：`privhub-files-dataview` | out |

@@ -77,6 +77,7 @@ interface LedgerLike {
   } | null>
   stats(): Promise<{ healthy: boolean; jobs?: { open: number; closed: number; incomplete: number } }>
   entry(e: { actor?: string; action: string; target?: string; detail?: string }): Promise<unknown>
+  query?(filter: { action?: string; target?: string; limit?: number }): Promise<Array<{ action?: string; target?: string }>>
   /** 6.3（issue#13）：人工收口僵尸任务（管理员手动 close 出口）。 */
   jobClose?(jobId: string, st: { status: 'done' | 'failed' | 'cancelled'; error?: string }): Promise<unknown>
 }
@@ -128,9 +129,32 @@ export function apply(ctx: Context): void {
     return u
   }
 
+  /* 维护态写隔离统一走 core 的 PrivHubStore.route（bp-ops.md:154-155 P0-08 打回点）：
+   * 此前本插件自建 route() 直调 webServer.register，绕过 core 的 frozen/maintenance 闸门，
+   * 使 /status/retry 与 /status/close 在恢复维护窗口仍可写账本。core 不可用时按同口径
+   * 就地返回 503 PRIVHUB_MAINTENANCE，不留旁路。 */
+  const privhub = reflect?.get?.('privhub', false) as {
+    route?: (path: string, handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>, label?: string) => void
+    maintenance?: { active: boolean }
+  } | undefined
   const route = (path: string, handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>, label: string): void => {
+    if (typeof privhub?.route === 'function') {
+      privhub.route(path, handler, label)
+      return
+    }
     ctx.effect(() => {
-      webServer.register({ kind: 'exact', path, handler }, label)
+      webServer.register({ kind: 'exact', path, handler: (req, res) => {
+        const method = (req.method ?? 'GET').toUpperCase()
+        if (privhub?.maintenance?.active && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+          json(res, 503, {
+            ok: false,
+            code: 'PRIVHUB_MAINTENANCE',
+            error: '系统处于恢复维护窗口，已隔离用户写操作，请稍后重试',
+          })
+          return
+        }
+        return handler(req, res)
+      } }, label)
       return () => { /* webServer 按 effect 生命周期回收 exact 路由 */ }
     }, label)
   }
@@ -274,9 +298,17 @@ export function apply(ctx: Context): void {
     }
   }, 'status-drain')
 
-  /* ---------- 逐任务「重试」（P2-32：重启按钮改重试） ----------
-   * 只对 failed 且 replayable 的任务放行；先查 replayPlan 防止对运行中/已完成任务误操作。
-   * 记账 + 发事件，不直接调用 G7/G1（蓝图：job_id 仅关联键）。 */
+  /* ---------- 逐任务「重启」（bp-3C §3.1 P1-07：重跑已收口为失败的任务链） ----------
+   * 仅系统管理员 + 二次确认 + 进行中幂等 + 同一任务链最多 3 次（达上限标「需人工处置」）；
+   * 记账 + 发事件，不直接调用 G7/G1（蓝图：job_id 仅关联键，也不重启服务进程）。 */
+  const MAX_RESTARTS = 3
+  const restartInFlight = new Set<string>()
+  const restartCount = async (jobId: string): Promise<number> => {
+    try {
+      const rows = await ledger?.query?.({ action: 'status:retry-requested', target: jobId, limit: 1000 })
+      return Array.isArray(rows) ? rows.filter((r) => r.target === jobId && r.action === 'status:retry-requested').length : 0
+    } catch { return 0 }
+  }
   route('/privhub/api/status/retry', async (req, res) => {
     const u = adminOnly(req, res)
     if (!u) return
@@ -288,27 +320,44 @@ export function apply(ctx: Context): void {
     }
     const jobId = String(body.job_id ?? '').trim()
     if (!jobId) return json(res, 400, { ok: false, error: '缺少 job_id' })
+    if (body.confirm !== true) {
+      return json(res, 400, { ok: false, error: '重跑失败任务链须系统管理员二次确认（confirm=true）' })
+    }
+    if (restartInFlight.has(jobId)) return json(res, 409, { ok: false, error: '重启进行中', code: 'PRIVHUB_RESTART_IN_PROGRESS' })
     try {
       const plan = await ledger.replayPlan(jobId)
       if (!plan) return json(res, 404, { ok: false, error: '任务不存在（job_id 无对应 I4 记录）' })
       if (!plan.replayable || plan.status !== 'failed') {
-        return json(res, 409, { ok: false, error: plan.reason ?? '该任务不可重试（仅失败任务可重试）' })
+        return json(res, 409, { ok: false, error: plan.reason ?? '该任务不可重启（仅已收口为失败的任务链可重跑）' })
       }
-      await ledger.entry({
-        actor: u.username,
-        action: 'status:retry-requested',
-        target: jobId,
-        detail: JSON.stringify({ resumeFrom: plan.resumeFrom ?? 1, steps: plan.steps.length }),
-      })
-      const emit = ctx.emit as unknown as (name: string, payload: unknown) => void
-      emit('job:retry-requested', { jobId, requestedBy: 'status-board', at: Date.now() })
-      json(res, 200, {
-        ok: true,
-        jobId,
-        queued: true,
-        resumeFrom: plan.resumeFrom ?? 1,
-        note: '重试请求已登记并广播；实际续跑由编排方（G7/G1）消费 job:retry-requested 完成，进度仍以 I4 为准。',
-      })
+      const used = await restartCount(jobId)
+      if (used >= MAX_RESTARTS) {
+        return json(res, 409, {
+          ok: false, code: 'PRIVHUB_RESTART_LIMIT',
+          error: '需人工处置：同一任务链最多重启 ' + MAX_RESTARTS + ' 次（已用 ' + used + ' 次），转对账人工确认',
+          restartCount: used, restartLimit: MAX_RESTARTS, manualRequired: true,
+        })
+      }
+      restartInFlight.add(jobId)
+      try {
+        await ledger.entry({
+          actor: u.username,
+          action: 'status:retry-requested',
+          target: jobId,
+          detail: JSON.stringify({ resumeFrom: plan.resumeFrom ?? 1, steps: plan.steps.length, restartNo: used + 1, confirm: true }),
+        })
+        const emit = ctx.emit as unknown as (name: string, payload: unknown) => void
+        emit('job:retry-requested', { jobId, requestedBy: 'status-board', at: Date.now(), restartNo: used + 1 })
+        json(res, 200, {
+          ok: true,
+          jobId,
+          queued: true,
+          restartCount: used + 1,
+          restartLimit: MAX_RESTARTS,
+          resumeFrom: plan.resumeFrom ?? 1,
+          note: '重启请求已登记并广播；重跑失败任务链由编排方消费 job:retry-requested 完成，原任务链记录保留，进度仍以 I4 为准。',
+        })
+      } finally { restartInFlight.delete(jobId) }
     } catch (e) {
       json(res, 500, { ok: false, error: e instanceof Error ? e.message : '重试请求失败' })
     }

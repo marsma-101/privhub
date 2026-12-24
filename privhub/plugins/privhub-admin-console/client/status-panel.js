@@ -200,7 +200,7 @@ const StatusPanel = {
       this.error = ''
       try {
         const r = await req('/privhub/api/status/retry', {
-          method: 'POST', body: JSON.stringify({ job_id: job.jobId }),
+          method: 'POST', body: JSON.stringify({ job_id: job.jobId, confirm: true }),
         })
         if (!r.ok) this.error = r.error
         else this.error = '重试请求已登记（从第 ' + resume + ' 个原子续跑）；实际执行由编排方消费事件完成，稍后自动刷新进度。'

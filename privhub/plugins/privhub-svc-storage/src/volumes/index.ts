@@ -48,8 +48,9 @@ import {
   emptyVolumeStore, normalizeVolumeStore, newVolumeId, defaultLabelFor,
   validateVolumeRoot, isWritable, pickWriteVolume, pickColdVolume,
   selectTieringCandidates, worthTiering, layoutOf, tieredPathOf, isBackupVolume,
+  validateVolumeRoles, volumeRoles,
   VOLUME_STORE_VERSION, VOLUME_ID_RE,
-  type VolumeRecord, type VolumeStore, type VolumeStat, type VolumeView, type VolumeLayout,
+  type VolumeRecord, type VolumeStore, type VolumeStat, type VolumeView, type VolumeLayout, type VolumeRoleFlag,
 } from './volumes-core'
 import { readJsonStoreLenient, msgOf } from '../../../privhub-core/src/json-store'
 import { registerVolumeRoutes } from './routes'
@@ -629,6 +630,8 @@ export class VolumeService extends Service {
     layout?: 'flat' | 'tiered'
     /** 用途标记（2026-12-10）：'backup' = 备份专用，不参与分层写入。 */
     purpose?: 'backup'
+    /** 蓝图 bp-3D.md:28：角色独立标记集合（hot / owner / backup）。 */
+    roles?: VolumeRoleFlag[]
   }): Promise<{ ok: true; volume: VolumeRecord } | { ok: false; error: string }> {
     await this.ready
     const root = String(input.root ?? '').trim()
@@ -645,17 +648,31 @@ export class VolumeService extends Service {
       if (other.startsWith(norm + sep)) return { ok: false, error: '「' + v.label + '」在这个位置内部，请换一个' }
     }
 
+    const roles = input.roles !== undefined ? [...new Set(input.roles)] : null
+    if (roles) {
+      const badRoles = validateVolumeRoles(roles)
+      if (badRoles) return { ok: false, error: badRoles }
+    }
     const role = input.role === 'hot' || input.role === 'cold' ? input.role : 'any'
+    /* 蓝图 bp-3D.md:28：roles 与遗留 purpose:'backup' 混用不得绕过互斥校验
+     * （如 {roles:['hot'], purpose:'backup'} → 必须 400，与 volumes-core 同口径）。 */
+    const purpose: 'backup' | undefined = input.purpose === 'backup' ? 'backup' : undefined
+    if (purpose === 'backup') {
+      const effectiveRoles = roles ?? (role === 'hot' ? ['hot'] : [])
+      const badCombo = validateVolumeRoles([...effectiveRoles, 'backup'])
+      if (badCombo) return { ok: false, error: badCombo }
+    }
     const hw = Number(input.highWatermark)
     const rec: VolumeRecord = {
       id: newVolumeId(),
       label: (input.label ?? '').trim() !== '' ? String(input.label).trim().slice(0, 60) : defaultLabelFor(norm, role),
       root: norm,
       role,
+      ...(roles ? { roles } : {}),
       highWatermark: Number.isFinite(hw) ? Math.max(1, Math.min(99, Math.round(hw))) : 10,
       enabled: true,
       ...(input.layout === 'tiered' || input.layout === 'flat' ? { layout: input.layout } : {}),
-      ...(input.purpose === 'backup' ? { purpose: 'backup' as const } : {}),
+      ...(purpose ? { purpose } : {}),
       createdAt: Date.now(),
       ...(input.note ? { note: String(input.note).slice(0, 200) } : {}),
     }
@@ -684,10 +701,28 @@ export class VolumeService extends Service {
     layout?: 'flat' | 'tiered'
     /** 用途标记（2026-12-10）：'backup' = 备份专用；null = 清除标记（普通卷）。 */
     purpose?: 'backup' | null
+    /** 角色独立标记集合（蓝图 bp-3D.md:28）；null = 清除。 */
+    roles?: VolumeRoleFlag[] | null
   }): Promise<{ ok: true; volume: VolumeRecord } | { ok: false; error: string }> {
     await this.ready
     const v = this.store.volumes.find((x) => x.id === id)
     if (!v) return { ok: false, error: '卷不存在' }
+    /* 与 add 同源：roles/role 与 purpose:'backup' 的组合不得绕过互斥（P1-11）。 */
+    const nextRoles = patch.roles !== undefined
+      ? (patch.roles === null ? [] : [...new Set(patch.roles)])
+      : (patch.role === 'hot' ? ['hot'] : volumeRoles(v))
+    const wantsBackup = patch.purpose === 'backup' || (patch.purpose === undefined && v.purpose === 'backup')
+    const badCombo = validateVolumeRoles(wantsBackup ? [...nextRoles, 'backup'] : nextRoles)
+    if (badCombo) return { ok: false, error: badCombo }
+    if (patch.roles !== undefined) {
+      const nextRoles = patch.roles === null ? [] : [...new Set(patch.roles)]
+      const badRoles = validateVolumeRoles(nextRoles)
+      if (badRoles) return { ok: false, error: badRoles }
+      v.roles = nextRoles
+      v.role = nextRoles.includes('hot') ? 'hot' : 'any'
+      if (nextRoles.includes('backup')) v.purpose = 'backup'
+      else if (v.purpose === 'backup' && patch.roles !== undefined) delete v.purpose
+    }
 
     if (typeof patch.label === 'string' && patch.label.trim() !== '') v.label = patch.label.trim().slice(0, 60)
     if (patch.role === 'hot' || patch.role === 'cold' || patch.role === 'any') v.role = patch.role
@@ -710,15 +745,13 @@ export class VolumeService extends Service {
   }
 
   /**
-   * 卸载一个卷。
-   *
-   * **有文件在上面就拒绝** —— 除非 `force`。原因：删掉卷配置后，
-   * 那些条目的 `volumeId` 就指向虚空，文件立刻全部不可读（但字节还在盘上）。
-   * 强制卸载保留字节，自检会报「有 N 个文件属于已卸载的卷」，
-   * 用户把卷加回来（同一路径）就能恢复。
+   * 卸载一个卷（蓝图 bp-3D.md:32-34：不提供强制卸载）。
+   * 全部前置条件满足才允许：无在用文件引用、无在写/在搬/在备份任务、
+   * 非默认写入卷、非默认归属卷、非唯一标记 hot 的卷。
    */
   async remove(id: string, fileCount: number, force = false): Promise<{ ok: true } | { ok: false; error: string }> {
     await this.ready
+    if (force) return { ok: false, error: '不提供强制卸载：请先满足全部卸载前置条件' }
     const idx = this.store.volumes.findIndex((x) => x.id === id)
     if (idx < 0) return { ok: false, error: '卷不存在' }
     /* 系统库根不可卸载：它是本实例的数据所在地，由系统自动识别（不是用户挂的盘）。
@@ -727,17 +760,45 @@ export class VolumeService extends Service {
     if (this.isSystemVolume(this.store.volumes[idx])) {
       return { ok: false, error: '系统库根不可卸载：它是本实例的文件库（数据就在这里）。要换位置请改存储配置后重启。' }
     }
-    if (fileCount > 0 && !force) {
-      return {
-        ok: false,
-        error: '这个卷上还有 ' + fileCount + ' 个文件。请先把它们搬到别的卷，或确认「强制卸载」（字节会保留在盘上，但暂时不可访问）。',
-      }
+    if (fileCount > 0) {
+      return { ok: false, error: '这个卷上还有 ' + fileCount + ' 个在用文件，请先搬到别的卷' }
+    }
+    const busy = this.inFlightReason()
+    if (busy) return { ok: false, error: busy }
+    if (this.store.defaultVolumeId === id) return { ok: false, error: '该卷是当前默认写入卷，请先改默认写入卷' }
+    if (this.store.homeVolumeId === id) return { ok: false, error: '该卷是当前默认归属卷，请先改默认归属卷' }
+    const target = this.store.volumes[idx]
+    const hotIds = this.store.volumes.filter((v) => volumeRoles(v).includes('hot')).map((v) => v.id)
+    if (volumeRoles(target).includes('hot') && hotIds.length === 1) {
+      return { ok: false, error: '该卷是唯一标记 hot 的热盘，不能卸载' }
     }
     const [removed] = this.store.volumes.splice(idx, 1)
     if (removed && this.store.defaultVolumeId === removed.id) this.store.defaultVolumeId = null
     if (removed && this.store.homeVolumeId === removed.id) this.store.homeVolumeId = null
     await this.save()
     return { ok: true }
+  }
+
+  /** 在写 / 在搬 / 在备份任务探测（前置条件之一；拿不到对应服务时按保守可查范围判定）。 */
+  private inFlightReason(): string | null {
+    const ctx = this.ctx as unknown as Record<string, unknown>
+    const privhub = ctx.privhub as { writesInFlight?: number } | undefined
+    if (typeof privhub?.writesInFlight === 'number' && privhub.writesInFlight > 0) {
+      return '当前有 ' + privhub.writesInFlight + ' 个在写请求，请稍后再试'
+    }
+    const reflect = ctx.reflect as { get?: (k: string, d?: unknown) => unknown } | undefined
+    const ops = reflect?.get?.('storeops', false) as { status?: () => unknown } | undefined
+    if (typeof ops?.status === 'function') {
+      try {
+        const st = ops.status() as { running?: boolean; status?: string } | null
+        if (st && (st.running === true || st.status === 'running' || st.status === 'started')) {
+          return '当前有在搬任务，请等待完成后再卸载'
+        }
+      } catch { /* 状态探测失败不阻断 */ }
+    }
+    const backup = reflect?.get?.('gitBackup', false) as { running?: boolean } | undefined
+    if (backup?.running === true) return '当前有在备份任务，请等待完成后再卸载'
+    return null
   }
 
   /* ---- J1 卷管理语义别名（3D§三：store.mount/unmount/usage）----
@@ -798,6 +859,10 @@ export class VolumeService extends Service {
       const v = this.store.volumes.find((x) => x.id === id)
       if (!v) return { ok: false, error: '卷不存在' }
       if (isBackupVolume(v)) return { ok: false, error: '备份专用卷不能设为归属卷' }
+      const flags = volumeRoles(v)
+      if (flags.length > 0 && !flags.includes('owner')) {
+        return { ok: false, error: '默认归属卷必须从标记 owner 的卷中单独指定' }
+      }
     }
     this.store.homeVolumeId = id
     await this.save()

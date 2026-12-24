@@ -87,6 +87,8 @@ export interface VolumeRow {
 export interface FileRecordExtras {
   /** 全局唯一逻辑身份（雪花 ID）；登记成功时发放。 */
   snowflake_id?: string
+  /** 阶段一领候选物理名时同源领出的雪花 ID；登记成功即转正为 snowflake_id 并清除本字段。 */
+  candidate_snowflake?: string
   /** 完整物理路径（来自 J1 落盘结果）。 */
   physical_path?: string
   /** 类型三件套里的 file_type（doc/sheet/slide/md/image/...）。 */
@@ -406,16 +408,26 @@ export function claimSlot(candidate: number, date: string): boolean {
   return true
 }
 
-/** 新格式物理 ID 主体（不带扩展名）：`M<YYYYMMDD><base36 6位>`。 */
-export function newPhysicalName(now = new Date()): string {
+/** 领候选物理名及其同源雪花 ID（3A §二两阶段契约阶段一：不占水位、不构成正式编号）。 */
+export function newPhysicalNameWithId(now = new Date()): {
+  physicalName: string; candidate: number; snowflakeId: string; date: string
+} {
   const date = dayStamp(now)
   for (let i = 0; i < 0x1000; i++) {
-    const candidate = candidateFromSnowflake(defaultSnowflake.next(), date)
+    const snowflakeId = defaultSnowflake.next()
+    const candidate = candidateFromSnowflake(snowflakeId, date)
     /* 首次发出（或该槽尚未被本进程发出）→ 占用并返回；否则再发一枚雪花。 */
-    if (claimSlot(candidate, date)) return formatPhysicalName(date, candidate, '', false)
+    if (claimSlot(candidate, date)) {
+      return { physicalName: formatPhysicalName(date, candidate, '', false), candidate, snowflakeId, date }
+    }
   }
   /* 理论不可达（4096 次重试 ≫ 25 槽/毫秒）。 */
   throw new Error('物理名分配失败：连续 4096 次撞到本进程已发槽位')
+}
+
+/** 新格式物理 ID 主体（不带扩展名）：`M<YYYYMMDD><base36 6位>`。 */
+export function newPhysicalName(now = new Date()): string {
+  return newPhysicalNameWithId(now).physicalName
 }
 
 /** 编号段编码：base36 6 位，左补 '0'；负数/超限回绕到合法区间（防御性）。 */

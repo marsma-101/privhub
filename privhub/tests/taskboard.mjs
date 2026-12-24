@@ -153,19 +153,21 @@ export function build() {
     eq(g.json.board.cards.find((c) => c.id === cardId).columnId, 'col_review', '卡片已在待审核列')
   })
 
-  s.test('审核流：退回重做 → 待办 + 打「退回重做」标签', async () => {
+  s.test('审核流：退回重做 → 进行中（相邻回退，禁跳列）+ 打「退回重做」标签', async () => {
     const r = await POST('/privhub/api/taskboard/cards/review', {
       token: admin, body: { project: PROJECT, id: cardId, action: 'reject' },
     })
     ok(r.json && r.json.ok, '退回失败：' + r.text.slice(0, 120))
-    eq(r.json.columnId, 'col_todo', '退回应落到待办')
+    eq(r.json.columnId, 'col_doing', '退回相邻回退到进行中')
     const g = await GET('/privhub/api/taskboard?project=' + encodeURIComponent(PROJECT), { token: admin })
     const card = g.json.board.cards.find((c) => c.id === cardId)
-    eq(card.columnId, 'col_todo', '卡片已回待办')
+    eq(card.columnId, 'col_doing', '卡片已回进行中')
     ok(card.labels.includes('退回重做'), '应打上「退回重做」标签')
   })
 
   s.test('审核流：通过 → 已完成，并清掉「退回重做」标签', async () => {
+    const mv = await POST('/privhub/api/taskboard/cards/move', { token: admin, body: { project: PROJECT, id: cardId, toColumnId: 'col_doing' } })
+    ok(mv.json && mv.json.ok, '相邻前进到进行中失败：' + mv.text.slice(0, 120))
     await POST('/privhub/api/taskboard/cards/review', { token: admin, body: { project: PROJECT, id: cardId, action: 'submit' } })
     const r = await POST('/privhub/api/taskboard/cards/review', {
       token: admin, body: { project: PROJECT, id: cardId, action: 'approve' },
@@ -208,14 +210,18 @@ export function build() {
     eq(col.wipLimit, 1, 'WIP 上限已设')
   })
 
-  s.test('WIP 上限生效：超限建卡被拒（固定在建卡行校验）', async () => {
-    // col_doing 的 WIP=1；第一张进 col_doing 成功，第二张仍进 col_doing → 被 WIP 挡下。
-    // （测试主卡当前在 col_done，不占 col_doing 名额。）
-    const a = await POST('/privhub/api/taskboard/cards', { token: admin, body: { project: PROJECT, title: 'wip-1', columnId: 'col_doing' } })
+  s.test('WIP 上限生效：超限流转被拒（蓝图 §3.7：新卡一律落待办，相邻流转受 WIP 约束）', async () => {
+    // col_doing 的 WIP=1；新卡一律落 todo，再相邻前进到 col_doing。
+    // 第一张成功，第二张被 WIP 挡下。（测试主卡当前在 col_done，不占名额。）
+    const a = await POST('/privhub/api/taskboard/cards', { token: admin, body: { project: PROJECT, title: 'wip-1' } })
     ok(a.json && a.json.ok, '第一张应成功：' + a.text.slice(0, 120))
-    const b = await POST('/privhub/api/taskboard/cards', { token: admin, body: { project: PROJECT, title: 'wip-2', columnId: 'col_doing' } })
-    eq(b.status, 400, '超过 WIP 上限应 400')
-    includes(b.text, 'WIP', '错误应说明 WIP 上限')
+    const am = await POST('/privhub/api/taskboard/cards/move', { token: admin, body: { project: PROJECT, id: a.json.card.id, toColumnId: 'col_doing' } })
+    ok(am.json && am.json.ok, '第一张相邻前进到 col_doing 应成功：' + am.text.slice(0, 120))
+    const b = await POST('/privhub/api/taskboard/cards', { token: admin, body: { project: PROJECT, title: 'wip-2' } })
+    ok(b.json && b.json.ok, '第二张建卡应成功（落待办）：' + b.text.slice(0, 120))
+    const bm = await POST('/privhub/api/taskboard/cards/move', { token: admin, body: { project: PROJECT, id: b.json.card.id, toColumnId: 'col_doing' } })
+    eq(bm.status, 400, '超过 WIP 上限应 400')
+    includes(bm.text, 'WIP', '错误应说明 WIP 上限')
   })
 
   s.test('非法 WIP 值被拒', async () => {
@@ -231,7 +237,7 @@ export function build() {
     }
     const g = await GET('/privhub/api/taskboard?project=' + encodeURIComponent(PROJECT), { token: admin })
     eq(g.json.board.columns.length, 4, '固定四列仍在（删列不改变列数）')
-    eq(g.json.board.cards.length, 2, '建卡数不变（wip-1 成功、wip-2 被拒）')
+    eq(g.json.board.cards.length, 3, '建卡数不变（主卡 + wip-1 成功 + wip-2 建卡成功但流转被 WIP 拒）')
   })
 
   s.test('内置「待审核」列不可删除 → 400', async () => {
@@ -275,6 +281,25 @@ export function build() {
     eq(head, 'PHENC1', '看板应为加密落盘，实际头部 ' + JSON.stringify(head))
     const body = readFileSync(f).toString('latin1')
     notIncludes(body, '回归卡片', '明文不应出现卡片标题')
+  })
+
+  s.test('蓝图 §3.7 状态机：禁跳列、禁已完成回退、禁并发过期流转', async () => {
+    const c = await POST('/privhub/api/taskboard/cards', { token: admin, body: { project: PROJECT, title: '状态机护栏' } })
+    ok(c.json && c.json.ok, '建卡失败：' + c.text.slice(0, 120))
+    const id = c.json.card.id
+    const skip = await POST('/privhub/api/taskboard/cards/move', { token: admin, body: { project: PROJECT, id, toColumnId: 'col_done' } })
+    eq(skip.status, 400, 'todo→done 跳列应 400')
+    const stale = await POST('/privhub/api/taskboard/cards/move', {
+      token: admin, body: { project: PROJECT, id, toColumnId: 'col_doing', expectedUpdatedAt: 1 },
+    })
+    eq(stale.status, 409, '过期更新时间的并发流转应 409')
+    for (const col of ['col_doing', 'col_review', 'col_done']) {
+      await POST('/privhub/api/taskboard/cards/move', { token: admin, body: { project: PROJECT, id, toColumnId: col } })
+    }
+    const back = await POST('/privhub/api/taskboard/cards/move', { token: admin, body: { project: PROJECT, id, toColumnId: 'col_review' } })
+    eq(back.status, 400, '已完成不得流回其它列')
+    const edit = await PATCH('/privhub/api/taskboard/cards', { token: admin, body: { project: PROJECT, id, title: '改' } })
+    eq(edit.status, 403, '已完成卡片不可编辑')
   })
 
   s.test('清理：删除测试项目并清空回收站', async () => {

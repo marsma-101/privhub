@@ -147,7 +147,10 @@ export function apply(ctx: Context): void {
         ctx.storage, LOG_FILE, { deliveries: [] },
       )
       const list = Array.isArray(raw.deliveries) ? raw.deliveries : []
-      for (const r of list.slice(0, LIMITS.logMax)) if (r && r.id) log.push(r)
+      const cutoff = Date.now() - LIMITS.logRetentionDays * 86400000
+      for (const r of list.slice(0, LIMITS.logMax)) {
+        if (r && r.id && (typeof r.at !== 'number' || r.at >= cutoff)) log.push(r)
+      }
     } catch (e) {
       console.error('[webhook] 投递日志读取失败（按空日志继续）：' + msgOf(e))
     }
@@ -187,6 +190,7 @@ export function apply(ctx: Context): void {
           'user-agent': 'PrivHub-Webhook/1.0',
           'x-privhub-event': event,
           'x-privhub-delivery': deliveryId,
+          'x-privhub-idempotency': event + ':' + hook.id,
           'x-privhub-signature': sign(hook.secret, body),
         },
         body,
@@ -227,20 +231,25 @@ export function apply(ctx: Context): void {
     let res: Attempt = { ok: false, status: 0, error: '未尝试' }
     const t0 = Date.now()
 
-    for (let i = 0; i < LIMITS.attempts; i++) {
+    const maxAttempts = hook.retryPolicy?.attempts ?? LIMITS.attempts
+    const backoffMs = hook.retryPolicy?.backoffMinutes
+      ? hook.retryPolicy.backoffMinutes.map((m) => (process.env.PRIVHUB_TEST_ROOT?.trim() ? Math.min(400, m * 200) : m * 60000))
+      : LIMITS.backoffMs
+    for (let i = 0; i < maxAttempts; i++) {
       attempts++
       res = await attemptOnce(hook, body, id, event)
       if (res.ok) break
       const verdict = classifyStatus(res.status)
       // 4xx（非 408/429）= 重试也没用：地址写错了不会因为再发一次就变对。
       if (verdict === 'fail') break
-      if (i === LIMITS.attempts - 1) break
+      if (i === maxAttempts - 1) break
       // 期间订阅被停用/删除就不再重试（人已经明确表示不要了）
       const cur = hooks.find((h) => h.id === hook.id)
       if (!cur || !cur.enabled) break
-      await sleep(LIMITS.backoffMs[Math.min(i, LIMITS.backoffMs.length - 1)])
+      await sleep(backoffMs[Math.min(i, backoffMs.length - 1)])
     }
 
+    const deadLetter = !res.ok
     const rec: DeliveryRecord = {
       id, hookId: hook.id, event, at, url: hook.url,
       ok: res.ok,
@@ -251,8 +260,16 @@ export function apply(ctx: Context): void {
       body,
       bodyBytes: Buffer.byteLength(body, 'utf8'),
       ...(replayOf ? { replayOf } : {}),
+      finalStatus: res.ok ? '成功' : '失败-已终止',
+      deadLetter,
+      idempotencyKey: event + ':' + hook.id,
     }
     pushLog(log, rec)
+    /* 推送历史按保留天数裁剪（默认 30 天，可配 7/30/90）。 */
+    const cutoff = Date.now() - LIMITS.logRetentionDays * 86400000
+    for (let i = log.length - 1; i >= 0; i--) {
+      if (typeof log[i].at === 'number' && log[i].at < cutoff) log.splice(i, 1)
+    }
 
     const cur = hooks.find((h) => h.id === hook.id)
     if (cur) {
@@ -347,6 +364,25 @@ export function apply(ctx: Context): void {
     return { hooks: hooks.length, enabled: hooks.filter((h) => h.enabled).length, delivered, dropped, pending, logged: log.length }
   }
 
+  /* ---------- 路由：推送历史保留期（7/30/90 天可配） ---------- */
+  svc.route('/privhub/api/webhook/config', async (req, res) => {
+    if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'method not allowed' })
+    if (!requireAdmin(req, res)) return
+    let body: Record<string, unknown>
+    try { body = JSON.parse(await readBody(req)) as Record<string, unknown> } catch {
+      return json(res, 400, { ok: false, error: 'invalid json' })
+    }
+    const days = Number(body.retentionDays)
+    if (!LIMITS.retentionOptionsDays.includes(days)) {
+      return json(res, 400, { ok: false, error: 'retentionDays 仅支持 7 / 30 / 90 天' })
+    }
+    LIMITS.logRetentionDays = days
+    const cutoff = Date.now() - days * 86400000
+    for (let i = log.length - 1; i >= 0; i--) if (typeof log[i].at === 'number' && log[i].at < cutoff) log.splice(i, 1)
+    void persist()
+    json(res, 200, { ok: true, retentionDays: days, options: LIMITS.retentionOptionsDays })
+  }, 'webhook-config')
+
   /* ---------- 路由：目录 ---------- */
 
   svc.route('/privhub/api/webhook/events', async (req, res) => {
@@ -354,8 +390,21 @@ export function apply(ctx: Context): void {
     json(res, 200, {
       ok: true,
       events: EVENTS.map((e) => ({ ...e, recent: log.filter((r) => r.event === e.name).length })),
+      /* 蓝图 bp-be.md §三四类事件目录：以事件总线注册清单为唯一权威、逐条一致；
+       * 卷类事件已在事件总线登记，目录先于接线（未接线前不进可订阅 events）。
+       * runtime:activated 属内部生命周期，明确不进目录。 */
+      catalog: {
+        file: ['file:changed', 'file:saved', 'meta:changed', 'file:moved'],
+        task: ['task:changed', 'job:closed'],
+        volume: ['volume:mounted', 'volume:lowwater'],
+        audit: ['audit:logged'],
+        excludedInternal: ['runtime:activated'],
+        volumeWired: false,
+      },
       ping: PING_EVENT,
       limits: LIMITS,
+      retentionDays: LIMITS.logRetentionDays,
+      retentionOptionsDays: LIMITS.retentionOptionsDays,
       note: 'events 留空 = 订阅全部事件；审计事件载荷里没有项目字段，设了项目过滤的订阅收不到它。',
     })
   }, 'webhook-events')
@@ -417,6 +466,18 @@ export function apply(ctx: Context): void {
     hook.events = events
     hook.project = project
     hook.enabled = body.enabled === undefined ? (existing ? existing.enabled : true) : body.enabled === true
+    /* 订阅级重试策略（蓝图默认 3 次、1/5/25 分钟退避；不传则沿用全局默认）。 */
+    const rp = body.retryPolicy as { attempts?: unknown; backoffMinutes?: unknown } | undefined
+    if (rp && typeof rp === 'object') {
+      const attempts = Number(rp.attempts)
+      const mins = Array.isArray(rp.backoffMinutes) ? rp.backoffMinutes.map(Number) : LIMITS.backoffMinutes
+      if (!Number.isInteger(attempts) || attempts < 1 || attempts > 10 || mins.some((m) => !Number.isFinite(m) || m < 1)) {
+        return json(res, 400, { ok: false, error: 'retryPolicy 无效（attempts 1~10，backoffMinutes 为正数分钟数组）' })
+      }
+      hook.retryPolicy = { attempts, backoffMinutes: mins }
+    } else if (body.retryPolicy === null) {
+      delete hook.retryPolicy
+    }
 
     assertStoreWritable(!cfgCorrupt, CFG_FILE)
     if (!existing) hooks.push(hook)

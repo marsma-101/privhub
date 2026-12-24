@@ -19,7 +19,7 @@
 
 import { extname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { json, readBody, isManagerRole } from '../../privhub-core/src/index'
+import { json, readBody } from '../../privhub-core/src/index'
 import HTMLtoDOCX from 'html-to-docx'
 
 const EDITABLE = new Set(['.docx', '.xlsx'])
@@ -49,8 +49,9 @@ export function registerOffice2Routes(ctx: Context): void {
       }
       const st = ctx.lock.status(project, path)
       if (!st.locked) return json(res, 200, { ok: true, released: false })
-      if (st.by !== u.username && !isManagerRole(u.role)) return json(res, 403, { ok: false, error: '仅锁持有者或管理员可释放' })
-      const released = ctx.lock.release(u.username, project, path, { force: isManagerRole(u.role) })
+      /* 蓝图 bp-be.md:70：不提供强制抢占/管理员强解，仅持有人可释放。 */
+      if (st.by !== u.username) return json(res, 403, { ok: false, error: '仅锁持有者可释放（不提供强制解锁）' })
+      const released = ctx.lock.release(u.username, project, path)
       json(res, 200, { ok: true, released })
       return
     }
