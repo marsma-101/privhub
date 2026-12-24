@@ -27,9 +27,12 @@
  */
 
 import { createServer, request as httpRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
 import { spawn, execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { createConnection } from 'node:net'
+import { connect as tlsConnect, rootCertificates } from 'node:tls'
+import { homedir } from 'node:os'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import {
   existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync,
@@ -2133,6 +2136,164 @@ const UPDATE_CONFIG_KEYS = new Set([
   'autoApply', 'intervalMinutes', 'keepReleases', 'requireNewer', 'allowUnverified',
 ])
 
+/* ============ 标准代理环境变量（HTTPS_PROXY / HTTP_PROXY / NO_PROXY） ============
+ * 无代理 env 时 verifyUpdateSource 仍走原来的全局 fetch，行为与改动前完全一致；
+ * 有代理 env 时按标准语义走代理（https 目标用 CONNECT 隧道），代理失败如实报错，
+ * 绝不静默回退直连，也不绕过清单 JSON 解析与后续 sha256/size 校验。 */
+function proxyEnv(names) {
+  for (const n of names) {
+    const v = process.env[n]?.trim()
+    if (v) return v
+  }
+  return ''
+}
+function normalizeProxyUrl(raw) {
+  let s = String(raw || '').trim()
+  if (!s) return null
+  /* 兼容 Windows 系统代理被写成 http://http://host:port 的形态 */
+  s = s.replace(/^(https?:\/\/)+/i, (m) => m.slice(m.lastIndexOf('//')))
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) s = 'http://' + s
+  try {
+    const u = new URL(s)
+    return ['http:', 'https:'].includes(u.protocol) && u.hostname ? u : null
+  } catch { return null }
+}
+function noProxyMatch(host, port) {
+  const raw = proxyEnv(['NO_PROXY', 'no_proxy'])
+  if (!raw) return false
+  const h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '')
+  for (const item of raw.split(',')) {
+    const s = item.trim().toLowerCase()
+    if (!s) continue
+    if (s === '*') return true
+    let rule = s, rulePort = ''
+    const m6 = s.match(/^(\[[^\]]+\])(?::(\d+))?$/)
+    if (m6) { rule = m6[1].slice(1, -1); rulePort = m6[2] || '' } else {
+      const m = s.match(/^(.*?)(?::(\d+))?$/)
+      if (m) { rule = m[1]; rulePort = m[2] || '' }
+    }
+    if (rulePort && rulePort !== String(port)) continue
+    if (!rule) continue
+    if (rule.startsWith('.')) { if (h === rule.slice(1) || h.endsWith(rule)) return true }
+    else if (h === rule || h.endsWith('.' + rule)) return true
+  }
+  return false
+}
+function proxyFor(u) {
+  if (noProxyMatch(u.hostname, u.port || (u.protocol === 'https:' ? 443 : 80))) return null
+  const names = u.protocol === 'https:'
+    ? ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy']
+    : ['HTTP_PROXY', 'http_proxy']
+  return normalizeProxyUrl(proxyEnv(names))
+}
+function proxyAuthHeader(proxy) {
+  if (!proxy.username) return {}
+  const auth = decodeURIComponent(proxy.username) + ':' + decodeURIComponent(proxy.password)
+  return { 'proxy-authorization': 'Basic ' + Buffer.from(auth).toString('base64') }
+}
+function localProxyCa() {
+  /* 本机中间人代理（如 dev-sidecar）用本地 CA 签发证书；CA 文件存在时追加到
+   * Node 默认根证书后继续做完整 TLS 校验，不设 rejectUnauthorized:false。 */
+  if (process.platform !== 'win32') return null
+  try {
+    const ca = join(homedir(), '.dev-sidecar', 'dev-sidecar.ca.crt')
+    return existsSync(ca) ? readFileSync(ca) : null
+  } catch { return null }
+}
+
+function proxyFetchText(u, timeoutMs, redirects = 5) {
+  return new Promise((done, reject) => {
+    const proxy = proxyFor(u)
+    /* 重定向落到 NO_PROXY 命中地址时直连（与 fetchTo 的重定向口径一致）。 */
+    if (!proxy) {
+      fetch(u.toString(), { signal: AbortSignal.timeout(timeoutMs) })
+        .then(async (r) => done({ status: r.status, text: await r.text() }), reject)
+      return
+    }
+    const headers = {
+      'user-agent': 'privhub-control',
+      accept: '*/*',
+      host: u.host,
+      /* HTTPS 隧道的代理凭据只发在 CONNECT 上，不随内层 GET 泄漏给目标服务器。 */
+      ...(u.protocol === 'https:' ? {} : proxyAuthHeader(proxy)),
+    }
+    const timeoutErr = () => new Error('更新源连通性校验超时：' + u.toString())
+    const onResponse = (res) => {
+      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && redirects > 0) {
+        res.resume()
+        const next = new URL(res.headers.location, u)
+        proxyFetchText(next, timeoutMs, redirects - 1).then(done, reject)
+        return
+      }
+      const chunks = []
+      let size = 0
+      res.on('data', (c) => {
+        size += c.length
+        if (size > 4 * 1024 * 1024) { res.destroy(); reject(new Error('更新清单过大（>4MB）')); return }
+        chunks.push(c)
+      })
+      res.on('end', () => done({ status: res.statusCode, text: Buffer.concat(chunks).toString('utf8') }))
+      res.on('error', reject)
+    }
+    if (u.protocol === 'https:') {
+      const targetPort = u.port || 443
+      const conn = (proxy.protocol === 'https:' ? httpsRequest : httpRequest)({
+        host: proxy.hostname,
+        port: proxy.port || (proxy.protocol === 'https:' ? 443 : 80),
+        method: 'CONNECT',
+        path: `${u.hostname}:${targetPort}`,
+        headers: { host: `${u.hostname}:${targetPort}`, ...proxyAuthHeader(proxy) },
+        timeout: timeoutMs,
+        ...(proxy.protocol === 'https:' ? { servername: proxy.hostname } : {}),
+      })
+      conn.on('timeout', () => conn.destroy(timeoutErr()))
+      conn.on('error', reject)
+      conn.on('connect', (res, socket) => {
+        if (res.statusCode !== 200) {
+          socket.destroy()
+          reject(new Error(`代理 CONNECT 失败（HTTP ${res.statusCode}）：${proxy.host}`))
+          return
+        }
+        const extra = ['127.0.0.1', '::1', 'localhost'].includes(proxy.hostname.toLowerCase())
+          ? localProxyCa() : null
+        const tlsOpts = { socket, servername: u.hostname }
+        if (extra) tlsOpts.ca = [...rootCertificates, extra]
+        const tlsSocket = tlsConnect(tlsOpts, () => {
+          const req = httpsRequest({
+            createConnection: () => tlsSocket,
+            host: u.hostname,
+            port: targetPort,
+            path: u.pathname + u.search,
+            method: 'GET',
+            timeout: timeoutMs,
+            headers,
+          }, onResponse)
+          req.on('timeout', () => req.destroy(timeoutErr()))
+          req.on('error', reject)
+          req.end()
+        })
+        tlsSocket.setTimeout(timeoutMs, () => tlsSocket.destroy(timeoutErr()))
+        tlsSocket.on('error', reject)
+      })
+      conn.end()
+      return
+    }
+    const mod = proxy.protocol === 'https:' ? httpsRequest : httpRequest
+    const req = mod({
+      host: proxy.hostname,
+      port: proxy.port || (proxy.protocol === 'https:' ? 443 : 80),
+      path: u.toString(),
+      method: 'GET',
+      timeout: timeoutMs,
+      headers,
+      ...(proxy.protocol === 'https:' ? { servername: proxy.hostname } : {}),
+    }, onResponse)
+    req.on('timeout', () => req.destroy(timeoutErr()))
+    req.on('error', reject)
+    req.end()
+  })
+}
+
 /** 蓝图 bp-ops.md §十之二功能四：三源统一 type=http|repo|dir；repo 用 repository+tagPrefix。
  *  保存前必须做连通性校验（可达/可访问/可读），不通过不保存为可用源。 */
 async function verifyUpdateSource(conf) {
@@ -2140,17 +2301,22 @@ async function verifyUpdateSource(conf) {
   if (type === 'http') {
     const manifestUrl = String(conf.url || conf.manifestUrl || '')
     if (!manifestUrl) throw httpError(400, 'HTTP 清单源缺少 url', 'PRIVHUB_BAD_UPDATE_CONFIG')
+    let u
     try {
-      const u = new URL(manifestUrl)
+      u = new URL(manifestUrl)
       if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('protocol')
     } catch {
       throw httpError(400, 'url 必须是 http(s) 地址', 'PRIVHUB_BAD_UPDATE_CONFIG')
     }
+    const proxy = proxyFor(u)
     try {
-      const res = await fetch(manifestUrl, { signal: AbortSignal.timeout(8000) })
-      if (!res.ok) throw new Error('HTTP ' + res.status)
-      const text = await res.text()
-      JSON.parse(text)
+      /* 无代理 env：保持原 fetch + 8s 超时；有代理 env：CONNECT/TLS 与重定向开销放宽到 15s。 */
+      const res = proxy
+        ? await proxyFetchText(u, 15_000)
+        : await fetch(manifestUrl, { signal: AbortSignal.timeout(8000) })
+            .then(async (r) => ({ status: r.status, text: await r.text() }))
+      if (res.status < 200 || res.status >= 300) throw new Error('HTTP ' + res.status)
+      JSON.parse(res.text)
     } catch (e) {
       throw httpError(400, `HTTP 清单源连通性校验失败（不保存）：${e.message}`, 'PRIVHUB_UPDATE_SOURCE_UNREACHABLE')
     }

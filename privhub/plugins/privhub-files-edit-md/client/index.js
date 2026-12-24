@@ -1507,16 +1507,18 @@ const MdEditor = {
           <span v-if="!canEdit" style="color:var(--danger)">当前账号无该项目写权限</span>
         </div>
       </div>
-      <!-- 保存冲突三选项（bp-fe.md:202）：不静默覆盖他人修改。 -->
-      <div v-if="conflictOpen" class="modal-mask" data-conflict-modal>
-        <div class="modal" style="width:460px;max-width:92vw">
-          <h2>⚠ 保存冲突</h2>
-          <div class="modal-body" style="font-size:13px;line-height:1.7">{{ conflictMsg }}</div>
-          <div class="modal-foot" style="display:flex;gap:8px;flex-wrap:wrap">
-            <button class="btn btn-primary" style="width:auto" @click="resolveConflictLoad">加载最新版本</button>
-            <button class="btn btn-ghost" style="width:auto" @click="resolveConflictSaveAs">另存为新文件</button>
-            <button class="btn btn-ghost" style="width:auto;color:var(--danger)" @click="resolveConflictDiscard">放弃本次修改</button>
-          </div>
+    </div>
+    <!-- 保存冲突三选项（bp-fe.md:202）：不静默覆盖他人修改。
+         ⚠ 必须留在组件模板顶层（inline / float 共用），不能塞进 mode==='float' 的浮层分支：
+         默认内嵌编辑收到 409 conflict 时只弹这个弹窗，塞进 float 分支会导致主路径点不到三选项。 -->
+    <div v-if="conflictOpen" class="modal-mask" data-conflict-modal>
+      <div class="modal" style="width:460px;max-width:92vw">
+        <h2>⚠ 保存冲突</h2>
+        <div class="modal-body" style="font-size:13px;line-height:1.7">{{ conflictMsg }}</div>
+        <div class="modal-foot" style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-primary" style="width:auto" @click="resolveConflictLoad">加载最新版本</button>
+          <button class="btn btn-ghost" style="width:auto" @click="resolveConflictSaveAs">另存为新文件</button>
+          <button class="btn btn-ghost" style="width:auto;color:var(--danger)" @click="resolveConflictDiscard">放弃本次修改</button>
         </div>
       </div>
     </div>

@@ -270,6 +270,21 @@ const TaskBoardView = {
       await this.load()
       toast('已移动')
     },
+    /** §3.7 相邻前进：待办列不提供恒被状态机拒绝的「提交审核」（todo→review 跳列），
+     *  改为「开始处理 →」走相邻列 move（todo→doing）。 */
+    async advance(card) {
+      const i = this.columns.findIndex((c) => c.id === card.columnId)
+      const next = this.columns[i + 1]
+      if (!next) return
+      const r = await api('/privhub/api/taskboard/cards/move', {
+        method: 'POST',
+        body: JSON.stringify({ project: this.project, id: card.id, toColumnId: next.id,
+          order: this.cardsOf(next.id).length, expectedUpdatedAt: card.updatedAt }),
+      }).catch(() => ({ ok: false, error: '网络错误' }))
+      if (!r.ok) return toast(r.error || '移动失败', 'error')
+      await this.load()
+      toast('已移动到「' + next.title + '」')
+    },
     /* ---------- 列 ---------- */
     renameColumn(col) {
       nav.askInput('重命名列：', col.title, async (title) => {
@@ -408,13 +423,16 @@ const TaskBoardView = {
                   <a v-for="f in card.relatedFiles" :key="f.project + '|' + f.path" href="#" @click.prevent.stop="openFile(f)"
                     style="font-size:11px;color:var(--accent);text-decoration:none;background:var(--accent-soft, rgba(90,130,200,.1));border-radius:6px;padding:1px 6px">{{ f.path.split('/').pop() }}</a>
                 </div>
-                <!-- 审核流：待审核列里给「通过 / 退回重做」；其余未完成的列给「提交审核」 -->
+                <!-- 审核流：待审核列给「通过 / 退回重做」；待办列按 §3.7 相邻前进给「开始处理 →」；
+                     进行中列给「提交审核 →」；已完成列无流转入口。 -->
                 <div v-if="reviewColId && card.columnId === reviewColId" style="display:flex;gap:6px;margin-top:7px">
                   <button class="small-btn" style="flex:1;border-color:var(--accent);color:var(--accent)"
                     :title="reviewHint('approve')" @click.stop="review(card, 'approve')">✅ 通过</button>
                   <button class="small-btn" style="flex:1;border-color:var(--warn);color:var(--warn)"
                     :title="reviewHint('reject')" @click.stop="review(card, 'reject')">↩ 退回重做</button>
                 </div>
+                <button v-else-if="reviewColId && card.columnId === 'col_todo'" class="small-btn"
+                  style="width:100%;margin-top:7px" title="开始处理：移到「进行中」" @click.stop="advance(card)">开始处理 →</button>
                 <button v-else-if="reviewColId && card.columnId !== 'col_done'" class="small-btn"
                   style="width:100%;margin-top:7px" :title="reviewHint('submit')" @click.stop="review(card, 'submit')">提交审核 →</button>
               </div>

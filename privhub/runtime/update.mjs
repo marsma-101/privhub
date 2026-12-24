@@ -33,6 +33,8 @@ import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
+import { connect as tlsConnect, rootCertificates } from 'node:tls'
+import { homedir } from 'node:os'
 import { join, resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -186,6 +188,183 @@ function writeState(patch) {
   return next
 }
 
+/* ============ 标准代理环境变量（HTTPS_PROXY / HTTP_PROXY / NO_PROXY） ============
+ * 无代理 env 时 fetchTo 走原来的直连路径，行为与改动前完全一致；
+ * 有代理 env 时按标准语义走代理（https 目标用 CONNECT 隧道），代理失败如实报错，
+ * 绝不静默回退直连，也不触碰清单 sha256 / size 校验。 */
+function proxyEnv(names) {
+  for (const n of names) {
+    const v = process.env[n]?.trim()
+    if (v) return v
+  }
+  return ''
+}
+function normalizeProxyUrl(raw) {
+  let s = String(raw || '').trim()
+  if (!s) return null
+  /* 兼容 Windows 系统代理被写成 http://http://host:port 的形态 */
+  s = s.replace(/^(https?:\/\/)+/i, (m) => m.slice(m.lastIndexOf('//')))
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) s = 'http://' + s
+  try {
+    const u = new URL(s)
+    return ['http:', 'https:'].includes(u.protocol) && u.hostname ? u : null
+  } catch { return null }
+}
+function noProxyMatch(host, port) {
+  const raw = proxyEnv(['NO_PROXY', 'no_proxy'])
+  if (!raw) return false
+  const h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '')
+  for (const item of raw.split(',')) {
+    const s = item.trim().toLowerCase()
+    if (!s) continue
+    if (s === '*') return true
+    let rule = s, rulePort = ''
+    const m6 = s.match(/^(\[[^\]]+\])(?::(\d+))?$/)
+    if (m6) { rule = m6[1].slice(1, -1); rulePort = m6[2] || '' } else {
+      const m = s.match(/^(.*?)(?::(\d+))?$/)
+      if (m) { rule = m[1]; rulePort = m[2] || '' }
+    }
+    if (rulePort && rulePort !== String(port)) continue
+    if (!rule) continue
+    if (rule.startsWith('.')) { if (h === rule.slice(1) || h.endsWith(rule)) return true }
+    else if (h === rule || h.endsWith('.' + rule)) return true
+  }
+  return false
+}
+function proxyFor(u) {
+  if (noProxyMatch(u.hostname, u.port || (u.protocol === 'https:' ? 443 : 80))) return null
+  const names = u.protocol === 'https:'
+    ? ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy']
+    : ['HTTP_PROXY', 'http_proxy']
+  return normalizeProxyUrl(proxyEnv(names))
+}
+function proxyAuthHeader(proxy) {
+  if (!proxy.username) return {}
+  const auth = decodeURIComponent(proxy.username) + ':' + decodeURIComponent(proxy.password)
+  return { 'proxy-authorization': 'Basic ' + Buffer.from(auth).toString('base64') }
+}
+function localProxyCa() {
+  /* 本机中间人代理（如 dev-sidecar）用本地 CA 签发证书；CA 文件存在时追加到
+   * Node 默认根证书后继续做完整 TLS 校验，不设 rejectUnauthorized:false。 */
+  if (process.platform !== 'win32') return null
+  try {
+    const ca = join(homedir(), '.dev-sidecar', 'dev-sidecar.ca.crt')
+    return existsSync(ca) ? readFileSync(ca) : null
+  } catch { return null }
+}
+
+/* ============ 瞬态失败有限重试（清单读取 / 整包下载共用） ============
+ * 仅对 5xx/408/429、连接重置/超时/断流与 sha256/size 校验不通过重试；
+ * 404/401 等业务 4xx 立即失败。每轮重试都重新走完整请求与 sha256/size 校验，
+ * 不降级校验口径、不引入第三方依赖、不改变单次请求的 timeoutMs。 */
+const FETCH_ATTEMPTS = 3
+const FETCH_BACKOFF_MS = [1000, 3000]
+const RETRY_ERROR_CODES = new Set([
+  'ECONNRESET', 'ETIMEDOUT', 'ECONNABORTED', 'EPIPE', 'EAI_AGAIN',
+  'ERR_STREAM_PREMATURE_CLOSE', 'ERR_STREAM_DESTROYED', 'ERR_SOCKET_CLOSED',
+])
+function fetchTimeoutError(url) {
+  const e = new Error('更新请求超时：' + url)
+  e.code = 'ETIMEDOUT'
+  return e
+}
+function isRetryableStatus(status) {
+  const n = Number(status)
+  return Number.isInteger(n) && ((n >= 500 && n <= 599) || n === 408 || n === 429)
+}
+function isRetryableFetchError(e) {
+  if (!e) return false
+  if (e.retryable) return true
+  if (isRetryableStatus(e.statusCode)) return true
+  if (RETRY_ERROR_CODES.has(String(e.code || ''))) return true
+  return /premature close|socket hang up|aborted|断流|截断|更新请求超时/i.test(String(e.message || ''))
+}
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms))
+}
+async function fetchWithRetry(attempt, url) {
+  let last
+  for (let i = 0; i < FETCH_ATTEMPTS; i++) {
+    try { return await attempt() } catch (e) {
+      last = e
+      if (!isRetryableFetchError(e) || i + 1 >= FETCH_ATTEMPTS) throw e
+      const wait = FETCH_BACKOFF_MS[i] || 0
+      log(`更新请求瞬态失败，${wait}ms 后重试（${i + 2}/${FETCH_ATTEMPTS}）：${e.message}`)
+      if (wait) await sleep(wait)
+    }
+  }
+  throw last
+}
+
+function fetchViaProxy(u, proxy, timeoutMs, onResponse, reject) {
+  const headers = {
+    'user-agent': 'privhub-updater',
+    accept: '*/*',
+    host: u.host,
+    /* HTTPS 隧道的代理凭据只发在 CONNECT 上，不随内层 GET 泄漏给目标服务器。 */
+    ...(u.protocol === 'https:' ? {} : proxyAuthHeader(proxy)),
+  }
+  const timeoutErr = () => fetchTimeoutError(u.toString())
+  if (u.protocol === 'https:') {
+    const targetPort = u.port || 443
+    const conn = (proxy.protocol === 'https:' ? httpsRequest : httpRequest)({
+      host: proxy.hostname,
+      port: proxy.port || (proxy.protocol === 'https:' ? 443 : 80),
+      method: 'CONNECT',
+      path: `${u.hostname}:${targetPort}`,
+      headers: { host: `${u.hostname}:${targetPort}`, ...proxyAuthHeader(proxy) },
+      timeout: timeoutMs,
+      ...(proxy.protocol === 'https:' ? { servername: proxy.hostname } : {}),
+    })
+    conn.on('timeout', () => conn.destroy(timeoutErr()))
+    conn.on('error', reject)
+    conn.on('connect', (res, socket) => {
+      if (res.statusCode !== 200) {
+        socket.destroy()
+        const e = new Error(`代理 CONNECT 失败（HTTP ${res.statusCode}）：${proxy.host}`)
+        e.statusCode = res.statusCode
+        reject(e)
+        return
+      }
+      const extra = ['127.0.0.1', '::1', 'localhost'].includes(proxy.hostname.toLowerCase())
+        ? localProxyCa() : null
+      const tlsOpts = { socket, servername: u.hostname }
+      if (extra) tlsOpts.ca = [...rootCertificates, extra]
+      const tlsSocket = tlsConnect(tlsOpts, () => {
+        const req = httpsRequest({
+          createConnection: () => tlsSocket,
+          host: u.hostname,
+          port: targetPort,
+          path: u.pathname + u.search,
+          method: 'GET',
+          timeout: timeoutMs,
+          headers,
+        }, onResponse)
+        req.on('timeout', () => req.destroy(timeoutErr()))
+        req.on('error', reject)
+        req.end()
+      })
+      tlsSocket.setTimeout(timeoutMs, () => tlsSocket.destroy(timeoutErr()))
+      tlsSocket.on('error', reject)
+    })
+    conn.end()
+    return
+  }
+  const mod = proxy.protocol === 'https:' ? httpsRequest : httpRequest
+  const req = mod({
+    host: proxy.hostname,
+    port: proxy.port || (proxy.protocol === 'https:' ? 443 : 80),
+    path: u.toString(),
+    method: 'GET',
+    timeout: timeoutMs,
+    headers,
+    ...(proxy.protocol === 'https:' ? { servername: proxy.hostname } : {}),
+  }, onResponse)
+  req.on('timeout', () => req.destroy(timeoutErr()))
+  req.on('error', reject)
+  req.end()
+}
+
 /* ============ HTTP 发布源 ============ */
 
 /**
@@ -195,48 +374,72 @@ function writeState(patch) {
  * 也接受 { "releases": [ … ] } / { "latest": { … } }，取版本号最高的一项。
  * `url` 可相对清单地址（例如与 latest.json 放在同一静态目录）。
  */
-function fetchTo(url, handler, timeoutMs, redirects = 5) {
+function fetchToOnce(url, handler, timeoutMs, redirects = 5) {
   return new Promise((done, reject) => {
     let u
     try { u = new URL(url) } catch { reject(new Error('更新地址不是合法 URL：' + url)); return }
     if (u.protocol !== 'http:' && u.protocol !== 'https:') {
       reject(new Error('更新地址只支持 http/https：' + url)); return
     }
+    const onResponse = (res) => {
+      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && redirects > 0) {
+        res.resume()
+        const next = new URL(res.headers.location, u).toString()
+        /* 重定向不另起重试循环：每轮重试都从最初 URL 重走完整请求链。 */
+        fetchToOnce(next, handler, timeoutMs, redirects - 1).then(done, reject)
+        return
+      }
+      if (res.statusCode !== 200) {
+        res.resume()
+        const e = new Error(`HTTP ${res.statusCode}：${url}`)
+        e.statusCode = res.statusCode
+        reject(e)
+        return
+      }
+      try { handler(res, done, reject) } catch (e) { reject(e) }
+    }
+    const proxy = proxyFor(u)
+    if (proxy) { fetchViaProxy(u, proxy, timeoutMs, onResponse, reject); return }
     const mod = u.protocol === 'https:' ? httpsRequest : httpRequest
     const req = mod(u, {
       method: 'GET',
       timeout: timeoutMs,
       headers: { 'user-agent': 'privhub-updater', accept: '*/*' },
-    }, (res) => {
-      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && redirects > 0) {
-        res.resume()
-        const next = new URL(res.headers.location, u).toString()
-        fetchTo(next, handler, timeoutMs, redirects - 1).then(done, reject)
-        return
-      }
-      if (res.statusCode !== 200) {
-        res.resume()
-        reject(new Error(`HTTP ${res.statusCode}：${url}`))
-        return
-      }
-      try { handler(res, done, reject) } catch (e) { reject(e) }
-    })
-    req.on('timeout', () => { req.destroy(new Error('更新请求超时：' + url)) })
+    }, onResponse)
+    req.on('timeout', () => { req.destroy(fetchTimeoutError(url)) })
     req.on('error', reject)
     req.end()
   })
+}
+
+function fetchTo(url, handler, timeoutMs, redirects = 5) {
+  return fetchWithRetry(() => fetchToOnce(url, handler, timeoutMs, redirects), url)
 }
 
 function fetchText(url, timeoutMs) {
   return fetchTo(url, (res, done, reject) => {
     const chunks = []
     let size = 0
+    let ended = false
+    const total = Number(res.headers['content-length']) || 0
+    const abort = (msg) => {
+      if (ended) return
+      const e = new Error(msg)
+      e.code = 'PRIVHUB_DOWNLOAD_TRUNCATED'
+      e.retryable = true
+      reqAbort(res, reject, e)
+    }
     res.on('data', (c) => {
       size += c.length
       if (size > 4 * 1024 * 1024) { reqAbort(res, reject, new Error('更新清单过大（>4MB）')); return }
       chunks.push(c)
     })
-    res.on('end', () => done(Buffer.concat(chunks).toString('utf8')))
+    res.on('aborted', () => abort('更新清单下载中断（连接提前关闭）'))
+    res.on('end', () => {
+      if (res.complete === false || (total > 0 && size !== total)) { abort('更新清单不完整（长度不足）'); return }
+      ended = true
+      done(Buffer.concat(chunks).toString('utf8'))
+    })
     res.on('error', reject)
   }, timeoutMs)
 }
@@ -246,25 +449,61 @@ function reqAbort(res, reject, err) {
   reject(err)
 }
 
-function fetchFile(url, dest, timeoutMs, onProgress) {
+function fetchFile(url, dest, timeoutMs, onProgress, expected = {}) {
   ensureDir(dirname(dest))
   return fetchTo(url, (res, done, reject) => {
     const total = Number(res.headers['content-length']) || 0
     const hash = createHash('sha256')
     let received = 0
+    let finished = false
+    const out = createWriteStream(dest)
+    const abort = (e) => {
+      if (finished) return
+      finished = true
+      try { out.destroy() } catch { /* ignore */ }
+      try { res.destroy() } catch { /* ignore */ }
+      reject(e)
+    }
+    const truncated = (msg) => {
+      const e = new Error(msg)
+      e.code = 'PRIVHUB_DOWNLOAD_TRUNCATED'
+      e.retryable = true
+      abort(e)
+    }
+    const badChecksum = (msg) => {
+      const e = new Error(`更新包校验失败：${msg}（文件可能损坏或被替换）`)
+      e.code = 'PRIVHUB_CHECKSUM_MISMATCH'
+      e.retryable = true
+      abort(e)
+    }
     res.on('data', (c) => {
       received += c.length
       hash.update(c)
       if (onProgress) onProgress(received, total)
     })
-    const out = createWriteStream(dest)
-    out.on('error', reject)
+    out.on('error', abort)
     out.on('finish', () => {
+      if (finished) return
       let size = received
       try { size = statSync(dest).size } catch { /* ignore */ }
-      done({ size, sha256: hash.digest('hex') })
+      const gotSha = hash.digest('hex')
+      if (res.complete === false || (total > 0 && received !== total)) {
+        truncated(`更新包下载不完整（收到 ${received} / 期望 ${total || '未知'} 字节）`)
+        return
+      }
+      if (expected.size > 0 && size !== expected.size) {
+        badChecksum(`清单 size ${expected.size}，实际 ${size}`)
+        return
+      }
+      if (expected.sha256 && gotSha.toLowerCase() !== String(expected.sha256).toLowerCase()) {
+        badChecksum(`清单 ${expected.sha256}，实际 ${gotSha}`)
+        return
+      }
+      finished = true
+      done({ size, sha256: gotSha })
     })
-    res.on('error', reject)
+    res.on('aborted', () => truncated(`更新包下载流中断（connection aborted，已收 ${received} 字节）`))
+    res.on('error', abort)
     res.pipe(out)
   }, timeoutMs)
 }
@@ -295,6 +534,7 @@ async function fetchHttpCandidate(cfg) {
       version,
       archiveUrl,
       sha256: String(item.sha256 ?? item.sha ?? '').trim().toLowerCase(),
+      size: Number(item.size) || 0,
       notes: typeof item.notes === 'string' ? item.notes : '',
       publishedAt: typeof item.publishedAt === 'string' ? item.publishedAt : '',
       source: 'http',
@@ -381,7 +621,7 @@ async function materializeHttpCandidate(cfg, cand) {
           receivedBytes: received, totalBytes: total || null,
         })
       }
-    })
+    }, { sha256: cand.sha256, size: cand.size || 0 })
     if (cand.sha256 && got.sha256.toLowerCase() !== cand.sha256) {
       fail('PRIVHUB_CHECKSUM_MISMATCH',
         `更新包校验失败：清单 ${cand.sha256}，实际 ${got.sha256}（文件可能损坏或被替换）`)

@@ -857,22 +857,39 @@ export class StorageService extends Service {
     const lines: string[] = []
     let off = 0
     let bad = 0
-    while (off + 12 <= data.length) {
-      const magicOk = data.subarray(off, off + 8).equals(this.auditMagic)
-      if (!magicOk) break
-      const len = data.readUInt32BE(off + 8) // iv(12) + body + tag(16)
-      const ivStart = off + 12
-      const payloadEnd = ivStart + 12 + len
-      if (payloadEnd > data.length) break
-      const iv = data.subarray(ivStart, ivStart + 12)
-      const body = data.subarray(ivStart + 12, payloadEnd - 16)
-      const tag = data.subarray(payloadEnd - 16, payloadEnd)
-      try {
-        const decipher = createDecipheriv('aes-256-gcm', key, iv)
-        decipher.setAuthTag(tag)
-        lines.push(Buffer.concat([decipher.update(body), decipher.final()]).toString('utf8'))
-      } catch { bad++ } // 解密失败：计为坏块，不再静默
-      off = payloadEnd
+    let trailingBytes = 0
+    while (off < data.length) {
+      if (off + 12 <= data.length && data.subarray(off, off + 8).equals(this.auditMagic)) {
+        const len = data.readUInt32BE(off + 8) // iv(12) + body + tag(16)
+        const ivStart = off + 12
+        const payloadEnd = ivStart + 12 + len
+        if (payloadEnd > data.length) { trailingBytes = data.length - off; break }
+        const iv = data.subarray(ivStart, ivStart + 12)
+        const body = data.subarray(ivStart + 12, payloadEnd - 16)
+        const tag = data.subarray(payloadEnd - 16, payloadEnd)
+        try {
+          const decipher = createDecipheriv('aes-256-gcm', key, iv)
+          decipher.setAuthTag(tag)
+          lines.push(Buffer.concat([decipher.update(body), decipher.final()]).toString('utf8'))
+        } catch { bad++ } // 解密失败：计为坏块，不再静默
+        off = payloadEnd
+        continue
+      }
+      /* 全库明文总开关来回切换后，明文 JSONL 行与 PHAUD1 加密块按切换顺序双向混排
+       * （密→明→密…）。这里只消费到本行的 \n，然后回到循环继续识别后续加密块，
+       * 不把整段尾部一次性当明文吞掉——否则切回混合态后追加的 PHAUD1 块读不出，
+       * 切换审计本身与 taskboard:notify-failed 等明文行同样会整体丢失。 */
+      const rem = data.subarray(off)
+      /* 尾部不足 12 字节的半截 PHAUD1 块头仍按结构断裂统计，不冒充明文行 */
+      if (rem.length < 12 && this.auditMagic.subarray(0, rem.length).equals(rem)) {
+        trailingBytes = rem.length
+        break
+      }
+      const nl = data.indexOf(10, off) // '\n'
+      const end = nl < 0 ? data.length : nl
+      const line = data.subarray(off, end).toString('utf8')
+      if (line.trim() !== '') lines.push(line)
+      off = end + 1
     }
     const total = lines.length + bad
     return {
@@ -880,7 +897,7 @@ export class StorageService extends Service {
       totalBlocks: total,
       okBlocks: lines.length,
       badBlocks: bad,
-      trailingBytes: data.length - off,
+      trailingBytes,
       encrypted: true,
     }
   }
@@ -922,19 +939,33 @@ export class StorageService extends Service {
     }
     let off = 0
     let total = 0
-    while (off + 12 <= data.length) {
-      if (!data.subarray(off, off + 8).equals(this.auditMagic)) break
-      const len = data.readUInt32BE(off + 8) // iv(12) + body + tag(16)
-      const payloadEnd = off + 12 + 12 + len
-      if (payloadEnd > data.length) break
-      total++
-      off = payloadEnd
+    let trailingBytes = 0
+    while (off < data.length) {
+      if (off + 12 <= data.length && data.subarray(off, off + 8).equals(this.auditMagic)) {
+        const len = data.readUInt32BE(off + 8) // iv(12) + body + tag(16)
+        const payloadEnd = off + 12 + 12 + len
+        if (payloadEnd > data.length) { trailingBytes = data.length - off; break }
+        total++
+        off = payloadEnd
+        continue
+      }
+      /* 与 auditScan 同口径：双向混排时逐行计数，并在行尾回到循环继续识别后续加密块；
+       * 尾部不足 12 字节的半截 PHAUD1 块头仍按结构断裂统计。 */
+      const rem = data.subarray(off)
+      if (rem.length < 12 && this.auditMagic.subarray(0, rem.length).equals(rem)) {
+        trailingBytes = rem.length
+        break
+      }
+      const nl = data.indexOf(10, off) // '\n'
+      const end = nl < 0 ? data.length : nl
+      if (data.subarray(off, end).toString('utf8').trim() !== '') total++
+      off = end + 1
     }
     return {
       totalBlocks: total,
       okBlocks: total,
       badBlocks: 0,
-      trailingBytes: data.length - off,
+      trailingBytes,
       encrypted: true,
       size: data.length,
     }

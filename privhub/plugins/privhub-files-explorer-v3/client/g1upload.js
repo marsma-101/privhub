@@ -20,7 +20,7 @@
  * @module privhub-files-explorer-v3/client/g1upload
  */
 
-import { api, AUTH, nav, bus, VERSION } from './deps.js'
+import { api, AUTH, nav, bus, VERSION, reactive } from './deps.js'
 
 const UPLOAD_RETRY_MAX = 3
 const UPLOAD_RETRY_DELAYS = [1500, 4000]
@@ -29,6 +29,9 @@ const CHUNK_THRESHOLD = 64 * 1024 * 1024
 /** 标签页级会话令牌：持久化在本标签页 sessionStorage（刷新保留、关闭标签页清除）。 */
 const TAB_TOKEN_KEY = 'privhub_upload_tab_token'
 const TAB_SESSIONS_KEY = 'privhub_upload_tab_sessions'
+/** sessionStorage 本身不是响应式的：用这个计数器给队列 canResume 提供变更信号，
+ *  否则上传在组件挂载之后失败时 computed 初次求值 false 就被缓存，续传/重试合并按钮永不出现。 */
+const chunkSessionState = reactive({ version: 0 })
 function tabToken() {
   try {
     let t = sessionStorage.getItem(TAB_TOKEN_KEY)
@@ -42,6 +45,15 @@ function rememberChunkSession(key, info) {
     all[key] = { ...info, at: Date.now() }
     sessionStorage.setItem(TAB_SESSIONS_KEY, JSON.stringify(all))
   } catch { /* 会话存储不可用则不记 */ }
+  chunkSessionState.version++
+}
+function forgetChunkSession(key) {
+  try {
+    const all = JSON.parse(sessionStorage.getItem(TAB_SESSIONS_KEY) || '{}')
+    delete all[key]
+    sessionStorage.setItem(TAB_SESSIONS_KEY, JSON.stringify(all))
+  } catch { /* ignore */ }
+  chunkSessionState.version++
 }
 function listChunkSessions() {
   try { return Object.values(JSON.parse(sessionStorage.getItem(TAB_SESSIONS_KEY) || '{}')) }
@@ -198,13 +210,15 @@ async function uploadChunked(file, project, sub, name, emitProgress) {
   /* finish 若回「还缺分片」，补传一轮再合并（分片在两次请求间被清理）。 */
   for (let round = 0; ; round++) {
     try {
-      return await withUploadRetry(async () => {
+      const out = await withUploadRetry(async () => {
         const r = await xhrPostJson('/privhub/api/g1/chunk-finish', { id: init.sessionId }, AUTH.token)
         if (r.status === 409 && r.body && Array.isArray(r.body.missing)) {
           const err = responseError(r); err.retryable = false; err.missing = r.body.missing; throw err
         }
         return okBody(r)
       })
+      forgetChunkSession(key)   // 合并成功：清掉本标签页会话记录，避免残留「可续传」按钮
+      return out
     } catch (e) {
       if (round === 0 && e && Array.isArray(e.missing) && e.missing.length) {
         for (const i of e.missing) { got.delete(i); doneBytes = 0; for (const j of got) doneBytes += sizeOf(j); await sendChunk(i) }
@@ -406,7 +420,7 @@ const G1UploadController = {
       for (const [key, rec] of live) {
         map.delete(key)
         try { await uploadChunked(rec.file, rec.project, rec.sub, rec.name, () => {}) }
-        catch (e) { window.PrivHub.toast('续传失败：' + (e && e.message ? e.message : e) + '，请从头上传', 'warn') }
+        catch (e) { forgetChunkSession(key); window.PrivHub.toast('续传失败：' + (e && e.message ? e.message : e) + '，请从头上传', 'warn') }
       }
     },
   },
@@ -436,10 +450,7 @@ const G1UploadController = {
         if (Date.now() - s.at > 24 * 3600 * 1000) continue
         const r = await api('/privhub/api/g1/chunk-retry-merge', { method: 'POST', body: JSON.stringify({ id: s.sessionId }) })
         if (r && r.ok) {
-          try {
-            const all = JSON.parse(sessionStorage.getItem(TAB_SESSIONS_KEY) || '{}')
-            delete all[s.key]; sessionStorage.setItem(TAB_SESSIONS_KEY, JSON.stringify(all))
-          } catch { /* ignore */ }
+          forgetChunkSession(s.key)
           window.PrivHub.toast('重试合并成功：' + s.name, 'ok')
         } else if (r && r.error && !r.error.includes('不是「合并失败」')) {
           window.PrivHub.toast('重试合并失败：' + r.error, 'warn')
@@ -470,7 +481,8 @@ const G1UploadQueue = {
   data() { return { open: false, items: [] } },
   computed: {
     failedCount() { return this.items.filter((x) => x.status === 'fail').length },
-    canResume() { return listChunkSessions().some((s) => Date.now() - s.at <= 24 * 3600 * 1000) },
+    /* 读响应式 chunkSessionState.version 建立依赖：sessionStorage 变更即时触发重算。 */
+    canResume() { void chunkSessionState.version; return listChunkSessions().some((s) => Date.now() - s.at <= 24 * 3600 * 1000) },
     terminalCount() { return this.items.filter((x) => x.status === 'fail' && x.terminal).length },
     overallPercent() {
       const known = this.items.filter((x) => Number(x.size) > 0)
