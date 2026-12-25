@@ -174,6 +174,11 @@ function writeState(patch) {
   ensureDir(CONFIG_DIR)
   const prev = readJson(UPDATE_STATE) || {}
   const next = { ...prev, ...patch, at: new Date().toISOString() }
+  /* 稳定层把业务槽开的 jobId 经 PRIVHUB_UPDATE_JOB_ID 注入，使 update-state.json
+   * 的 phase/error 与 I4 账本任务可一一对应（失败即时收口的依据）。 */
+  const jobId = process.env.PRIVHUB_UPDATE_JOB_ID?.trim()
+  if (jobId) next.jobId = jobId
+  else delete next.jobId
   /* issue#12 二次修复（3182 真点抓出）：interruptedFrom 只表示「上次停了、还没重新处理」。
    * 任何命令把 phase 推进到新阶段（且调用方没有显式重设本标记）都算已恢复，
    * 必须清掉标记，否则「上次更新中途停了」卡/重试按钮会永久残留。

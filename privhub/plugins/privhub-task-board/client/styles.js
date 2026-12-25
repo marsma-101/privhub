@@ -36,7 +36,14 @@ const CSS = `
  * 比内容矮，缺了它整页会被内容撑高，滚动条被顶到屏幕外（原来「加了列看不见」正是这个原因）。
  * 视口对上下都有界，于是两根滚动条都落在它的边缘：横向条永远贴在可见区域底边。 */
 .tb-scroll { flex: 1; min-height: 0; overflow: auto; padding-bottom: var(--sp-1); }
-.tb-cols { display: flex; gap: var(--sp-3); align-items: flex-start; }
+/* 列容器与视口等高：横向溢出仍由 .tb-scroll 滚，纵向不再整板一起滚。 */
+.tb-cols { display: flex; gap: var(--sp-3); align-items: stretch; height: 100%; }
+/* 每列是一个独立的竖向 flex 容器：列头 / 卡片区 / 添加按钮各就各位，卡片区自己滚。 */
+.tb-col { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.tb-col-head, .tb-col-foot { flex: 0 0 auto; }
+/* 列内独立滚动容器（bp-fe.md §3.7）：min-height:0 让卡片区被列高约束，
+ * overflow-y:auto 让该列单独出滚动条；滚动任一列不影响其它列的滚动位置。 */
+.tb-col-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; }
 
 /* 细滚动条不再自己实现：全站统一走骨架的 .ph-scroll（6px 细条 + 透明轨道 + 滑块右下 2px 投影）。
  * 模板里给视口同时挂 tb-scroll 与 ph-scroll 两个类 —— 前者管版式，后者管滚动条。

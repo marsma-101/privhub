@@ -378,11 +378,11 @@ const TaskBoardView = {
                列变高即纵向滚）。因为视口高度有界，横向条永远贴在可见区域底边 ——
                新建列后立刻看得见，不必先把页面滚到最下面。 -->
           <div v-else-if="board" class="tb-scroll ph-scroll tb-cols" ref="board">
-            <div v-for="col in columns" :key="col.id"
+            <div v-for="col in columns" :key="col.id" class="tb-col"
               @dragover.prevent="dragOverCol = col.id" @dragleave="dragOverCol = (dragOverCol === col.id ? '' : dragOverCol)"
               @drop.prevent="onDrop(col.id, null)"
               :style="{ flex:'0 0 260px', background:'var(--panel2)', border:'1px solid ' + (dragOverCol === col.id ? 'var(--accent)' : 'var(--line)'), borderRadius:'10px', padding:'10px' }">
-              <div style="display:flex;align-items:center;gap:6px;margin-bottom:8px">
+              <div class="tb-col-head" style="display:flex;align-items:center;gap:6px;margin-bottom:8px">
                 <span style="font-size:13px;font-weight:600;color:var(--text);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
                   :title="col.title + '（双击改名）'" @dblclick="renameColumn(col)">{{ col.title }}</span>
                 <span style="font-size:11px;color:var(--muted)"
@@ -392,6 +392,7 @@ const TaskBoardView = {
                 <span style="font-size:10.5px;color:var(--muted)" title="四态内置列，不可删除">内置</span>
               </div>
 
+              <div class="tb-col-body ph-scroll" data-col-body :data-col-id="col.id">
               <div v-if="cardsOf(col.id).length === 0" class="empty" style="padding:14px 0;font-size:12px">暂无卡片</div>
 
               <div v-for="card in cardsOf(col.id)" :key="card.id" draggable="true"
@@ -437,10 +438,12 @@ const TaskBoardView = {
                   style="width:100%;margin-top:7px" :title="reviewHint('submit')" @click.stop="review(card, 'submit')">提交审核 →</button>
               </div>
 
-              <button class="small-btn" style="width:100%;margin-top:2px" @click="addCardTo(col.id)">＋ 添加卡片</button>
+              </div>
+
+              <button class="small-btn tb-col-foot" style="width:100%;margin-top:2px" @click="addCardTo(col.id)">＋ 添加卡片</button>
             </div>
 
-            <div style="flex:0 0 200px;color:var(--muted);font-size:12px;padding:10px">
+            <div style="flex:0 0 200px;align-self:flex-start;color:var(--muted);font-size:12px;padding:10px">
               共 {{ board.cards.length }} 张卡片 · {{ columns.length }} 列
             </div>
           </div>

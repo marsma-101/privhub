@@ -52,6 +52,8 @@ const HOME_DIR = resolve(process.env.PRIVHUB_HOME?.trim() || dirname(SCRIPT_DIR)
 const RUNTIME_DIR = SCRIPT_DIR
 const CONFIG_DIR = resolve(process.env.PRIVHUB_CONFIG_DIR?.trim() || join(HOME_DIR, 'config'))
 const LOGS_DIR = resolve(process.env.PRIVHUB_LOGS_DIR?.trim() || join(HOME_DIR, 'logs'))
+/** 一键更新后台任务的终态回执（job 账本收口依据；稳定层写，业务槽内插件读）。 */
+const APPLY_RESULT_FILE = join(LOGS_DIR, 'update-apply-result.json')
 const RELEASES_DIR = resolve(process.env.PRIVHUB_RELEASES_DIR?.trim() || join(HOME_DIR, 'releases'))
 const NGINX_DIR = resolve(process.env.PRIVHUB_NGINX_DIR?.trim() || join(RUNTIME_DIR, 'nginx'))
 
@@ -1829,8 +1831,8 @@ async function handleControlRequest(req, res) {
     }
     if (path === '/control/update/apply') {
       if (req.method !== 'POST') return jsonReply(res, 405, { ok: false, error: 'method not allowed' })
-      await readJsonBody(req)
-      return jsonReply(res, 200, { ok: true, ...startUpdateApply() })
+      const body = await readJsonBody(req)
+      return jsonReply(res, 200, { ok: true, ...startUpdateApply(body?.jobId ? String(body.jobId) : '') })
     }
     if (path === '/control/update/config') {
       if (req.method !== 'POST') return jsonReply(res, 405, { ok: false, error: 'method not allowed' })
@@ -1959,7 +1961,7 @@ function maskUrl(v) {
   } catch { return String(v) }
 }
 
-function updaterEnv() {
+function updaterEnv(extra = {}) {
   return {
     ...process.env,
     PRIVHUB_HOME: HOME_DIR,
@@ -1967,6 +1969,7 @@ function updaterEnv() {
     PRIVHUB_LOGS_DIR: LOGS_DIR,
     PRIVHUB_RELEASES_DIR: RELEASES_DIR,
     PRIVHUB_TMP_DIR: join(HOME_DIR, 'tmp'),
+    ...extra,
   }
 }
 
@@ -2008,6 +2011,7 @@ function updateStatusSnapshot() {
     applying: !!updateApplyChild,
     applyStartedAt: updateApplyStartedAt || null,
     logTail: tailFile(join(LOGS_DIR, 'update.log'), 40),
+    applyResult: readJson(APPLY_RESULT_FILE),
   }
 }
 
@@ -2055,7 +2059,29 @@ function parseJsonOutput(text) {
  * 进度由 update-state.json + SSE 反映；`applying` 统一由 updateApplyChild 表示，
  * 因此更新与回滚互斥（同一时间只允许一个切换动作）。
  */
-function startUpdaterTask(command, label) {
+/** 一键更新后台任务的终态回执：业务槽据此把 update:redeploy job 收口（done/failed）。
+ *  错误原因取自 update-state.json，保证与前端/日志看到的 phase/error/errorCode 同一事实。 */
+function recordApplyResult(jobId, command, pid, code, signal, spawnError) {
+  if (!jobId) return
+  const st = readJson(UPDATE_STATE) || {}
+  const ok = !spawnError && code === 0 && !signal && st.phase !== 'error'
+  const result = {
+    jobId,
+    command,
+    pid: pid ?? null,
+    code: code ?? null,
+    signal: signal || null,
+    ok,
+    phase: st.phase || null,
+    error: spawnError || st.error || (ok ? null : `更新进程非终态退出（code=${code ?? '?'} signal=${signal || '无'}）`),
+    errorCode: spawnError ? 'PRIVHUB_UPDATE_SPAWN_FAILED' : (st.errorCode || (ok ? null : 'PRIVHUB_UPDATE_INTERRUPTED')),
+    at: new Date().toISOString(),
+  }
+  try { writeJsonAtomic(APPLY_RESULT_FILE, result) } catch (e) { log(`写更新回执失败：${e?.message || e}`) }
+  if (!ok) log(`${command} 失败回执 jobId=${jobId} code=${result.errorCode || ''} error=${result.error || ''}`)
+}
+
+function startUpdaterTask(command, label, jobId = '') {
   if (updateApplyChild) {
     throw httpError(409, '已有更新任务正在运行，请等待完成', 'PRIVHUB_UPDATE_BUSY')
   }
@@ -2063,7 +2089,7 @@ function startUpdaterTask(command, label) {
   try {
     const child = spawn(nodeBinary(), [join(RUNTIME_DIR, 'update.mjs'), command], {
       cwd: HOME_DIR,
-      env: updaterEnv(),
+      env: updaterEnv(jobId ? { PRIVHUB_UPDATE_JOB_ID: jobId } : {}),
       stdio: ['ignore', out, out],
       detached: false,
       windowsHide: true,
@@ -2076,6 +2102,7 @@ function startUpdaterTask(command, label) {
       updateApplyChild = null
       updateApplyStartedAt = 0
       log(`${label}进程启动失败：${e?.message || e}`)
+      recordApplyResult(jobId, command, child.pid, null, null, e?.message || String(e))
     })
     child.on('exit', (code, signal) => {
       updateApplyChild = null
@@ -2099,6 +2126,7 @@ function startUpdaterTask(command, label) {
           log(`${label}异常退出，已复位陈旧更新态：${phase} → error`)
         }
       } catch (e) { log(`${label}复位 update-state 失败（不影响控制层）：${e?.message || e}`) }
+      recordApplyResult(jobId, command, child.pid, code, signal, null)
     })
     log(`${label}已启动 pid=${child.pid}`)
     return { started: true, pid: child.pid ?? null }
@@ -2110,12 +2138,12 @@ function startUpdaterTask(command, label) {
 }
 
 /** 一键更新：后台启动 apply，立刻返回；进度由 update-state.json + SSE 反映。 */
-function startUpdateApply() {
+function startUpdateApply(jobId = '') {
   const conf = readJson(UPDATE_CONF)
   if (!conf) {
     throw httpError(400, '尚未配置更新源（config/update.json）', 'PRIVHUB_NO_UPDATE_CONFIG')
   }
-  return startUpdaterTask('apply', '一键更新')
+  return startUpdaterTask('apply', '一键更新', jobId)
 }
 
 /**

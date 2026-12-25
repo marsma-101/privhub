@@ -305,10 +305,113 @@ export function apply(ctx: Context): void {
       return null
     }
   }
-  const closeJob = (jobId: string | null, status: 'done' | 'failed' | 'cancelled', error?: string): void => {
+  /** 账本告警（失败收口 / 收口自身失败都留痕，绝不静默吞掉）。 */
+  const jobAlert = (action: string, jobId: string, detail: Record<string, unknown>): void => {
+    if (!ledger) return
+    void ledger.entry({ actor: 'system', action, target: jobId, detail: JSON.stringify(detail) })
+      .catch((e) => console.warn('[update] 账本告警写入失败:', e?.message || e))
+  }
+  const closeJob = async (
+    jobId: string | null,
+    status: 'done' | 'failed' | 'cancelled',
+    error?: string,
+    errorCode?: string | null,
+  ): Promise<void> => {
     if (!ledger || !jobId) return
-    void ledger.jobClose(jobId, { status, ...(error ? { error } : {}) })
-      .catch((e) => console.warn('[update] jobClose 记账失败:', e?.message || e))
+    const text = error ? (errorCode ? `${error} (${errorCode})` : error) : undefined
+    try {
+      const closed = await ledger.jobClose(jobId, { status, ...(text ? { error: text } : {}) })
+      if (closed && status === 'failed') {
+        jobAlert('update:job-failed', jobId, { status, error: text, errorCode: errorCode || null })
+      }
+    } catch (e) {
+      console.warn('[update] jobClose 记账失败:', e instanceof Error ? e.message : String(e))
+      jobAlert('update:job-close-failed', jobId, {
+        status, error: text, errorCode: errorCode || null, closeError: e instanceof Error ? e.message : String(e),
+      })
+    }
+  }
+
+  /** 稳定层回执 / update-state.json 折叠出后台更新任务的终态（无回执时按旧控制层 state 兜底）。 */
+  const applyOutcome = async (): Promise<{
+    jobId?: string; ok: boolean; error: string; errorCode: string | null; at: number; phase: string | null;
+  } | null> => {
+    let s: Record<string, unknown>
+    try { s = await controlCall('/control/update/status', { timeoutMs: CONTROL_FAST_MS }) } catch { return null }
+    const r = s.applyResult && typeof s.applyResult === 'object' ? s.applyResult as Record<string, unknown> : null
+    if (r && r.jobId) {
+      return {
+        jobId: String(r.jobId),
+        ok: r.ok === true,
+        error: typeof r.error === 'string' && r.error ? r.error : (r.ok === true ? '' : '更新进程失败退出'),
+        errorCode: typeof r.errorCode === 'string' ? r.errorCode : null,
+        at: Date.parse(String(r.at || '')) || Date.now(),
+        phase: typeof r.phase === 'string' ? r.phase : null,
+      }
+    }
+    /* 旧控制层（无 applyResult）：只在子进程已退出时认状态，健康在途绝不误判。 */
+    const st = s.state && typeof s.state === 'object' ? s.state as Record<string, unknown> : null
+    if (st && s.applying !== true) {
+      const phase = typeof st.phase === 'string' ? st.phase : ''
+      if (phase === 'error' || phase === 'done') {
+        return {
+          jobId: typeof st.jobId === 'string' ? st.jobId : undefined,
+          ok: phase === 'done',
+          error: phase === 'done' ? '' : (typeof st.error === 'string' && st.error ? st.error : '更新失败'),
+          errorCode: typeof st.errorCode === 'string' ? st.errorCode : null,
+          at: Date.parse(String(st.at || '')) || 0,
+          phase,
+        }
+      }
+    }
+    return null
+  }
+
+  const finalizedJobs = new Set<string>()
+  const finalizeJob = async (jobId: string, ok: boolean, error: string, errorCode: string | null): Promise<void> => {
+    if (finalizedJobs.has(jobId)) return
+    finalizedJobs.add(jobId)
+    atom(jobId, 'update:job-close', ok ? 'status=done' : `status=failed error=${error.slice(0, 300)}`, ok ? 'ok' : 'fail', ok ? undefined : error)
+    await closeJob(jobId, ok ? 'done' : 'failed', ok ? undefined : error, errorCode)
+  }
+
+  /** 修复历史/在途的「error 态未收口」update:redeploy 僵尸：以稳定层已确认的失败结论即时收口。
+   *  只动已被稳定层证明结束（applyResult 命中或 state=error/done 且时间不早于 job 开启）的任务，
+   *  健康在途与 24h stale/人工 close 出口（子篇 3-D 6.3）一律不变。 */
+  const reconcileProvenFailedJobs = async (): Promise<void> => {
+    if (!ledger) return
+    let list: Array<{ jobId: string; openedAt: number; action: string }>
+    try { list = await ledger.listIncomplete() } catch { return }
+    const redeploys = list.filter((x) => x.action === 'update:redeploy' && !finalizedJobs.has(x.jobId))
+    if (!redeploys.length) return
+    const outcome = await applyOutcome()
+    if (!outcome) return
+    const now = Date.now()
+    for (const j of redeploys) {
+      const matched = outcome.jobId ? outcome.jobId === j.jobId : outcome.at >= Number(j.openedAt || 0) && now - Number(j.openedAt || 0) >= 2000
+      if (!matched) continue
+      await finalizeJob(j.jobId, outcome.ok, outcome.error, outcome.errorCode)
+    }
+  }
+
+  /** 后台 apply/rollback 启动后盯住稳定层终态回执，确保 job 必定收口为终态。 */
+  const watchApplyJob = (jobId: string | null): void => {
+    if (!ledger || !jobId || finalizedJobs.has(jobId)) return
+    const deadline = Date.now() + 90 * 60 * 1000
+    const timer = setInterval(() => {
+      void (async () => {
+        if (finalizedJobs.has(jobId) || Date.now() > deadline) {
+          clearInterval(timer)
+          return
+        }
+        const outcome = await applyOutcome()
+        if (outcome && outcome.jobId === jobId) {
+          clearInterval(timer)
+          await finalizeJob(jobId, outcome.ok, outcome.error, outcome.errorCode)
+        }
+      })()
+    }, 1000)
+    timer.unref?.()
   }
 
   /** 切换前排空：与 G13 /status/drain 同源（I4.listIncomplete），新鲜未完成数=0 才放行。
@@ -324,6 +427,7 @@ export function apply(ctx: Context): void {
       // 账本未装载：保守不放行（宁可拒绝切换，也不在未知未完成数下切槽）
       return { drained: false, pending: -1, source: 'ledger-unavailable', hint: 'I4 账本未装载，无法确认排空状态，已阻止切换', tasks: [], stale: 0, staleTasks: [] }
     }
+    await reconcileProvenFailedJobs()
     const list = await ledger.listIncomplete()
     const now = Date.now()
     const fresh = list.filter((x) => now - Number(x.openedAt) <= STALE_JOB_MS)
@@ -527,9 +631,11 @@ export function apply(ctx: Context): void {
 
       /* ①④ 代理控制层启动 update.mjs apply（内含部署备槽→待命预热→storeCheck→切 upstream）。
        * 控制层立即返回 started，实际切换在后台；稳定层在切流后启动观察窗口。 */
-      const r = await controlCall('/control/update/apply', { method: 'POST', body: {}, timeoutMs: CONTROL_FAST_MS })
+      const r = await controlCall('/control/update/apply', { method: 'POST', body: { jobId }, timeoutMs: CONTROL_FAST_MS })
       atom(jobId, 'update:switch-issued', `started=${String(r.started)} pid=${String(r.pid ?? '')} target=${targetSlot}`)
       audit(u.username, 'update_apply', 'runtime', `started=${String(r.started)} pid=${String(r.pid || '')} target=${targetSlot}`)
+      /* 后台 apply 的下载/组装/切换失败发生在本次 HTTP 响应之后，由稳定层回执驱动 job 收口。 */
+      watchApplyJob(jobId)
 
       json(res, 200, {
         ...r, ok: true, managed: true, started: true, targetSlot, jobId,
@@ -540,7 +646,8 @@ export function apply(ctx: Context): void {
       })
     } catch (e) {
       atom(jobId, 'update:apply-error', '', 'fail', e instanceof Error ? e.message : String(e))
-      closeJob(jobId, 'failed', e instanceof Error ? e.message : String(e))
+      await finalizeJob(jobId ?? '', false, e instanceof Error ? e.message : String(e),
+        (e as Error & { code?: string })?.code || null)
       fail(res, e)
     }
   }, 'update-apply')
@@ -570,12 +677,15 @@ export function apply(ctx: Context): void {
     if (!managed()) return json(res, 200, { ok: false, managed: false, error: managedState().reason })
     const jobId = await openJob(u.username)
     try {
-      const r = await controlCall('/control/update/rollback', { method: 'POST', body: {}, timeoutMs: CONTROL_FAST_MS })
+      const r = await controlCall('/control/update/rollback', { method: 'POST', body: { jobId }, timeoutMs: CONTROL_FAST_MS })
       atom(jobId, 'update:manual-rollback', `started=${String(r.started)} pid=${String(r.pid ?? '')}`)
       audit(u.username, 'update_rollback', 'runtime', `started=${String(r.started)} pid=${String(r.pid || '')}`)
+      watchApplyJob(jobId)
       json(res, 200, r)
     } catch (e) {
       atom(jobId, 'update:manual-rollback-error', '', 'fail', e instanceof Error ? e.message : String(e))
+      await finalizeJob(jobId ?? '', false, e instanceof Error ? e.message : String(e),
+        (e as Error & { code?: string })?.code || null)
       fail(res, e)
     }
   }, 'update-rollback')
@@ -657,4 +767,7 @@ export function apply(ctx: Context): void {
     }
     json(res, 200, about)
   }, 'update-about')
+
+  /* 槽重启（含成功切槽后旧槽被停机）后补收口：稳定层回执仍在，不丢终态。 */
+  void reconcileProvenFailedJobs()
 }
