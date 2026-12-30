@@ -26,6 +26,8 @@ const SidePanel = {
       store, nav,
       tags: [], tagInput: '', tagBusy: false, tagLoadedFor: '',
       backlinks: { incoming: [], outgoing: [] }, blLoadedFor: '', blBusy: false,
+      /* 物理存放位置与落盘去向（bp-fe §3.13.2，与旧 detail.js 同源端点） */
+      physical: null, physicalLoadedFor: '',
       dragging: false,
     }
   },
@@ -58,12 +60,12 @@ const SidePanel = {
   },
   watch: {
     target(n, o) {
-      if (!n || !o || n.project !== o.project || n.path !== o.path) { this.loadTags(); this.loadBacklinks() }
+      if (!n || !o || n.project !== o.project || n.path !== o.path) { this.loadTags(); this.loadBacklinks(); this.loadPhysical() }
     },
-    'store.sideTab'(v) { if (v === 'detail') { this.loadTags(); this.loadBacklinks() } },
-    'store.sideOpen'(v) { if (v && this.store.sideTab === 'detail') { this.loadTags(); this.loadBacklinks() } },
+    'store.sideTab'(v) { if (v === 'detail') { this.loadTags(); this.loadBacklinks(); this.loadPhysical() } },
+    'store.sideOpen'(v) { if (v && this.store.sideTab === 'detail') { this.loadTags(); this.loadBacklinks(); this.loadPhysical() } },
   },
-  mounted() { if (this.target) { this.loadTags(); this.loadBacklinks() } },
+  mounted() { if (this.target) { this.loadTags(); this.loadBacklinks(); this.loadPhysical() } },
   beforeUnmount() { this.stopDrag() },
   methods: {
     fileIcon,
@@ -103,16 +105,36 @@ const SidePanel = {
     newMindmap() { newMindmapFile() },
     dupScan() {
       /* AI 查重在位就走原路径；未启用时不再把按钮灰掉让人点了没反应 ——
-       * 给明确说明 + 管理员可用的按内容指纹查重替代（迁移前检查）。 */
+       * 给明确说明 + 管理员可用的替代（③目标盘预对齐 / 索引运维建指纹表）。 */
       if (window.PrivHub.openRagDup) { window.PrivHub.openRagDup(); return }
       const u = window.PrivHub && window.PrivHub.AUTH && window.PrivHub.AUTH.user
       const admin = !!u && (u.role === 'system_admin' || u.role === 'sys_admin')
       const msg = admin
-        ? '内容查重需要 AI 工具，当前未启用。可到「管理控制台 → 存储中心 → 迁移前检查」按文件内容指纹查看重复文件（只读，不改文件）。'
-        : '内容查重需要 AI 工具，当前未启用。请让管理员到「管理控制台 → 存储中心 → 迁移前检查」按文件内容指纹查看重复文件。'
+        ? '内容查重需要 AI 工具，当前未启用。可到「管理控制台 → 存储中心 → 迁移 → ③迁移前目标盘预对齐」认领已手工搬入目标盘的文件，或在「索引运维」建内容指纹表后查看重复文件（只读，不改文件）。'
+        : '内容查重需要 AI 工具，当前未启用。请让管理员到「管理控制台 → 存储中心 → 迁移 → ③迁移前目标盘预对齐」或「索引运维」查看重复文件。'
       window.PrivHub.toast(msg, 'warn')
     },
     go(view) { if (nav.hasBarView(view)) nav.setActiveView(view, { noToggle: true }) },
+    /* ---- 物理存放位置 / 落盘去向（bp-fe §3.13.2，活跃边栏与旧详情面板同源） ---- */
+    async loadPhysical() {
+      const t = this.target
+      this.physical = null
+      this.physicalLoadedFor = ''
+      if (!t || t.isDir) return
+      try {
+        const r = await api('/privhub/api/g1/file-physical?project=' + encodeURIComponent(t.project)
+          + '&path=' + encodeURIComponent(t.path))
+        if (r && r.ok) { this.physical = r; this.physicalLoadedFor = t.path }
+      } catch { /* 物理定位读取失败：如实留空并给白话下一步，不编造路径 */ }
+    },
+    async copyPhysicalPath() {
+      const p = this.physical && this.physical.physicalPath
+      if (!p) return
+      try {
+        await navigator.clipboard.writeText(p)
+        window.PrivHub.toast('物理位置已复制 📋')
+      } catch { window.PrivHub.toast('复制失败', 'error') }
+    },
     /* ---- 详情标签：标签 / 引用链 / 文件操作（与旧详情面板同源） ---- */
     async loadTags() {
       const t = this.target
@@ -267,6 +289,18 @@ const SidePanel = {
           <div class="v3-detail-kv" v-if="!target.isDir"><span class="k">修改时间</span><span class="v">{{ target.mtime ? target.mtime.replace('T',' ').slice(0,16) : '—' }}</span></div>
           <div class="v3-detail-kv"><span class="k">所属项目</span><span class="v">{{ target.project }}</span></div>
           <div class="v3-detail-kv"><span class="k">完整路径</span><span class="v">{{ target.project + ' / ' + target.path }}</span></div>
+          <!-- 逻辑显示位置与物理存放位置分两行（bp-fe §3.13.2 一） -->
+          <template v-if="isFile">
+            <div class="v3-detail-kv"><span class="k">你在界面看到的</span><span class="v">{{ target.name }} · {{ target.project + ' / ' + target.path }}</span></div>
+            <div class="v3-detail-kv" data-role="physical-location"><span class="k">所在卷</span><span class="v">{{ physical && physical.aligned ? (physical.volumeLabel + (physical.volumeRoot ? '（' + physical.volumeRoot + '）' : '')) : '物理位置待对齐／卷未挂载' }}</span></div>
+            <div class="v3-detail-kv"><span class="k">物理文件名</span><span class="v"><code>{{ physical && physical.physicalName ? physical.physicalName : '—' }}</code></span></div>
+            <div class="v3-detail-kv"><span class="k">物理存放位置</span><span class="v" style="word-break:break-all"><code>{{ physical && physical.aligned ? physical.physicalPath : '—' }}</code><button v-if="physical && physical.aligned" class="ad-btn ad-btn-sm" style="margin-left:4px" @click="copyPhysicalPath" data-role="copy-physical">复制</button></span></div>
+            <div class="ad-dim" style="font-size:11px;line-height:1.6;padding:2px 0 6px">
+              界面上看到的名字和层级，和磁盘上的文件名、位置是两回事；改指向只换下面这一行，上面那行不变。
+              <template v-if="physical && !physical.aligned">{{ physical.hint }}</template>
+              <template v-else-if="physical && physical.destinationText">落盘去向：{{ physical.destinationText }}。</template>
+            </div>
+          </template>
 
           <template v-if="isFile">
             <div class="v3-side-sec">标签</div>

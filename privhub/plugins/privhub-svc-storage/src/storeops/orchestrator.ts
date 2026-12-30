@@ -71,6 +71,10 @@ export interface MoveInput {
    * / `full`（忽略记录与查重，全部重搬）。不传 = incremental，既有直调方零改动。
    */
   migrationMode?: 'incremental' | 'full'
+  /** 迁移前置预对齐已改指向的条目 id（bp-3C §6.9）：不作为待搬条目重搬。 */
+  bridgedIds?: Set<string>
+  /** 已搬密文条目 id（联合测试 F1）：move-preview 标 bridged/dedupSkip，move 阶段一律跳过。 */
+  migratedIds?: Set<string>
 }
 
 /** 批次运行态（前端 move-status 用）。 */
@@ -124,6 +128,10 @@ export interface RunState {
   personalIncluded: number
   /** 本轮因查重命中而跳过的条目数（蓝图 3-D §3.2：增量模式下"已存在，跳过搬运并改指向"）。 */
   dedupSkipped: number
+  /** 本轮因迁移前置预对齐已改指向而排除/跳过的条目数（蓝图 3-C §6.9）。 */
+  prealignBridgedSkipped: number
+  /** 已桥接跳过逐条清单（与 skippedRecent 对称，供核对「没重搬哪些」）。 */
+  bridgedSkippedRecent: Array<{ id: string; virtualPath: string; project: string; reason: string }>
   /** 本轮扫描段登记结果（scan+build）。 */
   scanResult: { scanned: number; created: number; updated: number; failed: number } | null
 }
@@ -136,7 +144,8 @@ function emptyRun(): RunState {
     stagePhase: null, candidateCount: 0,
     excludedCounts: { dangling: 0, orphanFailure: 0, unattributed: 0 },
     failedRecent: [], movedRecent: [], skippedRecent: [], mirrorFailed: [],
-    mirrored: 0, personalIncluded: 0, dedupSkipped: 0, scanResult: null,
+    mirrored: 0, personalIncluded: 0, dedupSkipped: 0, prealignBridgedSkipped: 0,
+    bridgedSkippedRecent: [], scanResult: null,
   }
 }
 
@@ -309,6 +318,26 @@ export class StoreOpsOrchestrator {
           if (hit && !seenDedup.has(e.id)) { dedupSkip++; seenDedup.add(e.id) }
         }
       }
+      /* 迁移前置预对齐已改指向目标卷 .pool 的条目（蓝图 3C §6.9）：
+       * 不再作为待搬候选，计入「查重预检将跳过 N 份」，不重复搬字节。 */
+      if (incremental && input.bridgedIds?.has(e.id)) {
+        const view = candidates[candidates.length - 1]
+        if (view && !view.bridged) {
+          view.bridged = true
+          view.reason = '迁移前自动扫目标库已改指向目标卷 .pool，无需重搬（只改索引、不删字节）'
+          if (!seenDedup.has(e.id)) { dedupSkip++; seenDedup.add(e.id) }
+        }
+      }
+      /* 已搬密文条目（联合测试 F1）：同一批勾选再发起②时在预览即标 bridged + 计入跳过数，
+       * 与 move 阶段 moveOne 的跳过捷径同源，不重复搬字节。 */
+      if (incremental && input.migratedIds?.has(e.id)) {
+        const view = candidates[candidates.length - 1]
+        if (view && !view.bridged) {
+          view.bridged = true
+          view.reason = '已经搬到目标卷 .pool，无需重搬（只改索引、不删字节）'
+          if (!seenDedup.has(e.id)) { dedupSkip++; seenDedup.add(e.id) }
+        }
+      }
     }
     return { candidates, excludedCounts, candidateCount: candidates.length, dedupSkip }
   }
@@ -317,6 +346,7 @@ export class StoreOpsOrchestrator {
   async startMove(input: MoveInput): Promise<{
     started: boolean; queued: number; jobId?: string
     candidateCount?: number; excludedCounts?: RunState['excludedCounts']
+    prealignBridgedSkipped?: number
   } | null> {
     const deps = this.resolveDeps()
     if (!deps) return null
@@ -333,6 +363,25 @@ export class StoreOpsOrchestrator {
     }
     const candidateCount = queue.length
     if (candidateCount === 0) return { started: false, queued: 0 }
+    /* 迁移前置预对齐已改指向的条目绝不重搬（蓝图 3C §6.9）；
+     * full 模式按用户意图全量重搬，不做预对齐跳过。 */
+    let prealignBridgedSkipped = 0
+    const bridgedSkippedRecent: RunState['bridgedSkippedRecent'] = []
+    if (input.migrationMode !== 'full' && input.bridgedIds && input.bridgedIds.size > 0) {
+      const before = queue.length
+      queue = queue.filter((e) => {
+        if (!input.bridgedIds!.has(e.id)) return true
+        bridgedSkippedRecent.push({
+          id: e.id, virtualPath: e.virtualPath, project: e.project,
+          reason: '迁移前自动预对齐已改指向目标卷 .pool，无需重搬（只改索引、不删字节）',
+        })
+        return false
+      })
+      prealignBridgedSkipped = before - queue.length
+    }
+    if (queue.length === 0) {
+      return { started: false, queued: 0, candidateCount, excludedCounts: { dangling: 0, orphanFailure: 0, unattributed: 0 }, prealignBridgedSkipped }
+    }
 
     /* P-RESOLVE 预检：dangling/orphan 不进搬移队列（N6/I6），进对账人工确认。
      * 预检结果缓存进 resolveCache，moveOne 复用，避免重复探测。
@@ -363,6 +412,7 @@ export class StoreOpsOrchestrator {
       requestedTargetVolumeId: input.targetVolumeId,
       targetVolumeId: input.targetVolumeId, mode: input.mode,
       stagePhase: 'phase-one', candidateCount, excludedCounts: excluded,
+      prealignBridgedSkipped, bridgedSkippedRecent,
       personalIncluded: queue.filter((e) => (e as unknown as { personal?: boolean }).personal === true).length,
     }
     this.resolveCache = resolveCache
@@ -447,6 +497,7 @@ export class StoreOpsOrchestrator {
           }
         }
         this.run.done++
+        if (this.run.cancelRequested) break
         if (input.gapMs > 0) await sleep(input.gapMs)
       }
 
@@ -543,6 +594,7 @@ export class StoreOpsOrchestrator {
         failed: this.run.failedCount,
         total: this.run.target,
         dedupSkipped: this.run.dedupSkipped,
+        prealignBridgedSkipped: this.run.prealignBridgedSkipped,
         targetVolumeId: input.targetVolumeId ?? null,
         ids: queue.map((e) => e.id),
         ...(input.requestedBy ? { requestedBy: input.requestedBy } : {}),
@@ -674,14 +726,23 @@ export class StoreOpsOrchestrator {
      * `resume.from === 0` 限定「本轮从零开始」：若续跑点已越过某个原子（例如
      * repoint 已 ok、只差删源），必须让它把剩余原子补完，不能被本捷径提前拦下
      * —— 否则 G13 重试会永久留下「目标已写、源未删」的重复态。 */
+    /* 联合测试 F1：上面的捷径只覆盖「明文 + 指定卷」，二次勾选已搬密文条目
+     * （source='pool'、盘上 .enc 密文、目标卷一致或默认库根就地）时仍会重写一份新字节。
+     * 补齐已搬密文分支：keep 形态下源字节已是密文且已落在目标卷 → 目标已达成，跳过。
+     * 明文池条目在 keep + 默认库根下仍按旧语义重搬（mig-dedup 跨扩展名用例依赖该行为）。 */
+    const alreadyAtTarget = entry.source === 'pool' && (entry.volumeId ?? null) === targetVolumeId && snap !== null
+    const plainTargetReached = alreadyAtTarget && targetVolumeId !== null && snap.sourceEncrypted === false
+    const cipherTargetReached = alreadyAtTarget && input.mode === 'keep' && snap.sourceEncrypted === true
     if (resume.from === 0
-      && input.mode === 'decrypt' && targetVolumeId !== null
-      && entry.source === 'pool'
-      && (entry.volumeId ?? null) === targetVolumeId
-      && snap !== null && snap.sourceEncrypted === false) {
+      && input.migrationMode !== 'full'
+      && (input.mode === 'decrypt' || input.mode === 'keep')
+      && (plainTargetReached || cipherTargetReached)) {
       this.run.skipped++
       return {
-        ok: true, skipped: true, skipReason: '本来就在目标盘，无需搬',
+        ok: true, skipped: true,
+        skipReason: cipherTargetReached
+          ? '已经搬到目标卷 .pool，无需重搬（只改索引、不删字节）'
+          : input.mode === 'keep' ? '迁移前自动预对齐已改指向目标卷 .pool，无需重搬' : '本来就在目标盘，无需搬',
         sourcePath: snap?.sourcePath || '', via,
       }
     }
@@ -827,6 +888,15 @@ export class StoreOpsOrchestrator {
         }
       }
 
+      /* 停止即时生效（联合测试 F2）：取消请求可能在读源/查重期间到达，
+       * 在领名写盘之前再拦一次，保证未开始的文件不产生任何字节动作。 */
+      if (this.run.cancelRequested) {
+        return {
+          ok: true, skipped: true, skipReason: '已请求停止，未开始搬字节',
+          sourcePath, via, phase: 'phase-one',
+        }
+      }
+
       if (resume.from <= 2) {
         allocated = allocateTarget(spec, t, deps)
         await atom(ATOMS.alloc, entry.id, 'ok', JSON.stringify({ physicalName: allocated.physicalName, targetPath: allocated.targetPath }))
@@ -873,11 +943,18 @@ export class StoreOpsOrchestrator {
            * 与 repoint 一起只在最后的 commit() 一次落盘。 */
           if (typeof deps.fileindex.bridgeMutate === 'function') {
             const targetPath = allocated.targetPath
+            /* 索引 ext 必须与物理文件真实后缀一致（联合测试 F3）：
+             * resolvePhysical 按 `physicalId + '.' + ext` 拼路径，解密后物理名是
+             * `M...md`（无 .enc），若 ext 仍留 'enc' 就会解析到不存在的 M...enc。 */
+            const plainPhysical = allocated.physicalName.replace(/\.enc$/i, '')
+            const dot = plainPhysical.lastIndexOf('.')
+            const physicalExt = dot > 0 ? plainPhysical.slice(dot + 1).toLowerCase() : ''
             deps.fileindex.bridgeMutate(entry.id, (x) => {
               const extra = x as FileIndexEntryLike & { encrypted?: boolean; physicalPath?: string; legacyPath?: string; size?: number; contentHash?: string }
               extra.source = 'pool'
               delete extra.legacyPath
               extra.encrypted = t.encrypted
+              extra.ext = physicalExt
               extra.size = t.plainSize
               extra.physicalPath = targetPath
               if (srcContentHash) extra.contentHash = srcContentHash

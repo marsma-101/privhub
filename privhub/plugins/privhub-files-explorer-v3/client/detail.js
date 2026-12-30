@@ -22,6 +22,9 @@ const RightDetail = {
       backlinks: { incoming: [], outgoing: [] },
       blLoadedFor: '',
       blBusy: false,
+      /* 物理存放位置与上传落盘去向（bp-fe §3.13.2）：与逻辑显示位置分两行。 */
+      physical: null,
+      physicalLoadedFor: '',
     }
   },
   computed: {
@@ -68,15 +71,39 @@ const RightDetail = {
   },
   watch: {
     target(n, o) {
-      if (!n || !o || n.project !== o.project || n.path !== o.path) { this.loadTags(); this.loadBacklinks() }
+      if (!n || !o || n.project !== o.project || n.path !== o.path) { this.loadTags(); this.loadBacklinks(); this.loadPhysical() }
     },
   },
   mounted() {
     /* 面板打开时若已有选中文件，watch 不会触发（非 immediate）：补一次初载 */
-    if (this.target) { this.loadTags(); this.loadBacklinks() }
+    if (this.target) { this.loadTags(); this.loadBacklinks(); this.loadPhysical() }
+    /* 上传完成落盘与详情侧栏同源（bp-fe §3.13.2 二）。 */
+    try { bus.on?.('file:landed', this.loadPhysical) } catch { /* 忽略 */ }
+  },
+  beforeUnmount() {
+    try { bus.off?.('file:landed', this.loadPhysical) } catch { /* 忽略 */ }
   },
   methods: {
     close() { nav.rightOpen = false },
+    /* ---- 物理存放位置 / 落盘去向（bp-fe §3.13.2） ---- */
+    async loadPhysical() {
+      const t = this.target
+      this.physical = null
+      this.physicalLoadedFor = ''
+      if (!t) return
+      try {
+        const r = await api('/privhub/api/g1/file-physical?project=' + encodeURIComponent(t.project) + '&path=' + encodeURIComponent(t.path))
+        if (r && r.ok) { this.physical = r; this.physicalLoadedFor = t.path }
+      } catch { /* 物理定位读取失败：如实留空并给白话下一步，不编造路径 */ }
+    },
+    async copyPhysicalPath() {
+      const p = this.physical && this.physical.physicalPath
+      if (!p) return
+      try {
+        await navigator.clipboard.writeText(p)
+        window.PrivHub.toast('物理位置已复制 📋')
+      } catch { window.PrivHub.toast('复制失败', 'error') }
+    },
     /* ---- 标签 ---- */
     async loadTags() {
       const t = this.target
@@ -215,8 +242,18 @@ const RightDetail = {
           <div class="v3-detail-kv"><span class="k">类型</span><span class="v">{{ target.type || '文件' }}</span></div>
           <div class="v3-detail-kv"><span class="k">大小</span><span class="v">{{ target.sizeText || '—' }}</span></div>
           <div class="v3-detail-kv"><span class="k">修改时间</span><span class="v">{{ target.mtime ? target.mtime.replace('T',' ').slice(0,16) : '—' }}</span></div>
+          <!-- 逻辑显示位置（界面上看到的名字和层级） -->
           <div class="v3-detail-kv"><span class="k">所属项目</span><span class="v">{{ target.project }}</span></div>
-          <div class="v3-detail-kv"><span class="k">完整路径</span><span class="v">{{ target.project + ' / ' + target.path }}</span></div>
+          <div class="v3-detail-kv"><span class="k">你在界面看到的</span><span class="v">{{ target.name }} · {{ target.project + ' / ' + target.path }}</span></div>
+          <!-- 物理存放位置（磁盘上真实字节；与上一行分列，只读可复制） -->
+          <div class="v3-detail-kv" data-role="physical-location"><span class="k">所在卷</span><span class="v">{{ physical && physical.aligned ? (physical.volumeLabel + (physical.volumeRoot ? '（' + physical.volumeRoot + '）' : '')) : '物理位置待对齐／卷未挂载' }}</span></div>
+          <div class="v3-detail-kv"><span class="k">物理文件名</span><span class="v"><code>{{ physical && physical.physicalName ? physical.physicalName : '—' }}</code></span></div>
+          <div class="v3-detail-kv"><span class="k">物理存放位置</span><span class="v" style="word-break:break-all"><code>{{ physical && physical.aligned ? physical.physicalPath : '—' }}</code><button v-if="physical && physical.aligned" class="ad-btn ad-btn-sm" style="margin-left:4px" @click="copyPhysicalPath" data-role="copy-physical">复制</button></span></div>
+          <div class="ad-dim" style="font-size:11px;line-height:1.6;padding:2px 0 6px">
+            界面上看到的名字和层级，和磁盘上的文件名、位置是两回事；改指向只换下面这一行，上面那行不变。
+            <template v-if="physical && !physical.aligned">{{ physical.hint }}</template>
+            <template v-else-if="physical && physical.destinationText">落盘去向：{{ physical.destinationText }}。</template>
+          </div>
 
           <!-- 标签 -->
           <div class="v3-detail-tags">

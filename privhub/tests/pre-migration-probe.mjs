@@ -5,7 +5,7 @@
  *   ① 重复检测展示：GET /storeinfo/duplicates 基于内容指纹列出重复组（不依赖 RAG）；
  *      个人空间条目排除（隐私边界）；只读不搬字节。
  *   ② 保留规则设置入口：前端有可设规则 + 搬移确认文案带上规则与保留卷。
- *   ③ 迁移前检查聚合：存储中心有第 5 个「迁移前检查」标签，一屏汇总。
+ *   ③ 检查并入③：2026-12-30 取消「迁移前检查」独立标签，必要检查并入③前置只读预览。
  *   ④ 查重入口可用：文件侧栏查重按钮无 "未启用即禁用"，且有非 RAG 兜底说明。
  *
  * 自包含：起 3201 隔离实例（3190+，绝不碰 3180/3181 真数据）。
@@ -49,23 +49,18 @@ okc(has(STOREINFO_SRC, /\/privhub\/api\/storeinfo\/duplicates/),
   '后端注册只读重复清单路由 /storeinfo/duplicates')
 okc(has(STOREINFO_SRC, /personal|visibility/),
   '重复清单按个人空间隐私边界过滤')
-okc(has(CENTER_SRC, /id:\s*'precheck'/) && has(CENTER_SRC, /迁移前检查/),
-  '存储中心新增「迁移前检查」聚合标签')
-for (const word of ['重复', '保留规则', '地址需校正', '可搬预览']) {
-  okc(has(CENTER_SRC, new RegExp(word)), `迁移前检查报告含「${word}」区`)
-}
-okc(has(CENTER_SRC, /privhub_precheck_keep_rule/),
-  '保留规则落本地存储，与迁移面板共享')
-okc(has(STOREOPS_SRC, /privhub_precheck_keep_rule/),
-  '迁移面板读取同一份保留规则')
+okc(!has(CENTER_SRC, /id:\s*'precheck'/) && !has(CENTER_SRC, /tab === 'precheck'/) && !has(CENTER_SRC, /PrecheckPanel/),
+  '存储中心已取消「迁移前检查」独立标签（bp-fe §3.13.1 三）')
+okc(!has(STOREOPS_SRC, /go-precheck/),
+  '②已取消「看迁移前检查报告」跳转按钮（可搬清单唯一入口）')
 okc(has(STOREOPS_SRC, /保留规则/) && has(STOREOPS_SRC, /保留哪/),
-  '迁移面板展示保留规则/保留哪份')
+  '迁移面板展示保留规则/保留哪份（唯一入口）')
 okc(has(STOREOPS_SRC, /soConfirm\(\{[\s\S]*?保留规则[\s\S]*?\}\)/),
   '搬移确认框带上保留规则（用户明确确认，不静默）')
 okc(!has(SIDE_SRC, /:disabled="!hasRag"/),
   '查重按钮不再因未启用 AI 工具而永久灰掉')
-okc(has(SIDE_SRC, /未启用/) && has(SIDE_SRC, /迁移前检查/),
-  '查重按钮无 RAG 时给明确说明 + 可用替代（迁移前检查）')
+okc(has(SIDE_SRC, /未启用/) && has(SIDE_SRC, /③迁移前目标盘预对齐/),
+  '查重按钮无 RAG 时给明确说明 + 可用替代（③目标盘预对齐）')
 
 /* ================= 造隔离夹具 ================= */
 rmSync(TESTROOT, { recursive: true, force: true })

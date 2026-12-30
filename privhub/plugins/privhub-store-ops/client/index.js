@@ -91,6 +91,8 @@ const StoreOpsPanel = {
       mvMigrationMode: readKeepRule(),
       /* 预检：将因查重命中而跳过的条数（蓝图 §4.5「将跳过 N 个已存在文件」）。 */
       pvDedupSkip: 0,
+      /* ②迁移前置自动预对齐门禁状态（GET move-preview / POST move 返回，蓝图 3C §6.9） */
+      mvPrealignGate: null,
       mvDeleteSource: false,
       mvSetDefault: false,
       mvBusy: false,
@@ -169,6 +171,39 @@ const StoreOpsPanel = {
         ? '每条都搬到所选目标卷；不存在「保留谁」的取舍。'
         : '命中重复时保留的是目标卷里已有的那份，源卷那份跳过并改指向；目标卷在上方选择。'
     },
+    /* ②迁移前置自动预对齐的白话状态（核对后确认才改指向，绝不静默改索引）。 */
+    mvPrealignText() {
+      const g = this.mvPrealignGate
+      if (!g) return ''
+      if (g.prealignScanning || g.scanning) return '迁移前已自动扫描目标卷 <code>.pool</code>：只读扫描中，请稍候（不重复建任务）'
+      if (g.prealignNeedsConfirm || g.needsConfirm) {
+        return '迁移前已自动扫描目标卷 <code>.pool</code>：发现 ' + (g.prealignMatches ?? g.matches)
+          + ' 份已迁移重复文件，请先核对只读清单并确认改指向；只改索引、不删任何字节。'
+      }
+      return ''
+    },
+    /* ①常规扫描归库进度七项（后端 storeinfo/status.run 实时字段，bp-fe §3.13.1 四）。 */
+    scanProgressPct() {
+      const r = this.scanStatus && this.scanStatus.run
+      return r && r.scanTotal > 0 ? Math.min(100, Math.round(((r.scanned || 0) / r.scanTotal) * 100)) : 0
+    },
+    scanEtaText() {
+      const r = this.scanStatus && this.scanStatus.run
+      if (r && (r.etaMs === null || r.etaMs === undefined)) return '预计剩余计算中'
+      return r && r.etaMs < 1000 ? '预计剩余 <1 秒' : '预计剩余约 ' + Math.ceil((r ? r.etaMs : 0) / 1000) + ' 秒'
+    },
+    /* ①进度七项之「当前文件名」（bp-fe §3.13.1 四）：后端 currentPath 未到时如实写「正在准备…」，
+     * 不再用 v-if 隐藏整行，避免 0% 时看不到当前文件（联合测试 F6）。 */
+    scanCurrentFile() {
+      const r = this.scanStatus && this.scanStatus.run
+      const p = r && r.currentPath
+      return p ? String(p).split(/[\\/]/).pop() : '正在准备…'
+    },
+    scanResultSummary() {
+      const r = this.scanStatus && this.scanStatus.run
+      const res = r && r.result
+      return res || { scanned: 0, created: 0, updated: 0, failed: 0 }
+    },
     mvRunning() { return !!(this.mvStatus && this.mvStatus.running) },
     paRunning() { return !!(this.paStatus && this.paStatus.running) },
     /* 蓝图 bp-3C §6.9：异步预览/执行实时呈现已扫数、进度%、预计耗时。 */
@@ -199,6 +234,13 @@ const StoreOpsPanel = {
       const s = this.mvStatus
       if (!s || !s.target) return 0
       return Math.min(100, Math.round((s.done / s.target) * 100))
+    },
+    mvEtaText() {
+      const s = this.mvStatus
+      if (!s || !s.running) return '预计剩余 0 秒'
+      if (!s.startedAt || !s.done) return '预计剩余计算中'
+      const ms = Math.max(0, Math.round(((Date.now() - s.startedAt) / s.done) * (s.target - s.done)))
+      return ms < 1000 ? '预计剩余 <1 秒' : '预计剩余约 ' + Math.ceil(ms / 1000) + ' 秒'
     },
     /* 搬完（非运行 + 默认库根）时的抽样口径：c=0 → 「抽样全部为明文 ✅」 */
     cipherNote() {
@@ -272,15 +314,10 @@ const StoreOpsPanel = {
     },
   },
   methods: {
-    /* 「迁移前检查」里改了规则 → 同源回显，避免两处说法打架。 */
+    /* 保留规则唯一入口在②；兼容历史同源事件，避免外部触发时说法打架。 */
     onKeepRule(ev) {
       const v = ev && ev.detail
       if (v === 'full' || v === 'incremental') this.mvMigrationMode = v
-    },
-    /* 跳到体检报告：跨插件只经全局事件（不 import 别人的模块）。 */
-    goPrecheck() {
-      try { window.dispatchEvent(new CustomEvent('privhub:go-precheck')) }
-      catch { soToast('请到 管理控制台 → 存储中心 → 迁移前检查 查看', 'warn') }
     },
     /* ---------- 面板 A：文件清单（entries 分页） ---------- */
     async loadEntries(offset) {
@@ -380,7 +417,9 @@ const StoreOpsPanel = {
         soToast(this.scanMsg, 'error')
         return
       }
-      soToast('扫描已开始（后台执行）')
+      /* 点击后 1 秒内即进入进行中态并显示常驻进度区，不只弹 toast。 */
+      if (this.scanStatus && this.scanStatus.run) this.scanStatus.run.running = true
+      soToast('正在扫描归库（后台执行）')
       this.pollScan()
     },
     pollScan() {
@@ -397,13 +436,13 @@ const StoreOpsPanel = {
           if (err) soToast('扫描异常中止：' + err, 'error')
           else if (res) soToast('扫描完成：新建 ' + res.created + '，更新 ' + res.updated + (res.failed ? '，失败 ' + res.failed : ''))
         }
-      }, 1000)
+      }, 250)
     },
     stopScanPoll() { if (this._scanTimer) { clearInterval(this._scanTimer); this._scanTimer = null } },
     async cancelScan() {
       const r = await vsend('/privhub/api/storeinfo/cancel', {})
       if (!r.ok) { soToast(r.error || '取消失败', 'error'); return }
-      soToast('已请求停止扫描', 'warn')
+      soToast('已请求停止扫描，已完成的文件不回滚，未开始的文件不再扫', 'warn')
     },
     /* ---------- 旧一键入口（W-SCAN-FE-01 / I9：职责已拆开） ----------
      * 旧版「一键扫描+建库+搬移」（连做两步：扫描后自动 keep 搬全库）已废弃。
@@ -432,6 +471,16 @@ const StoreOpsPanel = {
       soToast('扫描登记已启动（不会自动搬移；要搬移请在「物理搬移」单独发起）')
       this.pollScan()
     },
+    /* ②迁移前置自动预对齐：回读异步只读预览状态与清单，供面板核对后确认（不静默改索引）。 */
+    async syncPrealignFromPreflight(gate) {
+      if (!gate) return
+      const qs = gate.jobId ? '?jobId=' + encodeURIComponent(gate.jobId) : ''
+      const r = await vget('/privhub/api/storeops/prealign-status' + qs)
+      if (!r.ok) return
+      this.paStatus = r.data
+      if (r.data && r.data.preview) this.paPreview = r.data.preview
+      if (r.data && r.data.running) this.pollPrealign(r.data.jobId)
+    },
     /* ---------- 面板 B：候选预览（move-preview，只读） ---------- */
     /* I7：调 move-preview 的 ids = 当前勾选条目；project 作辅助过滤。
      * 返回 9 字段候选明细，表格展示，按 status 过滤。不启动搬移、不删字节。 */
@@ -446,6 +495,7 @@ const StoreOpsPanel = {
       if (this.mvProject) qs += (qs ? '&' : '') + 'project=' + encodeURIComponent(this.mvProject)
       if (this.mvIncludePersonal) qs += (qs ? '&' : '') + 'includePersonal=1'
       qs += (qs ? '&' : '') + 'migrationMode=' + encodeURIComponent(this.mvMigrationMode)
+      qs += (qs ? '&' : '') + 'targetVolumeId=' + encodeURIComponent(this.mvTargetId === SO_DEFAULT ? '' : this.mvTargetId)
       const r = await vget('/privhub/api/storeops/move-preview?' + qs)
       this.pvBusy = false
       if (!r.ok) { this.pvMsg = r.error || '读取候选失败'; soToast(this.pvMsg, 'error'); return }
@@ -453,15 +503,18 @@ const StoreOpsPanel = {
       this.pvCandidates = Array.isArray(d.candidates) ? d.candidates : []
       this.pvExcluded = d.excludedCounts && typeof d.excludedCounts === 'object' ? d.excludedCounts : null
       this.pvCount = Number(d.candidateCount) || this.pvCandidates.length
-      /* 查重预检（蓝图 §4.5）：服务端在预览阶段即给出"将跳过 N 个已存在文件"。 */
+      /* 蓝图 bp-3C §6.9：move-preview 自动触发目标卷 .pool 只读预对齐，回读其状态与清单。 */
+      this.mvPrealignGate = d.prealign || null
+      await this.syncPrealignFromPreflight(d.prealign)
+      /* 查重预检（蓝图 §4.5 / 3A 口径）：服务端给出「索引内已存在副本数」，只查索引、未扫 .pool。 */
       this.pvDedupSkip = Number(d.dedupSkip) || 0
       this.pvMsg = '候选 ' + this.pvCount + ' 条'
-        + (this.pvDedupSkip > 0 ? '（将跳过 ' + this.pvDedupSkip + ' 个已存在文件）' : '')
+        + (this.pvDedupSkip > 0 ? '（将跳过 ' + this.pvDedupSkip + ' 份：索引内已存在副本，未扫目标卷 .pool）' : '')
         + (ids.length ? '（按已勾选 ' + ids.length + ' 条预览）' : '（按项目预览全部；请勾选要搬的条目）')
         + (this.pvCount === 0
           ? '——0 条可搬候选：文件多半还在老布局、尚未登记入池，请先到上面「① 先扫一遍」做老库扫描登记，'
             + '再回来「预览候选」勾选并「搬运解密入池」，之后再做卷内搬迁'
-          : '——下面表格就是候选明细，勾选后「开始搬移」只搬勾选的')
+          : '——下面表格就是可搬明细，勾选后「开始搬移」只搬勾选的')
     },
     /* 勾选只能来自预览候选集合：保证"看到的就是搬的"。 */
     toggleCandidate(id) {
@@ -553,8 +606,20 @@ const StoreOpsPanel = {
         includePersonal: this.mvIncludePersonal,
         deleteSource: this.mvDeleteSource,
         setDefault: this.mvTargetId !== SO_DEFAULT ? this.mvSetDefault : false,
+        /* 低并发可停止（联合测试 F2）：前端显式给每文件 300ms 间隔，
+         * 让 0.3–0.5s 内点「停止」有真实中断窗口，未开始的文件不产生字节动作。 */
+        gapMs: 300,
       })
       if (!r.ok) { this.mvBusy = false; soToast(r.error || '启动搬移失败', 'error'); return }
+      /* 蓝图 bp-3C §6.9 硬门禁：迁移前自动扫目标库未完成或有未确认命中，先核对只读清单再确认改指向。 */
+      if (r.data && r.data.prealignRequired) {
+        this.mvBusy = false
+        this.mvPrealignGate = r.data
+        this.mvMsg = r.data.prealignNote || '迁移前已自动扫描目标卷 .pool，请先核对只读清单并确认改指向'
+        soToast(this.mvMsg, 'warn')
+        await this.restorePrealign()
+        return
+      }
       /* 后端没东西可搬时 started=false（200），如实反馈。 */
       if (r.data && r.data.started === false) {
         this.mvBusy = false
@@ -632,7 +697,7 @@ const StoreOpsPanel = {
           this.mvMsg = text
           soToast(text)
         }
-      }, 1000)
+      }, 250)
     },
     stopMovePoll() { if (this._mvTimer) { clearInterval(this._mvTimer); this._mvTimer = null } },
     /* ---------- 面板 C：目标盘预对齐（只读预览 → 确认后只改索引） ---------- */
@@ -665,6 +730,7 @@ const StoreOpsPanel = {
         project: (this.paProject || '').trim() || undefined,
         oldKey: this.paOldKey,
         confirm: false,
+        ...(this.mvPrealignGate ? { trigger: 'migration-preflight' } : {}),
       })
       this.paBusy = false
       if (!r.ok || !r.data.started) { this.paMsg = (r.data && r.data.error) || r.error || '预览未启动'; soToast(this.paMsg, 'error'); return }
@@ -693,11 +759,13 @@ const StoreOpsPanel = {
       })
       if (!okGo) return
       this.paBusy = true
+      const fromGate = !!(this.mvPrealignGate && (this.mvPrealignGate.prealignNeedsConfirm || this.mvPrealignGate.needsConfirm))
       const r = await vsend('/privhub/api/storeops/prealign', {
         targetVolumeId: this.paApiTarget(),
         project: (this.paProject || '').trim() || undefined,
         oldKey: this.paOldKey,
         confirm: true,
+        ...(fromGate ? { trigger: 'migration-preflight' } : {}),
       })
       this.paBusy = false
       if (!r.ok || !r.data.started) { soToast((r.data && r.data.error) || r.error || '预对齐未能启动', 'error'); return }
@@ -709,6 +777,16 @@ const StoreOpsPanel = {
       const r = await vget('/privhub/api/storeops/prealign-status')
       if (!r.ok) return
       this.paStatus = r.data
+      if (this.paStatus && this.paStatus.trigger === 'migration-preflight') {
+        this.mvPrealignGate = {
+          prealignScanning: !!this.paStatus.running,
+          scanning: !!this.paStatus.running,
+          prealignNeedsConfirm: !!(this.paStatus.preview && (this.paStatus.preview.matches || []).length),
+          needsConfirm: !!(this.paStatus.preview && (this.paStatus.preview.matches || []).length),
+          prealignMatches: this.paStatus.preview ? (this.paStatus.preview.matches || []).length : 0,
+          jobId: this.paStatus.jobId,
+        }
+      }
       if (this.paStatus && this.paStatus.running) {
         /* 蓝图 §8.1：刷新/切页回来恢复轮询，不显示「空闲」。 */
         this.pollPrealign(this.paStatus.jobId)
@@ -761,7 +839,7 @@ const StoreOpsPanel = {
     async cancelMove() {
       const r = await vsend('/privhub/api/storeops/move-cancel', {})
       if (!r.ok) { soToast(r.error || '取消失败', 'error'); return }
-      soToast('已请求停止，当前文件搬完后会停下', 'warn')
+      soToast('已请求停止，已完成的文件不回滚，未开始的文件不再搬', 'warn')
     },
     /* 只重试「没成」的那几条：ids 只取 failedRecent，已成功的绝不重复搬。
      * 目标卷/形态沿用上次结果（不重读用户可能改过的当前下拉）；失败项按全量真重搬，
@@ -885,17 +963,28 @@ const StoreOpsPanel = {
         <div v-else-if="error" class="ad-warn-block">{{ error }}</div>
 
         <template v-else>
-          <!-- ═══ 面板 A：扫描与建库 ═══ -->
+          <!-- 三分区顺序条（bp-fe §3.13.1 一、二）：一眼看依赖，③是②的前置硬门禁 -->
+          <div class="ad-hint-block" style="margin-bottom:12px;line-height:1.8" data-role="migrate-order-bar">
+            <strong>迁移顺序：</strong>① 常规扫描归库（可选，数活动文件、只改索引） →
+            <strong>③ 迁移前目标盘预对齐（② 的前置硬门禁，必经）</strong> →
+            ② 迁移搬移（从唯一可搬清单里勾选要搬的文件）。
+            <details class="so-details" style="display:inline"><summary class="so-inline-sum">技术详情</summary>
+              <div style="line-height:1.7;margin-top:6px">①排除 <code>.pool</code> 与 <code>.trash</code>，认领不了手工搬入 <code>.pool</code> 的文件，也不能代替③的前置盘扫；②的「查重预检」只查索引、不扫 <code>.pool</code>，不能代替③。三区均限系统管理员，个人空间不参与③与哈希去重。</div>
+            </details>
+          </div>
+
+          <!-- ═══ 面板 A：① 常规扫描归库 ═══ -->
           <div class="ad-section-card">
             <div class="ad-section-card-head">
-              <span class="ad-section-card-title">① 扫描归库（常规建库登记）：看看这块盘上有哪些活动文件</span>
-              <span class="ad-chip" :class="scanRunning ? 'on' : 'off'">{{ scanRunning ? '正在扫' : '空闲' }}</span>
+              <span class="ad-section-card-title">① 常规扫描归库：把这块盘上的活动文件数一遍、登记进花名册</span>
+              <span class="ad-chip" :class="scanRunning ? 'on' : 'off'">{{ scanRunning ? '正在扫描归库…' : '空闲' }}</span>
             </div>
-            <div class="ad-dim" style="line-height:1.6;margin-bottom:10px">
-              只登记、不搬动任何文件；<strong>按设计排除 <code>.pool</code> 与 <code>.trash</code> 内部目录</strong>。扫完下面就能看到活动文件清单。
-              <strong>如果文件已经手工搬进目标卷的 <code>.pool</code>、索引对应关系丢了，请用下方「③ 目标盘预对齐」，点这里扫不到它们。</strong>
-              <details class="so-details" style="display:inline"><summary class="so-inline-sum">这是什么</summary>
-                <div style="line-height:1.7;margin-top:6px">系统会把盘上活动文件数一遍、记进花名册；文件本身一个字节都不动。技术细节：这一步只写索引、排除 <code>.pool</code>，不搬文件字节；<code>.pool</code> 认领走 ③ 目标盘预对齐。</div>
+            <div class="ad-dim" style="line-height:1.7;margin-bottom:10px">
+              <strong>做什么：</strong>只改索引，一个字节都不搬，也不看 <code>.pool</code>。<br/>
+              <strong>什么时候用：</strong>新盘或老布局刚接进来、界面里找不到文件时先跑一次。<br/>
+              <strong>和另两区什么关系：</strong>按设计排除 <code>.pool</code> 和 <code>.trash</code>，认领不了手工搬进 <code>.pool</code> 的文件；扫完的活动文件清单不是②的可搬清单，也不能代替③的前置盘扫。
+              <details class="so-details" style="display:inline"><summary class="so-inline-sum">技术详情</summary>
+                <div style="line-height:1.7;margin-top:6px">仅常规建库登记扫描，排除 <code>.pool</code> / <code>.trash</code> 与符号链接，不加开关绕过；<code>.pool</code> 认领走 ③ 迁移前目标盘预对齐。</div>
               </details>
             </div>
 
@@ -909,18 +998,30 @@ const StoreOpsPanel = {
             </div>
 
             <div class="ad-actions">
-              <button class="ad-btn ad-btn-primary ad-btn-sm" :disabled="scanBusy || scanRunning || buildBusy || mvRunning" @click="startScan">开始扫描</button>
+              <button class="ad-btn ad-btn-primary ad-btn-sm" :disabled="scanBusy || scanRunning || buildBusy || mvRunning" @click="startScan" data-role="scan-start">{{ scanBusy || scanRunning ? '正在扫描归库…' : '开始扫描归库' }}</button>
               <button class="ad-btn ad-btn-sm" v-if="scanRunning" @click="cancelScan">停止</button>
               <details class="so-details" style="display:inline"><summary class="so-inline-sum">这是什么 · 旧入口</summary>
                 <div style="line-height:1.7;margin-top:6px">
-                  旧入口「一键扫描+建库+搬移」现在只做扫描登记、不搬文件；原先说的「连做两步」已废弃。要搬文件请到下面的「再挑着搬」。
+                  旧入口「一键扫描+建库+搬移」现在只做扫描登记、不搬文件；原先说的「连做两步」已废弃。要搬文件请到下面的「② 迁移搬移」。
                   <button class="ad-btn ad-btn-sm" style="display:block;margin-top:6px" :disabled="scanBusy || scanRunning || buildBusy || mvRunning" @click="startScanBuild">仅重新扫描（不搬移文件）</button>
                 </div>
               </details>
             </div>
             <div v-if="scanMsg" class="ad-warn-block" style="margin-top:8px;line-height:1.6" role="alert" data-role="scan-msg">{{ scanMsg }}</div>
+            <!-- ①统一进度区七项（bp-fe §3.13.1 四）：点击后立即可见，F5 刷新自动恢复 -->
+            <div v-if="scanRunning || (scanStatus && scanStatus.run && scanStatus.run.lastFinishedAt && scanStatus.run.phase === 'scanning')"
+              class="ad-hint-block" style="margin-top:8px;line-height:1.7" data-role="scan-progress">
+              <div><strong>正在数活动文件</strong> · 已扫 {{ scanStatus && scanStatus.run ? (scanStatus.run.scanned || 0) : 0 }} / {{ scanStatus && scanStatus.run ? (scanStatus.run.scanTotal || 0) : 0 }}
+                · {{ scanProgressPct }}% · {{ scanEtaText }}</div>
+              <div class="ad-progress-bar" style="height:6px;border-radius:3px;overflow:hidden;margin-top:6px">
+                <div style="height:100%;background:var(--ad-primary, var(--admin-primary));" :style="{ width: scanProgressPct + '%' }"></div>
+              </div>
+              <div class="ad-dim" style="margin-top:4px">当前正在处理：<code>{{ scanCurrentFile }}</code></div>
+              <div class="ad-dim">结果摘要：成功 {{ scanResultSummary.scanned }} · 新发现 {{ scanResultSummary.created }} · 有变化 {{ scanResultSummary.updated }} · 没成 {{ scanResultSummary.failed }} · 未匹配 —</div>
+              <div class="ad-dim">按 F5 刷新或切到别的页再回来，进度会自动接着显示，不会重跑。</div>
+            </div>
             <div class="ad-dim" style="margin-top:8px;line-height:1.6;color:var(--ad-primary)">
-              扫完在下面看清单；要搬文件到下面的「再挑着搬」逐条勾选。
+              扫完在下面看清单；要搬文件请到「② 迁移搬移」逐条勾选，搬前先过「③ 迁移前目标盘预对齐」门禁。
             </div>
 
             <div v-if="scanStatus" style="margin-top:12px" data-role="scan-result">
@@ -1029,17 +1130,37 @@ const StoreOpsPanel = {
             </div>
           </div>
 
-          <!-- ═══ 面板 B：物理搬移 ═══ -->
+          <!-- ═══ 面板 B：② 迁移搬移 ═══ -->
           <div class="ad-section-card">
             <div class="ad-section-card-head">
-              <span class="ad-section-card-title">② 再挑着搬：只搬你勾中的文件</span>
+              <span class="ad-section-card-title">② 迁移搬移：列出可搬清单，勾选后搬到目标卷</span>
               <span class="ad-chip" :class="mvRunning ? 'on' : 'off'">{{ mvRunning ? mvPhase : '空闲' }}</span>
             </div>
-            <div class="ad-dim" style="line-height:1.6;margin-bottom:10px">
-              先点「预览候选」看要搬哪些，勾上，再开始。没勾的不会动。
-              <details class="so-details" style="display:inline"><summary class="so-inline-sum">这是什么</summary>
-                <div style="line-height:1.7;margin-top:6px">这一步叫物理搬移，只搬你勾中的文件，不搬全库；搬过去可以是明文、密文或保持原样。技术细节见下方「技术详情」。</div>
+            <div class="ad-dim" style="line-height:1.7;margin-bottom:10px">
+              <strong>做什么：</strong>列出可搬文件清单，勾选后把选中的文件搬到目标卷，可顺带解密成明文；只搬勾中的，不搬全库。<br/>
+              <strong>什么时候用：</strong>①已登记、③前置门禁已通过，准备真正搬文件时。<br/>
+              <strong>和另两区什么关系：</strong>这里的「预览可搬文件」是唯一可搬清单入口；发起搬移前必须由③完成目标盘预对齐并核对确认，不跳过目标盘扫描直接搬；这里的「查重预检」只查索引，不代替③。
+              <details class="so-details" style="display:inline"><summary class="so-inline-sum">技术详情</summary>
+                <div style="line-height:1.7;margin-top:6px">发起搬移前自动只读扫描目标卷 <code>.pool</code> 做预对齐，先出只读清单、核对后确认才改指向（只改索引、不删任何字节）；不跳过目标库扫描直接搬移。查重预检只统计索引内已存在副本数，不读物理字节。</div>
               </details>
+            </div>
+            <div v-if="mvPrealignText || paRunning" class="ad-hint-block" style="margin-bottom:10px;line-height:1.7" data-role="move-prealign-gate">
+              <span v-html="mvPrealignText || ('③ 前置只读扫描进行中：' + paPhaseText + ' · ' + paProgressPct + '%')"></span>
+              <button v-if="mvPrealignGate && (mvPrealignGate.prealignNeedsConfirm || mvPrealignGate.needsConfirm)"
+                class="ad-btn ad-btn-primary ad-btn-sm" style="margin-left:8px"
+                :disabled="paBusy || paRunning" @click="startPrealign" data-role="move-prealign-confirm">核对后确认改指向</button>
+              <div v-if="paPreview && (paPreview.matches || []).length" class="ad-dim" style="margin-top:4px">
+                只读清单：可一对一桥接 {{ (paPreview.matches || []).length }} 份 · 歧义 {{ (paPreview.ambiguous || []).length }} 组（同一份内容对上多条，系统不替你猜，人工决定） · 未匹配（池 {{ (paPreview.unmatchedPool || []).length }} / 老库 {{ (paPreview.unmatchedLegacy || []).length }}，按建议动作逐条核对，不自动搬/删/收编）
+              </div>
+              <div v-if="paStatus && paStatus.keyWarning" class="ad-warn-block" style="margin-top:4px">
+                老密钥不对或未指定 → 选服务端环境变量 / 32 字节密钥文件 / 密钥字符串后重试只读预览，不改动任何文件。
+              </div>
+              <div v-if="paRunning" class="ad-progress-bar" style="height:6px;border-radius:3px;overflow:hidden;margin-top:6px">
+                <div style="height:100%;background:var(--ad-primary, var(--admin-primary));" :style="{ width: paProgressPct + '%' }"></div>
+              </div>
+              <div v-if="paRunning" class="ad-dim" style="margin-top:4px">
+                已扫 {{ paStatus.scanned || 0 }} / {{ paStatus.scanTotal || 0 }} · {{ paEtaText }} · 当前正在处理：<code>{{ paStatus.currentPath || '正在读目标盘 .pool' }}</code> · 按 F5 刷新可自动接着显示
+              </div>
             </div>
 
             <div class="ad-field">
@@ -1077,7 +1198,6 @@ const StoreOpsPanel = {
               <div class="ad-hint-block" style="margin-top:6px;line-height:1.7" data-role="keep-rule-detail">
                 保留哪个卷的数据：{{ keepVolumeText }}
               </div>
-              <button class="ad-btn ad-btn-sm" style="margin-top:6px" @click="goPrecheck" data-role="go-precheck">看迁移前检查报告（重复文件/漂移/规则）</button>
             </div>
 
             <div class="ad-field">
@@ -1105,20 +1225,21 @@ const StoreOpsPanel = {
             <!-- I7：候选明细预览（GET move-preview）——"用户看到的就是要搬的" -->
             <div class="so-preview" data-role="preview-block" style="margin-top:12px;border:1px solid var(--admin-border);border-radius:8px;padding:10px">
               <div class="ad-dim" style="margin-bottom:6px;color:var(--ad-primary)">
-                先核对：要搬的是这些。点「预览候选」列出准备搬的文件，不勾就不会搬。
+                先核对：要搬的是这些。点「预览可搬文件」列出准备搬的文件，不勾就不会搬。
                 <details class="so-details" style="display:inline"><summary class="so-inline-sum">技术详情</summary>
-                  <div style="line-height:1.7;margin-top:6px">候选来自 GET /storeops/move-preview，按 P-RESOLVE 逐条定位；可含 movable / dangling / orphan-failure，排除项单列。它与上面「先扫一遍」的清单不是同一组。</div>
+                  <div style="line-height:1.7;margin-top:6px">候选由本页唯一可搬清单接口逐条定位；可含可搬移 / 悬空 / 孤儿失败，排除项单列。它与①的活动文件清单不是同一组，也不代替③的前置只读盘扫。</div>
                 </details>
               </div>
               <div class="ad-actions">
-                <button class="ad-btn ad-btn-sm" :disabled="pvBusy || mvBusy || mvRunning" @click="previewCandidates" data-role="preview-btn">预览候选</button>
+                <button class="ad-btn ad-btn-sm" :disabled="pvBusy || mvBusy || mvRunning" @click="previewCandidates" data-role="preview-btn">{{ pvBusy ? '正在列可搬文件…' : '预览可搬文件' }}</button>
                 <button class="ad-btn ad-btn-sm" :disabled="!pvCandidates.length" @click="selectAllMovable">全选可搬移</button>
                 <button class="ad-btn ad-btn-sm" :disabled="!mvIds.length" @click="clearChecked">清空勾选</button>
                 <span class="ad-dim">已勾选 <strong>{{ mvIds.length }}</strong> 条</span>
               </div>
               <div v-if="pvMsg" class="ad-dim" style="margin-top:6px" data-role="preview-msg">{{ pvMsg }}</div>
-              <div v-if="pvDedupSkip > 0" class="ad-dim" style="margin-top:4px;color:var(--ad-primary)" data-role="dedup-precheck">
-                🔍 查重预检：按上面的保留规则，将跳过 <strong>{{ pvDedupSkip }}</strong> 份（保留的是目标卷已有的那份，源卷这份只改指向、不重复占空间）
+              <div v-if="pvDedupSkip > 0" class="ad-dim" style="margin-top:4px;color:var(--ad-primary);line-height:1.7" data-role="dedup-precheck">
+                🔍 查重预检：按上面的保留规则，将跳过 <strong>{{ pvDedupSkip }}</strong> 份（N =「索引内已存在副本数」，保留的是目标卷已有的那份，源卷这份只改指向、不重复占空间）。
+                此项<strong>只查索引、未扫目标卷 <code>.pool</code> 物理文件</strong>，不要与 <code>.pool</code> 里的物理文件数直接比较；手工搬入 <code>.pool</code> 且索引对应关系丢失的文件请走 ③目标盘预对齐（发起②迁移时会自动触发前置只读扫描、核对后确认才改指向）。
               </div>
               <details class="so-details" v-if="pvExcluded"><summary>技术详情 · 没进候选的</summary>
                 <div class="ad-dim" style="margin-top:4px">
@@ -1178,7 +1299,15 @@ const StoreOpsPanel = {
                 <span class="so-badge-hint">{{ resultBadge.hint }}</span>
               </div>
               <div class="ad-progress"><div class="ad-progress-bar" :style="{ width: mvPct + '%' }"></div></div>
-              <div v-if="mvRunning && mvStatus.lastPath" class="ad-dim" style="margin-top:4px">正在搬第 {{ mvStatus.done }} / {{ mvStatus.target }} 个：{{ mvStatus.lastPath }}</div>
+              <div class="ad-dim" style="margin-top:4px" data-role="move-progress-detail">
+                {{ mvRunning ? (phaseLabel(mvStatus.stagePhase) || '正在搬文件') : '搬移结束态' }}
+                · 已处理 {{ mvStatus.done || 0 }} / {{ mvStatus.target || 0 }} · {{ mvPct }}% · {{ mvEtaText }}
+              </div>
+              <div v-if="mvRunning && mvStatus.lastPath" class="ad-dim" style="margin-top:4px">当前正在处理：<code>{{ mvStatus.lastPath }}</code></div>
+              <div class="ad-dim" style="margin-top:4px">
+                结果摘要：成功 {{ mvStatus.moved || 0 }} · 跳过 {{ mvStatus.skipped || 0 }} · 没成 {{ mvStatus.failed || 0 }} · 歧义 {{ mvStatus.dangling || 0 }} · 未匹配 —
+              </div>
+              <div class="ad-dim" style="margin-top:4px">按 F5 刷新或切到别的页再回来，进度会自动接着显示，不会重跑。</div>
 
               <div class="so-cards" style="margin-top:8px">
                 <div class="so-card ok">
@@ -1294,13 +1423,16 @@ const StoreOpsPanel = {
       <!-- ═══ 面板 C：目标盘预对齐（蓝图 3-C §6.9） ═══ -->
       <div class="ad-section-card" data-role="prealign-panel">
         <div class="ad-section-card-head">
-          <span class="ad-section-card-title">③ 目标盘预对齐（独立只读盘扫）：认领手工搬入 .pool 的文件</span>
+          <span class="ad-section-card-title">③ 迁移前目标盘预对齐：认领已手工搬进目标盘的文件</span>
           <span class="ad-chip" :class="paRunning ? 'on' : 'off'">{{ paPhaseText }}</span>
         </div>
-        <div class="ad-dim" style="line-height:1.6;margin-bottom:10px">
-          专治「文件已手工搬进目标卷 <code>.pool</code>、索引对应关系丢了」：先出只读预览清单，核对后确认才动手。
-          与上方「① 扫描归库（排除 <code>.pool</code>）」是两条不同入口；这里只按「明文 sha256 + 扩展名 + 一对一」把老库条目改指向目标卷（卷根或 <code>.pool</code>），
-          <strong>只改索引、不删任何字节</strong>；个人空间不参与，歧义与未匹配项只列清单不自动处理。
+        <div class="ad-dim" style="line-height:1.7;margin-bottom:10px">
+          <strong>做什么：</strong>先把目标卷 <code>.pool</code> 只读扫一遍，认领「已手工搬进 <code>.pool</code>、索引对应关系丢了」的文件，只改索引指向、不删任何字节。<br/>
+          <strong>什么时候用：</strong>每次准备②之前必经；或单独发现 <code>.pool</code> 里有盘上文件、索引却认不出时。<br/>
+          <strong>和另两区什么关系：</strong>③是②的前置硬门禁，未扫完或有可一对一命中但未核对确认，②不得进入搬移；与①是两条不同盘扫入口，互不替代。
+          <details class="so-details" style="display:inline"><summary class="so-inline-sum">技术详情</summary>
+            <div style="line-height:1.7;margin-top:6px">按「明文 sha256 + 扩展名 + 一对一」把老库条目改指向目标卷（卷根或 <code>.pool</code>），先记索引变更流水再摘除新库重复索引条目，<strong>只改索引、不删任何字节</strong>；个人空间不参与，歧义与未匹配项只列清单不自动处理。必要检查项（双侧清单、可桥接/歧义/未匹配清单、索引内重复与地址需校正摘要、老密钥形态与解密失败提示）已全部并入本区前置只读预览。</div>
+          </details>
         </div>
         <div class="ad-field">
           <label class="ad-label">目标卷（留空 = 全部已启用卷 + 默认库根）</label>
@@ -1338,9 +1470,13 @@ const StoreOpsPanel = {
           <div class="ad-progress-bar" style="height:6px;border-radius:3px;overflow:hidden;margin-top:6px">
             <div style="height:100%;background:var(--ad-primary, var(--admin-primary));" :style="{ width: paProgressPct + '%' }"></div>
           </div>
-          <div v-if="paStatus && (paStatus.unmatchedPoolCount || paStatus.unmatchedLegacyCount)" style="margin-top:4px">
-            实时未匹配：池文件 {{ paStatus.unmatchedPoolCount || 0 }} · 老库条目 {{ paStatus.unmatchedLegacyCount || 0 }}
+          <div v-if="paStatus && paStatus.currentPath" class="ad-dim" style="margin-top:4px">
+            当前正在处理：<code>{{ paStatus.currentPath }}</code>
           </div>
+          <div v-if="paStatus && (paStatus.unmatchedPoolCount || paStatus.unmatchedLegacyCount)" style="margin-top:4px">
+            结果摘要：桥接 {{ paStatus.bridged || 0 }} · 跳过 {{ paStatus.skipped || 0 }} · 没成 {{ paStatus.failed || 0 }} · 歧义 — · 实时未匹配（池 {{ paStatus.unmatchedPoolCount || 0 }} / 老库 {{ paStatus.unmatchedLegacyCount || 0 }}）
+          </div>
+          <div class="ad-dim" style="margin-top:4px">按 F5 刷新或切到别的页再回来，进度会自动接着显示，不会重跑。</div>
           <details v-if="paStatus && (paStatus.unmatchedPoolRecent || []).length" class="so-details" style="margin-top:4px">
             <summary>实时未匹配清单（池文件前 {{ (paStatus.unmatchedPoolRecent || []).length }} 条）</summary>
             <div v-for="(u, i) in (paStatus.unmatchedPoolRecent || []).slice(0, 20)" :key="'rp' + i" class="so-fail">

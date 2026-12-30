@@ -348,20 +348,23 @@ export class VolumeService extends Service {
   /**
    * 按卷布局解析一条 pool 条目的**落盘目录**（写入方向：迁移器/上传用）。
    *
-   * 规格书 v2.1 §五「目录布局」：
-   *   flat   → `<卷根>`（文件直接躺卷根，**.pool 目录取消**；存量卷由迁移脚本
-   *            把 .pool/哈希名 rename 到卷根/M新名）
-   *   tiered → `<卷根>/<项目名>/<YYYY-MM>`（按条目 mtime 定年月段）
+   * 蓝图 bp-3C §6.9 / bp-fe §3.13.1-3.13.2「落盘去向四处自洽」：
+   *   flat   → `<卷根>/.pool`（与 poolDirOf / resolveDir / pickForWrite /
+   *            卷级物理统计 / ③目标盘预对齐只读盘扫同一口径）
+   *   tiered → `<卷根>/<项目名>/<YYYY-MM>`（按条目 mtime 定年月段，与
+   *            resolveEntryPhysical 的 tieredDirOf 对齐）
    *
-   * 默认卷（volumeId=null）保持 .pool 口径——库根是存量数据的家，它的
-   * 存量搬移由迁移脚本统一做，运行期写入不动它（避免「脚本没跑、服务先改布局」
-   * 的中间态）。
+   * 联合测试 F3/F6：原先 flat 写 `v.root`，而预对齐只扫 `<卷根>/.pool`、
+   * 卷统计也只扫 `<卷根>/.pool`，导致「UI 选了目标卷、字节却不在目标盘池、
+   * 卷列表统计为 0、详情侧栏与上传去向对不上」。写入口径收敛回 .pool 后，
+   * 落盘去向、卷统计、详情侧栏、上传去向四处同源。
+   * 默认卷（volumeId=null）同样是 `<dataFiles>/.pool`。
    */
   writeDirOf(volumeId: string | null | undefined, project: string, mtime: number): string {
     if (!volumeId) return join(this.dataFiles, POOL)
     const v = this.get(volumeId)
     if (!v) return join(this.dataFiles, POOL)
-    if (layoutOf(v) !== 'tiered') return v.root
+    if (layoutOf(v) !== 'tiered') return join(v.root, POOL)
     return join(v.root, String(project || 'unknown').replace(/[\\/:*?"<>|]/g, '_'), ymOf(mtime))
   }
 

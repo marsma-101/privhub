@@ -54,6 +54,8 @@ export interface CandidateView {
   via: string
   status: 'movable' | 'dangling' | 'orphan-failure'
   reason: string
+  /** 迁移前置预对齐已改指向目标卷 .pool（蓝图 3C §6.9）：不作为待搬条目重搬。 */
+  bridged?: boolean
 }
 
 /** realpath 自证（junction/symlink 逃逸防护，路径不存在返回 null）。 */

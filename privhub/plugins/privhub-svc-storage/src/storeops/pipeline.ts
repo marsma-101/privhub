@@ -41,6 +41,7 @@ import { existsSync } from 'node:fs'
 import { readFile, unlink, stat } from 'node:fs/promises'
 import type { StoreOpsDeps, TransformMode } from './deps'
 import type { SourceSnapshot } from './types'
+import { plainExtKey } from './prealign'
 
 /* ---------------- 结构化契约（每步的输入/输出，可测） ---------------- */
 
@@ -140,7 +141,12 @@ export function allocateTarget(spec: MoveSpec, t: Transformed, deps: StoreOpsDep
    * 不依赖路由是否注册；registerRoutes 也会绑定一次，两条路径都汇到同一原子。 */
   const storeWithWriteAt = deps.store as unknown as { writeAt?: WriteAt } | undefined
   if (storeWithWriteAt && typeof storeWithWriteAt.writeAt === 'function') bindWriteAt(storeWithWriteAt.writeAt)
-  const ext = spec.ext.replace(/^\.+/, '')
+  /* 联合测试 F3：解密成明文后物理名不再带 .enc，扩展名须按明文口径
+   * 去掉老密文 .enc（plainExtKey 与 bp-3C §6.9 对齐），否则明文字节被命名 M*.enc、
+   * resolvePhysical 又按 ext='enc' 拼回 .enc → 文件找不到。 */
+  const ext = t.encrypted
+    ? spec.ext.replace(/^\.+/, '')
+    : plainExtKey(spec.virtualPath || spec.ext, spec.ext)
   const r = deps.fileindex.api.allocName({
     ext,
     isEncrypted: t.encrypted,

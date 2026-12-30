@@ -30,7 +30,7 @@
  */
 
 import { Service, type Context } from '@deepseek-ai/cordis'
-import { realpath, stat } from 'node:fs/promises'
+import { realpath, readdir, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join, resolve as resolvePath, sep as pathSep } from 'node:path'
 import { json, readBody, roleAtLeast } from '../../../privhub-core/src/index'
@@ -370,6 +370,30 @@ export function registerRoutes(ctx: Context, svc: StoreInfoService, hooks: Store
   let lastVolumeId: string | null = null
   /** 上次扫描结束时刻（前端「上次扫描：今天 HH:MM」用；此前界面恒传 0 显示「—」）。 */
   let lastFinishedAt = 0
+  /* ①常规扫描归库实时进度（bp-fe §3.13.1 四：不只回 running 布尔值）。 */
+  let scanStartedAt = 0
+  let scanPhase: 'idle' | 'scanning' = 'idle'
+  let scanScanned = 0
+  let scanTotal = 0
+  let scanEtaMs: number | null = null
+  let scanCurrentPath = ''
+
+  /** 只读快速枚举活动文件数（不哈希、不搬字节），给扫描进度一个稳定分母。 */
+  const countActiveFiles = async (root: string): Promise<number> => {
+    let n = 0
+    const walk = async (dir: string): Promise<void> => {
+      let ents
+      try { ents = await readdir(dir, { withFileTypes: true }) } catch { return }
+      for (const d of ents) {
+        if (d.name.startsWith('.') || d.isSymbolicLink()) continue
+        const p = join(dir, d.name)
+        if (d.isDirectory()) await walk(p)
+        else if (d.isFile()) n++
+      }
+    }
+    await walk(root)
+    return n
+  }
 
   const runState = () => ({
     running,
@@ -378,6 +402,14 @@ export function registerRoutes(ctx: Context, svc: StoreInfoService, hooks: Store
     lastResult,
     lastVolumeId,
     lastFinishedAt,
+    phase: scanPhase,
+    scanned: scanScanned,
+    scanTotal,
+    etaMs: scanEtaMs,
+    currentPath: scanCurrentPath,
+    result: lastResult
+      ? { scanned: lastResult.scanned, created: lastResult.created, updated: lastResult.updated, failed: lastResult.failed.length }
+      : null,
   })
 
   ph.route('/privhub/api/storeinfo/scan', async (req, res) => {
@@ -412,12 +444,31 @@ export function registerRoutes(ctx: Context, svc: StoreInfoService, hooks: Store
     lastError = ''
     lastResult = null
     lastVolumeId = volumeId
+    scanStartedAt = Date.now()
+    scanPhase = 'scanning'
+    scanScanned = 0
+    scanEtaMs = null
+    scanCurrentPath = ''
+    const scanRoot = volumeId === null
+      ? svc.defaultRootOf()
+      : (volumesOf(ctx)?.list?.().find((v) => v.id === volumeId)?.root ?? null)
+    scanTotal = scanRoot ? await countActiveFiles(scanRoot) : 0
     running = true
     busy = (async () => {
       try {
         lastResult = await svc.scanVolume(volumeId, {
           signal: { get aborted() { return cancelRequested } },
+          onProgress: (done, total, current) => {
+            scanScanned = done
+            if (total > 0) scanTotal = total
+            scanCurrentPath = current
+            const elapsed = Date.now() - scanStartedAt
+            scanEtaMs = done > 0 && scanTotal > done ? Math.round((elapsed / done) * (scanTotal - done)) : 0
+          },
         })
+        scanScanned = lastResult.scanned
+        scanCurrentPath = ''
+        scanEtaMs = 0
         await hooks.audit(u, 'storeinfo-scan', volumeId ?? '默认库根',
           `scanned=${lastResult.scanned} created=${lastResult.created} updated=${lastResult.updated} failed=${lastResult.failed.length}`)
       } catch (e) {
@@ -425,6 +476,7 @@ export function registerRoutes(ctx: Context, svc: StoreInfoService, hooks: Store
       } finally {
         running = false
         busy = null
+        scanPhase = 'idle'
         lastFinishedAt = Date.now()
       }
     })()

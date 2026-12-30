@@ -199,6 +199,88 @@ export function registerRoutes(ctx: Context, _svc: StoreOpsService, _hooks?: unk
     return deps
   }
 
+  /* ---------------- ②迁移前置自动预对齐（bp-3C §6.9 硬门禁） ----------------
+   * 迁移之前必须先扫描目标库完成预对齐：只读扫目标卷 .pool 与老库 legacy 条目，
+   * 出只读预览清单、核对后确认才改指向（只改索引不删字节）；绝不静默改索引，
+   * 绝不把 15,838 文件同步塞进单个 HTTP 请求。复用 PrealignEngine 的异步轮询任务。 */
+  interface MigrationPrealignGate {
+    required: boolean
+    scanning: boolean
+    needsConfirm: boolean
+    jobId: string | null
+    matches: number
+    ambiguous: number
+    unmatchedLegacy: number
+    unmatchedPool: number
+    keyWarning: string | null
+    note: string
+    trigger: 'manual' | 'migration-preflight'
+  }
+  const PREFLIGHT_BUDGET_MS = 1500
+  /** 只读池文件清单指纹（纯 readdir，不哈希）：检测 .pool 新增/删除/改名后强制重扫，不能拿旧清单放行搬移。 */
+  const poolFingerprintOf = async (deps: StoreOpsDeps, opts: PrealignOptions): Promise<string> => {
+    const plan = await enumeratePoolPlan(deps, opts)
+    return plan.targets.map((t) => t.dirs.join(',')).join(';')
+      + '#' + plan.plan.map((x) => x.name + ':' + x.abs).sort().join('|')
+  }
+  const ensureMigrationPrealign = async (
+    deps: StoreOpsDeps,
+    opts: PrealignOptions,
+  ): Promise<MigrationPrealignGate> => {
+    const wantVolume = opts.targetVolumeId ?? null
+    const wantProject = opts.project || null
+    const gateOf = (): MigrationPrealignGate => {
+      const s = prealign.getStatus()
+      const pv = s.preview
+      const matches = pv ? (pv.matches || []).length : 0
+      const scanning = s.running
+      const needsConfirm = !scanning && matches > 0
+      return {
+        required: scanning || needsConfirm, scanning, needsConfirm, jobId: s.jobId,
+        matches, ambiguous: pv ? (pv.ambiguous || []).length : 0,
+        unmatchedLegacy: pv ? (pv.unmatchedLegacy || []).length : 0,
+        unmatchedPool: pv ? (pv.unmatchedPool || []).length : 0,
+        keyWarning: pv ? pv.keyWarning : null,
+        note: scanning
+          ? '迁移前已自动启动目标卷 .pool 只读扫描（异步任务，不重复建任务）；进度见 GET /privhub/api/storeops/prealign-status'
+          : needsConfirm
+            ? '迁移前自动扫目标库发现 ' + matches + ' 个已迁移重复文件；请先核对只读预览清单并确认改指向（只改索引、不删字节），再发起②迁移'
+            : '迁移前自动扫目标库完成：无一对一命中（歧义与未匹配只列清单，不自动处置）',
+        trigger: s.trigger,
+      }
+    }
+    const cur = prealign.getStatus()
+    const sameParams = cur.preview && cur.preview.targetVolumeId === wantVolume && cur.preview.project === wantProject
+      && cur.preview.poolFingerprint === await poolFingerprintOf(deps, opts)
+    if (!cur.running && !sameParams) {
+      /* 先让 startPreview 同步置 running=true，避免并发请求重复建任务。 */
+      const jobId = 'prealign-preflight-' + Date.now().toString(36)
+      const task = prealign.startPreview(deps, { ...opts, confirm: false, trigger: 'migration-preflight' }, jobId)
+      void task.catch((e) => {
+        console.warn('[prealign] 迁移前置自动扫描异常：' + jobId + ' — ' + (e instanceof Error ? e.message : String(e)))
+      })
+      /* 小卷毫秒级完成可立即取回；大卷超过预算立即交异步轮询，绝不在单请求内扫完整卷。 */
+      await Promise.race([
+        task.then(() => undefined),
+        new Promise<void>((r) => { const t = setTimeout(r, PREFLIGHT_BUDGET_MS); t.unref?.() }),
+      ])
+    }
+    return gateOf()
+  }
+  /** 已由预对齐改指向的条目 id（供 move-preview / move 排除，不重复搬字节）。 */
+  const bridgedIdsOf = (): Set<string> => prealign.getBridgedEntryIds()
+  /** 已搬到目标卷且仍是密文的池条目 id（联合测试 F1）：在预览里标 bridged/dedupSkip。 */
+  const migratedCipherIdsOf = (deps: StoreOpsDeps, targetVolumeId: string | null): Set<string> => {
+    const out = new Set<string>()
+    for (const e of deps.fileindex.all()) {
+      if (e.isDir || e.source !== 'pool' || !e.physicalId) continue
+      if ((e.volumeId ?? null) !== targetVolumeId) continue
+      const name = String((e as unknown as { physical_name?: string }).physical_name ?? e.physicalId ?? '')
+      if (/\.enc\.enc$/i.test(name) || e.encrypted === true) out.add(e.id)
+    }
+    return out
+  }
+
   const ph = resolveDeps()?.privhub
   if (!ph) {
     /* 父插件在 privhub 就绪后才调本函数，理论上不会到这里；留结构化兜底。 */
@@ -221,16 +303,27 @@ export function registerRoutes(ctx: Context, _svc: StoreOpsService, _hooks?: unk
     const project = url.searchParams.get('project') ?? undefined
     try {
       const migrationMode: 'incremental' | 'full' = url.searchParams.get('migrationMode') === 'full' ? 'full' : 'incremental'
+      const rawTarget = (url.searchParams.get('targetVolumeId') ?? '').trim()
+      const targetVolumeId = rawTarget === '' || rawTarget === '__default_root__' ? null : rawTarget
+      /* 蓝图 bp-3C §6.9：move-preview 只查索引、不扫 .pool，不能代替本前置步骤；
+       * 因此这里自动触发目标库只读预对齐（异步轮询），把预览清单与状态随结果一并返回。 */
+      const gate = await ensureMigrationPrealign(deps, {
+        targetVolumeId, project, confirm: false, actor: u.username, trigger: 'migration-preflight',
+      })
       const r = await orch.preview(deps, {
-        ids, project, targetVolumeId: null, mode: 'keep',
+        ids, project, targetVolumeId, mode: 'keep',
         includePersonal: url.searchParams.get('includePersonal') === '1',
         gapMs: 0, actor: u.username, migrationMode,
+        bridgedIds: bridgedIdsOf(),
+        migratedIds: migratedCipherIdsOf(deps, targetVolumeId),
       })
       json(res, 200, {
         ok: true, candidates: r.candidates, excludedCounts: r.excludedCounts,
         candidateCount: r.candidateCount,
-        /* 查重预检（蓝图 §4.5）：将跳过 N 个已存在文件。 */
+        /* 查重预检（蓝图 §4.5 + 3A「查重预检展示口径与 .pool 边界提示」）：
+         * 只统计索引内已存在副本数，不扫 .pool；目标卷 .pool 由上面的 prealign 自动前置扫描。 */
         dedupSkip: r.dedupSkip,
+        prealign: gate,
       })
     } catch (e) {
       json(res, 500, { ok: false, error: e instanceof Error ? e.message : String(e) })
@@ -254,6 +347,7 @@ export function registerRoutes(ctx: Context, _svc: StoreOpsService, _hooks?: unk
       confirm?: boolean
       oldKey?: string
       oldKeys?: string[]
+      trigger?: 'manual' | 'migration-preflight'
     }>(req, res)
     if (body === null) return
     const targetVolumeId = typeof body.targetVolumeId === 'string' && body.targetVolumeId.trim() !== ''
@@ -270,6 +364,7 @@ export function registerRoutes(ctx: Context, _svc: StoreOpsService, _hooks?: unk
       oldKeys: Array.isArray(body.oldKeys) ? body.oldKeys.map((x) => String(x)) : undefined,
       confirm: body.confirm === true,
       actor: u.username,
+      trigger: body.trigger === 'migration-preflight' ? 'migration-preflight' : 'manual',
     }
     try {
       const cur = prealign.getStatus()
@@ -467,18 +562,41 @@ export function registerRoutes(ctx: Context, _svc: StoreOpsService, _hooks?: unk
     const gapMs = Number.isFinite(Number(body.gapMs)) ? Math.max(0, Math.min(1000, Math.floor(Number(body.gapMs)))) : 20
     /* 迁移方式（蓝图 3-D §2.5）：full = 忽略记录与查重全部重搬；其余一律增量（默认）。 */
     const migrationMode: 'incremental' | 'full' = body.migrationMode === 'full' ? 'full' : 'incremental'
+    /* 蓝图 bp-3C §6.9 硬门禁：发起②迁移之前自动扫描目标库完成预对齐，
+     * 先出只读预览清单、核对后确认才改指向；未完成或存在未确认命中时不进入搬移。 */
+    const gate = await ensureMigrationPrealign(deps, {
+      targetVolumeId, project: projFilter, confirm: false, actor: u.username, trigger: 'migration-preflight',
+    })
+    if (gate.required) {
+      json(res, 202, {
+        ok: true, started: false, prealignRequired: true,
+        prealignScanning: gate.scanning, prealignNeedsConfirm: gate.needsConfirm,
+        prealignJobId: gate.jobId, prealignMatches: gate.matches,
+        prealignAmbiguous: gate.ambiguous, prealignUnmatchedLegacy: gate.unmatchedLegacy,
+        prealignUnmatchedPool: gate.unmatchedPool, prealignNote: gate.note,
+        note: gate.note,
+      })
+      return
+    }
     const r = await orch.startMove({
       targetVolumeId, mode,
-      project: typeof body.project === 'string' && body.project.trim() !== '' ? body.project.trim() : undefined,
+      project: projFilter,
       includePersonal: body.includePersonal === true,
       deleteSource: body.deleteSource === true,
       setDefault: body.setDefault === true,
       gapMs, actor: u.username, migrationMode,
+      bridgedIds: bridgedIdsOf(),
       ...(ids ? { ids } : {}),
     })
     if (r === null) { json(res, 503, { ok: false, error: 'G7 编排依赖未就绪' }); return }
     if (!r.started) {
-      json(res, 200, { ok: true, started: false, pending: 0, message: '没有可搬移的条目（或已有搬移在进行中）' })
+      json(res, 200, {
+        ok: true, started: false, pending: 0,
+        ...(r.prealignBridgedSkipped ? { prealignBridgedSkipped: r.prealignBridgedSkipped } : {}),
+        message: r.prealignBridgedSkipped
+          ? '迁移前自动预对齐已改指向 ' + r.prealignBridgedSkipped + ' 条，无需重搬'
+          : '没有可搬移的条目（或已有搬移在进行中）',
+      })
       return
     }
     /* B-04/B-07：受理回显——把「所选目标」翻译成人读得懂的 label/root 并冻结受理时刻。
@@ -568,6 +686,8 @@ export function registerRoutes(ctx: Context, _svc: StoreOpsService, _hooks?: unk
       target: st.target, done: st.done, moved: st.moved, skipped: st.skipped,
       /* 查重命中跳过数（蓝图 3-D §3.2：增量模式下"已存在，跳过搬运并改指向"）。 */
       dedupSkipped: st.dedupSkipped,
+      prealignBridgedSkipped: st.prealignBridgedSkipped,
+      bridgedSkippedRecent: st.bridgedSkippedRecent.slice(-200),
       failed: st.failedCount, cancelRequested: st.cancelRequested,
       lastPath: st.lastPath, lastError: st.lastError || null,
       targetVolumeId: st.targetVolumeId, mode: st.mode,

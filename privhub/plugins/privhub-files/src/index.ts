@@ -423,19 +423,24 @@ export class FileService {
       return { ok: true, value: { snowflake_id: hit.snowflake_id, dedup: true } }
     }
 
-    /* ②③ J1.store.write：领名+定位+落盘读回+MD5 双保险+登记+I4 记账（六步原子链）。 */
+    /* ②③ J1.store.write：领名+定位+落盘读回+MD5 双保险+登记+I4 记账（六步原子链）。
+     * bp-fe §3.13.2：未显式指定卷时按「默认写入卷」落盘；不传 volumeId 会退回默认库根
+     * .pool，导致「默认写入设到 D 盘、上传后 D 盘/热盘/老盘都找不到」的不可解释状态。 */
+    const vols = getSvc<{ defaultVolumeId: string | null; get?: (id: string) => unknown }>(this.ctx, 'volumes')
+    const defaultVolId = vols?.defaultVolumeId && vols.get?.(vols.defaultVolumeId) ? vols.defaultVolumeId : null
+    const targetVolumeId = input.volumeId ?? defaultVolId
     const jobId = await this.jobOpen(input.actor ?? 'system', 'file:create', project + '/' + logicalPath)
     let succeeded = false
     let failErr = ''
     try {
       const w = await store.write(bytes, project, input.isEncrypted === true, {
-        ext: this.extOf(logicalPath), volumeId: input.volumeId ?? null, md5Expected: md5, jobId,
+        ext: this.extOf(logicalPath), volumeId: targetVolumeId, md5Expected: md5, jobId,
       })
       /* ④ I3.register 补齐业务元数据（J1 内部 createFile 已登记物理名；
        *   这里以雪花 ID 幂等返回 —— 索引是同一份 store，register 命中同物理名直接返回原 ID）。 */
       const reg = this.i3(fi.api.register({
         physical_name: w.physicalName,
-        volume_id: input.volumeId ?? fi.getByPath(project, logicalPath)?.volumeId ?? '',
+        volume_id: targetVolumeId ?? fi.getByPath(project, logicalPath)?.volumeId ?? '',
         physical_path: w.physicalPath,
         original_name: basename(logicalPath),
         file_ext: this.extOf(logicalPath),
@@ -594,11 +599,13 @@ export class FileService {
     return { ok: true, value: { ok: true } }
   }
   async hardDelete(id: string, actor = 'system'): Promise<J2Result<{ ok: true }>> {
-    const fi = this.fi(), store = this.store()
-    if (!fi?.api || !store) return this.bad('E_NOT_READY', 'I3/J1 未就绪')
-    /* 先删字节（J1.store.delete 会拒绝回收站条目；硬删前 resolve 可能已在回收站 ——
-     * 直接尝试删字节，失败只记 fail 不阻断索引摘除，由对账兜底）。 */
-    try { await store.delete(String(id)) } catch { /* 字节可能已被清，继续摘索引 */ }
+    const fi = this.fi()
+    if (!fi?.api) return this.bad('E_NOT_READY', 'I3 未就绪')
+    /* 硬删除 = **只摘索引、不删任何物理字节**（issue16 联合测试 F5 / bp-3C §6.9 红线）。
+     * 原先这里先调 J1.store.delete 删字节，再调 I3.hardDelete；既违背「只删库内条目」
+     * 的运维意图，也让 I3.hardDelete 里的 refCountOf 共享字节保护形同虚设（字节先没了）。
+     * 共享字节保护现在由 I3.hardDelete 在摘除前校验；真要释放物理字节须另走有二次确认
+     * 的独立清理路径，绝不从本入口连删。 */
     const r = this.i3(fi.api.hardDelete({ snowflake_id: String(id ?? ''), actor }))
     if (!r.ok) return this.bad(r.code ?? 'E_FAIL', r.error ?? '彻底删除失败')
     await this.ledgerEntry(actor, 'file:hard-deleted', String(id), '')

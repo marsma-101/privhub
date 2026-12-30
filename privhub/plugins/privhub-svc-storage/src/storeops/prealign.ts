@@ -50,6 +50,8 @@ export interface PrealignOptions {
   /** 必须显式确认为 true 才改索引；缺省/false 只出只读预览。 */
   confirm?: boolean
   actor?: string
+  /** 触发来源：manual=③手动；migration-preflight=②迁移前置自动触发（bp-3C §6.9）。 */
+  trigger?: 'manual' | 'migration-preflight'
 }
 
 export interface LegacyCandidate {
@@ -105,6 +107,8 @@ export interface PrealignPreview {
   unmatchedPool: PoolFile[]
   skippedPersonal: number
   keyWarning: string | null
+  /** 目标卷池文件清单指纹（只读 readdir 名称/路径，不含哈希）：用于②迁移前置检测 .pool 新增/改动后重扫。 */
+  poolFingerprint: string
 }
 
 export interface AppliedItem {
@@ -157,6 +161,8 @@ export interface PrealignStatus {
   scanned: number
   scanTotal: number
   etaMs: number | null
+  /** 当前正在处理的文件名/路径（bp-fe §3.13.1 四进度区必备项）。 */
+  currentPath: string
   /** 扫描期实时呈现的未匹配清单摘要（完成态由 preview / lastResult 给全量）。 */
   unmatchedPoolCount: number
   unmatchedLegacyCount: number
@@ -165,6 +171,8 @@ export interface PrealignStatus {
   /** 异步预览完成后附着的结果，供 GET prealign-status 刷新恢复（蓝图 §8.1）。 */
   preview: PrealignPreview | null
   targetVolumeId: string | null
+  /** 触发来源（面板据此区分「②迁移前置自动扫描」与「③手动预对齐」）。 */
+  trigger: 'manual' | 'migration-preflight'
   startedAt: number | null
   finishedAt: number | null
   lastError: string | null
@@ -177,6 +185,14 @@ export const isPhenc1 = (b: Buffer): boolean =>
   b.length >= PHENC1_MAGIC.length && b.subarray(0, PHENC1_MAGIC.length).equals(PHENC1_MAGIC)
 
 export const extKey = (v: unknown): string => String(v ?? '').toLowerCase().replace(/^\./, '')
+/** 老密文文件扩展名按明文口径去掉 .enc（bp-3A 三：迁移解密时连同后缀一起去掉）。 */
+export const plainExtKey = (name: string, ext: unknown): string => {
+  let n = String(name ?? '')
+  if (/\.enc$/i.test(n)) n = n.slice(0, -4)
+  const raw = String(ext ?? '')
+  if (/\.enc$/i.test(raw)) return extKey(raw.slice(0, -4))
+  return extKey(extname(n).slice(1) || raw)
+}
 
 /** 幂等键（蓝图 6.9）：(oldEntryId, newPhysicalId, volumeId, contentHash)。 */
 export const idempotencyKey = (oldEntryId: string, physicalId: string, volumeId: string | null, sha256: string): string =>
@@ -324,7 +340,7 @@ export async function scanLegacy(
     if (opts.project && e.project !== opts.project) continue
     bases.push({
       id: e.id, project: e.project, virtualPath: e.virtualPath, name: e.name,
-      ext: extKey(e.ext || extname(e.name).slice(1)),
+      ext: plainExtKey(e.name, e.ext || extname(e.name).slice(1)),
       sourcePath: deps.fileindex.resolvePhysical(e) ?? '',
       legacyPath: e.legacyPath, legacyRoot: e.legacyRoot,
       size: Number(e.size) || 0, sha256: '', encrypted: false,
@@ -543,10 +559,10 @@ export function matchSides(legacy: LegacyCandidate[], pool: PoolFile[]): {
 function emptyStatus(): PrealignStatus {
   return {
     running: false, phase: 'idle', jobId: null, done: 0, total: 0, bridged: 0, failed: 0, skipped: 0,
-    scanned: 0, scanTotal: 0, etaMs: null,
+    scanned: 0, scanTotal: 0, etaMs: null, currentPath: '',
     unmatchedPoolCount: 0, unmatchedLegacyCount: 0,
     unmatchedPoolRecent: [], unmatchedLegacyRecent: [], preview: null,
-    targetVolumeId: null, startedAt: null, finishedAt: null, lastError: null, lastResult: null,
+    targetVolumeId: null, trigger: 'manual', startedAt: null, finishedAt: null, lastError: null, lastResult: null,
   }
 }
 
@@ -558,8 +574,11 @@ const recentUnmatchedLegacy = (list: LegacyCandidate[]): PrealignStatus['unmatch
 export class PrealignEngine {
   private status: PrealignStatus = emptyStatus()
   private appliedKeys = new Set<string>()
+  /** 已桥接老库条目 id（跨只读预览任务保留，供②迁移跳过已改指向条目，绝不重搬）。 */
+  private bridgedEntryIds = new Set<string>()
 
   getStatus(): PrealignStatus { return { ...this.status } }
+  getBridgedEntryIds(): Set<string> { return new Set(this.bridgedEntryIds) }
 
   /** 双侧只读扫描与匹配核心（供 preview / startPreview 复用；绝不改索引或磁盘字节）。 */
   private async scanAndMatch(
@@ -614,6 +633,8 @@ export class PrealignEngine {
       targetVolumeId: opts.targetVolumeId ?? null,
       project: opts.project || null,
       scannedVolumes: pl.scannedVolumes,
+      poolFingerprint: poolPlan.targets.map((t) => t.dirs.join(',')).join(';')
+        + '#' + poolPlan.plan.map((x) => x.name + ':' + x.abs).sort().join('|'),
       legacyCount: lg.candidates.length,
       poolCount: pl.files.length,
       ...m,
@@ -651,13 +672,13 @@ export class PrealignEngine {
     this.status = {
       ...emptyStatus(), running: true, phase: 'preview', jobId,
       scanTotal: precomputed?.plan.length ?? 0, total: precomputed?.plan.length ?? 0,
-      targetVolumeId: opts.targetVolumeId ?? null, startedAt: started,
+      targetVolumeId: opts.targetVolumeId ?? null, trigger: opts.trigger ?? 'manual', startedAt: started,
     }
     try {
-      const onProgress = (scanned: number, total: number): void => {
+      const onProgress = (scanned: number, total: number, current = ''): void => {
         const elapsed = Date.now() - started
         const etaMs = scanned > 0 && total > scanned ? Math.round((elapsed / scanned) * (total - scanned)) : 0
-        this.status = { ...this.status, scanned, scanTotal: total, done: scanned, total, etaMs }
+        this.status = { ...this.status, scanned, scanTotal: total, done: scanned, total, etaMs, currentPath: current }
       }
       const out = await this.scanAndMatch(deps, opts, onProgress, precomputed)
       this.status = {
@@ -711,7 +732,8 @@ export class PrealignEngine {
 
     this.status = {
       ...this.status, running: true, phase: 'apply', jobId, done: 0, total: preview.matches.length,
-      bridged: 0, failed: 0, skipped: 0, targetVolumeId: opts.targetVolumeId ?? null, startedAt: Date.now(),
+      bridged: 0, failed: 0, skipped: 0, targetVolumeId: opts.targetVolumeId ?? null,
+      trigger: opts.trigger ?? this.status.trigger, startedAt: Date.now(),
       scanned: this.status.scanned, scanTotal: this.status.scanTotal, etaMs: 0,
       unmatchedPoolCount: preview.unmatchedPool.length,
       unmatchedLegacyCount: preview.unmatchedLegacy.length,
@@ -769,6 +791,7 @@ export class PrealignEngine {
         contentHash: p.sha256,
         sha256: p.sha256,
         size: p.size,
+        ext: p.ext,
         encrypted: false,
       }
       delete (after as { legacyPath?: string }).legacyPath
@@ -796,6 +819,7 @@ export class PrealignEngine {
           x.contentHash = p.sha256
           x.sha256 = p.sha256
           x.size = p.size
+          x.ext = p.ext
           x.encrypted = false
           delete x.legacyPath
           delete x.legacyRoot
@@ -844,11 +868,13 @@ export class PrealignEngine {
           this.status = { ...this.status, done: this.status.done + 1, failed: failures.length, lastError: reason }
           await job('g7:prealign:drop-index', dup.id, 'fail', JSON.stringify({ key }), reason)
           this.appliedKeys.add(key)
+          this.bridgedEntryIds.add(cur.id)
           applied.push({ key, oldEntryId: l.id, dupEntryId: dup.id, physicalId: p.physicalId, volumeId: p.volumeId, contentHash: p.sha256, logicalUnchanged: true })
           continue
         }
       }
       this.appliedKeys.add(key)
+      this.bridgedEntryIds.add(cur.id)
       applied.push({
         key, oldEntryId: l.id, dupEntryId: dupDropped ? dup!.id : null,
         physicalId: p.physicalId, volumeId: p.volumeId, contentHash: p.sha256, logicalUnchanged: true,
@@ -883,6 +909,9 @@ export class PrealignEngine {
     this.status = {
       ...this.status, running: false, phase: 'idle', finishedAt: result.finishedAt,
       lastError: failures.length > 0 ? '失败 ' + failures.length + ' 条（见 failures）' : null,
+      /* 桥接落盘后旧预览清单已失效：清掉，让②迁移前置自动预对齐重新只读扫目标库，
+       * 确认「已桥接条目不再重搬」而不是拿改指向上的旧 matches 反复提示确认。 */
+      preview: null,
       lastResult: result,
     }
     return result

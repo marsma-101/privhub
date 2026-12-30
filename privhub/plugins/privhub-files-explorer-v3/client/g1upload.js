@@ -293,7 +293,7 @@ const G1UploadController = {
       nav.uploading = true; nav.uploadDone = 0; nav.uploadTotal = files.length
       const base = baseArg !== undefined && baseArg !== null ? String(baseArg) : nav.path || ''
       let okCount = 0
-      const fails = [], dupHits = []
+      const fails = [], dupHits = [], landed = []
       const dirSet = new Set()
       for (const f of files) {
         const rel = f._relPath || f.name
@@ -348,7 +348,9 @@ const G1UploadController = {
             dupHits.push({ name, rel, match: '', exact: true, near: false })
           }
           bus.emit('upload:progress', { name, sub, status: 'ok', percent: 100, index: nav.uploadDone, total: files.length })
-          bus.emit('file:uploaded', { project, path: (base ? base + '/' : '') + rel, name })
+          const logicalPath = (base ? base + '/' : '') + rel
+          landed.push({ project, path: logicalPath, name })
+          bus.emit('file:uploaded', { project, path: logicalPath, name })
         } catch (e) {
           const err = e instanceof UploadError ? e : new UploadError('上传失败')
           /* §5.3 说明书口径：大文件失败后重新选择同一文件 → 自动跳过已传分片、从断点继续。
@@ -375,6 +377,23 @@ const G1UploadController = {
       if (fails.length === 0) window.PrivHub.toast('已上传 ' + okCount + '/' + files.length + ' 个文件')
       else if (okCount > 0) window.PrivHub.toast('已上传 ' + okCount + '/' + files.length + ' 个，失败 ' + fails.length + ' 个', 'warn')
       else window.PrivHub.toast('上传失败 ' + fails.length + ' 个文件：' + (fails[0].error || '未知原因'), 'error')
+      /* bp-fe §3.13.2 二：上传完成提示与详情侧栏同源给出落盘去向＋卷名＋物理路径＋物理名，
+       * 不让用户面对「默认写入盘、热盘和老盘都找不到」的不可解释状态。 */
+      if (landed.length) {
+        const first = landed[0]
+        try {
+          const phys = await api('/privhub/api/g1/file-physical?project=' + encodeURIComponent(first.project)
+            + '&path=' + encodeURIComponent(first.path))
+          if (phys && phys.ok) {
+            const msg = phys.aligned
+              ? '这份文件' + (phys.destinationText || '已落盘') + '到「' + phys.volumeLabel + '」，物理名 ' + phys.physicalName
+                + '，位置 ' + phys.physicalPath + '（点开详情侧栏可随时看到真实物理位置）'
+              : '文件已上传，但' + (phys.hint || '物理位置待核对') + '；点击文件进详情侧栏查看'
+            window.PrivHub.toast(msg, phys.aligned ? 'success' : 'warn')
+            bus.emit('file:landed', phys)
+          }
+        } catch { /* 落点说明失败不阻断上传结果 */ }
+      }
       if (dupHits.length) {
         const d = dupHits[0]
         const tail = dupHits.length > 1 ? '（等 ' + dupHits.length + ' 个文件）' : ''

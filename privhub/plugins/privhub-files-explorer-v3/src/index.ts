@@ -35,6 +35,8 @@
  */
 
 import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { basename } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 
@@ -54,9 +56,16 @@ function isValidName(name: string): boolean {
 }
 /** fileindex 最小形状（同名 409 判定；reflect 惰性取，未就绪时跳过冲突检查）。 */
 interface FileIndexLike {
-  getByPath?(project: string, virtualPath: string): { id: string; trashed?: boolean; size?: number } | null
+  getByPath?(project: string, virtualPath: string): {
+    id: string; trashed?: boolean; size?: number; physicalId?: string | null
+    physical_name?: string; physicalPath?: string; volumeId?: string | null; encrypted?: boolean
+  } | null
   /** ARCH-20261204-02 §2.2：job:closed → 按 id 查 project/virtualPath 转 file:changed。 */
-  get?(id: string): { id: string; project?: string; virtualPath?: string; trashed?: boolean } | null
+  get?(id: string): {
+    id: string; project?: string; virtualPath?: string; trashed?: boolean; physicalId?: string | null
+    physical_name?: string; physicalPath?: string; volumeId?: string | null; encrypted?: boolean
+  } | null
+  resolvePhysical?(e: unknown): string | null
 }
 function json(res: ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body)
@@ -109,6 +118,12 @@ interface PrivHubLike {
 }
 interface AclLike {
   can(user: unknown, action: string, project: string, path?: string): { allow: boolean } | null | undefined
+}
+/** 卷服务最小形状（bp-fe §3.13.2：详情侧栏显示所在卷名+卷根与上传落盘去向）。 */
+interface VolumesLike {
+  list(): Array<{ id: string; label?: string; root: string; role?: string }>
+  defaultVolumeId: string | null
+  defaultRoot: string
 }
 interface LedgerLike {
   entry(e: { actor?: string; action: string; target?: string; detail?: string; source?: 'plugin' }): Promise<unknown>
@@ -564,6 +579,58 @@ export function apply(ctx: Context): void {
     const encrypted = entry.encrypted === true || name.endsWith('.enc')
     json(res, 200, { ok: true, id, encrypted, trashed: entry.trashed === true })
   }, 'g1-file-state')
+
+  /* ---- 详情侧栏物理位置与上传落盘去向（bp-fe §3.13.2 唯一权威） ----
+   * GET /privhub/api/g1/file-physical?project=&path=
+   * 只读；按项目权限裁剪，个人空间仅本人可见；定位为空/悬空/卷未挂载给白话下一步，
+   * 不编造路径。前端详情侧栏与上传完成提示同源消费本端点。 */
+  route('/privhub/api/g1/file-physical', async (req, res) => {
+    const u = userOf(req, res); if (!u) return
+    const url = new URL(req.url ?? '/', 'http://x')
+    const project = url.searchParams.get('project') ?? ''
+    const path = url.searchParams.get('path') ?? ''
+    if (!project || !path) return json(res, 400, { ok: false, error: '缺少 project 或 path' })
+    if (!privhub.canAccess(u, project)) return json(res, 403, { ok: false, error: '无权限' })
+    const fi = getSvc<FileIndexLike>(ctx, 'fileindex')
+    if (!fi || typeof fi.getByPath !== 'function') return json(res, 503, { ok: false, error: '主索引未就绪' })
+    const e = fi.getByPath(project, path)
+    if (!e || e.trashed) return json(res, 404, { ok: false, error: '文件不存在' })
+    const vols = getSvc<VolumesLike>(ctx, 'volumes')
+    const vol = e.volumeId ? (vols?.list?.().find((v) => v.id === e.volumeId) ?? null) : null
+    const volumeId = vol?.id ?? e.volumeId ?? null
+    const volumeRoot = vol?.root ?? (volumeId ? null : (vols?.defaultRoot ?? ''))
+    const resolved = typeof fi.resolvePhysical === 'function' ? fi.resolvePhysical(e) : null
+    /* 联合测试 F3/F4：旧实现优先取索引里可能过时的 physicalPath 快照（①重扫会把
+     * 已搬条目的快照写回老库路径），于是同一响应里 physicalName=M*.enc 而
+     * physicalPath=老库路径，自相矛盾。以当前真实字节的 resolvePhysical 为准，
+     * 物理名也从同一路径取 basename，保证「卷名/卷根/物理名/物理路径」四个字段一致。 */
+    const snapshot = e.physicalPath || ''
+    const physicalPath = (resolved && existsSync(resolved)) ? resolved
+      : (snapshot && existsSync(snapshot)) ? snapshot
+        : (resolved || snapshot || '')
+    const aligned = !!physicalPath && existsSync(physicalPath) && (!volumeId || !!vol)
+    const physicalName = aligned ? basename(physicalPath) : (e.physical_name ?? e.physicalId ?? '')
+    const destinationType = !aligned ? 'unresolved'
+      : (vol?.role === 'hot' ? 'hot' : (volumeId && vols?.defaultVolumeId === volumeId ? 'default-volume' : 'default-root'))
+    const destinationText = destinationType === 'hot'
+      ? '热盘中转（等待空闲搬往归属卷）'
+      : destinationType === 'default-volume' ? '按默认写入卷直接落盘' : '默认库根兜底'
+    json(res, 200, {
+      ok: true,
+      id: e.id,
+      aligned,
+      volumeId,
+      volumeLabel: vol?.label || (volumeId ? '卷未挂载' : '默认库根'),
+      volumeRoot: volumeRoot || '',
+      physicalName,
+      physicalPath: aligned ? physicalPath : '',
+      encrypted: e.encrypted === true || physicalName.endsWith('.enc'),
+      destinationType,
+      destinationText,
+      hint: aligned ? '' : '物理位置待对齐／卷未挂载，先走 ③目标盘预对齐或挂载该卷',
+      explain: '默认写入卷决定文件最终归到哪块盘；热盘只负责接写入加速，是临时中转站，不是最终归宿。无论字节此刻在哪，界面按文件 ID 找到它，这里显示此刻真实的物理位置与物理文件名。',
+    })
+  }, 'g1-file-physical')
 
   /* ---- 加密/解密入口挂点：I1 → I2(edit) → G7（批次5） ---- */
   route('/privhub/api/g1/transform', async (req, res) => {
