@@ -19,10 +19,14 @@ import { json, readJsonBody, roleAtLeast } from '../../../privhub-core/src/index
 import { msgOf } from '../../../privhub-core/src/json-store'
 import type { VolumeService } from './index'
 import type { VolumeStat } from './volumes-core'
+import { physicalCountersOf } from './physical-stats'
 
 /** 索引侧能给卷服务的最小能力（避免卷服务反向依赖 fileindex）。 */
 interface IndexLike {
-  all?: () => ReadonlyArray<{ isDir?: boolean; volumeId?: string | null; size?: number }>
+  all?: () => ReadonlyArray<{
+    id?: string; isDir?: boolean; volumeId?: string | null; size?: number; physicalPath?: string
+  }>
+  resolvePhysical?: (e: never) => string | null
 }
 
 /**
@@ -93,10 +97,33 @@ export function registerVolumeRoutes(
     return true
   }
 
+  /**
+   * 卷级物理统计（蓝图 bp-3C §6.9）：索引条目 ∪ 该卷 `.pool` 物理文件。
+   * 手工搬入 `.pool` 且尚未预对齐的字节因此立刻计入 files/bytes，不再显示 0。
+   * 系统库根卷与 `volumeId=null` 统一归一到 null，与 views() 的 isSystemRoot 口径一致。
+   */
+  const poolCounters = async (fi: IndexLike | null) => {
+    const views = svc.views(() => ({ files: 0, bytes: 0 }))
+    const sysIds = new Set(views.filter((v) => (v as { isSystemRoot?: boolean }).isSystemRoot).map((v) => v.id))
+    const keyOf = (id: string | null): string | null => !id || sysIds.has(id) ? null : id
+    let entries: ReadonlyArray<{
+      id?: string; isDir?: boolean; volumeId?: string | null; size?: number; physicalPath?: string
+    }> = []
+    try { entries = fi?.all?.() ?? [] } catch { entries = [] }
+    const withResolved = entries.map((e) => {
+      if (e.physicalPath || typeof fi?.resolvePhysical !== 'function') return e
+      try { return { ...e, physicalPath: fi.resolvePhysical(e as never) ?? undefined } } catch { return e }
+    })
+    const dirs = [{ key: null, poolDir: svc.poolDirOf(null) }]
+    for (const v of views) dirs.push({ key: keyOf(v.id), poolDir: svc.poolDirOf(v.id) })
+    return physicalCountersOf(dirs, withResolved, keyOf)
+  }
+
   /** 拼一个完整的列表响应（所有写操作都复用它）。 */
-  const listPayload = (): Record<string, unknown> => {
+  const listPayload = async (): Promise<Record<string, unknown>> => {
     const fi = getIndex()
-    const views = svc.views(countersFrom(fi))
+    const counters = await poolCounters(fi)
+    const views = svc.views(counters)
     return {
       ok: true,
       volumes: views,
@@ -109,7 +136,7 @@ export function registerVolumeRoutes(
       defaultRoot: {
         path: svc.defaultRoot,
         stat: svc.defaultRootStat(),
-        ...countersFrom(fi)(null),
+        ...counters(null),
         exists: existsSync(svc.defaultRoot),
       },
       busy: svc.busy,
@@ -120,7 +147,7 @@ export function registerVolumeRoutes(
   route('/privhub/api/volumes/list', async (req: any, res: any) => {
     if (!adminOnly(req, res)) return
     try {
-      json(res, 200, listPayload())
+      json(res, 200, await listPayload())
     } catch (e) {
       json(res, 500, { ok: false, error: '读取存储卷失败：' + msgOf(e) })
     }
@@ -147,7 +174,7 @@ export function registerVolumeRoutes(
         roles: Array.isArray(body.roles) ? body.roles as ('hot' | 'owner' | 'backup')[] : undefined,
       })
       if (!out.ok) return json(res, 400, { ok: false, error: out.error })
-      json(res, 200, { ...listPayload(), volume: out.volume })
+      json(res, 200, { ...(await listPayload()), volume: out.volume })
     } catch (e) {
       json(res, 500, { ok: false, error: '挂载失败：' + msgOf(e) })
     }
@@ -176,7 +203,7 @@ export function registerVolumeRoutes(
         roles: Array.isArray(body.roles) ? body.roles as ('hot' | 'owner' | 'backup')[] : body.roles === null ? null : undefined,
       })
       if (!out.ok) return json(res, 400, { ok: false, error: out.error })
-      json(res, 200, listPayload())
+      json(res, 200, await listPayload())
     } catch (e) {
       json(res, 500, { ok: false, error: '更新失败：' + msgOf(e) })
     }
@@ -195,7 +222,7 @@ export function registerVolumeRoutes(
       /* 蓝图 bp-3D.md:34：不提供强制卸载；force 显式拒绝。 */
       const out = await svc.remove(id, count, body.force === true)
       if (!out.ok) return json(res, 400, { ok: false, error: out.error })
-      json(res, 200, listPayload())
+      json(res, 200, await listPayload())
     } catch (e) {
       json(res, 500, { ok: false, error: '卸载失败：' + msgOf(e) })
     }
@@ -221,7 +248,7 @@ export function registerVolumeRoutes(
       }
       if (body.minTieringBytes !== undefined) await svc.setMinTieringBytes(Number(body.minTieringBytes))
       if (typeof body.tieringEnabled === 'boolean') await svc.setTiering(body.tieringEnabled)
-      json(res, 200, listPayload())
+      json(res, 200, await listPayload())
     } catch (e) {
       json(res, 500, { ok: false, error: '保存设置失败：' + msgOf(e) })
     }
@@ -262,7 +289,7 @@ export function registerVolumeRoutes(
         return json(res, 501, { ok: false, error: '搬移任务未装配（索引不可用）' })
       }
       const out = await runner()
-      json(res, 200, { ok: true, result: out, ...listPayload() })
+      json(res, 200, { ok: true, result: out, ...(await listPayload()) })
     } catch (e) {
       json(res, 500, { ok: false, error: '搬移失败：' + msgOf(e) })
     }

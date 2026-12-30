@@ -149,9 +149,21 @@ export interface PrealignStatus {
   jobId: string | null
   done: number
   total: number
-  ok: number
+  /** 已桥接成功数；**不得命名 ok**（ok 是全局响应信封布尔值，展开会覆盖 ok:true）。 */
+  bridged: number
   failed: number
   skipped: number
+  /** 只读盘扫实时进度（蓝图 bp-3C §6.9 大卷异步）：已扫文件数 / 预计总数 / 预计剩余毫秒。 */
+  scanned: number
+  scanTotal: number
+  etaMs: number | null
+  /** 扫描期实时呈现的未匹配清单摘要（完成态由 preview / lastResult 给全量）。 */
+  unmatchedPoolCount: number
+  unmatchedLegacyCount: number
+  unmatchedPoolRecent: Array<{ physicalPath: string; size: number; reason?: string }>
+  unmatchedLegacyRecent: Array<{ id: string; virtualPath: string; size: number; reason?: string }>
+  /** 异步预览完成后附着的结果，供 GET prealign-status 刷新恢复（蓝图 §8.1）。 */
+  preview: PrealignPreview | null
   targetVolumeId: string | null
   startedAt: number | null
   finishedAt: number | null
@@ -291,13 +303,17 @@ export function isPersonalProject(deps: StoreOpsDeps, project: string, entry?: F
 
 /* ---------------- 双侧扫描与匹配 ---------------- */
 
+/** 让出事件循环，保证大卷扫描期间 prealign-status 轮询仍能被及时处理。 */
+const yieldTick = (): Promise<void> => new Promise((r) => setImmediate(r))
+
 /** 只读扫老库待搬条目：`source='legacy' && !physicalId`，排除个人空间与回收站。 */
 export async function scanLegacy(
   deps: StoreOpsDeps,
   opts: PrealignOptions,
   keys: Array<Buffer | string | undefined>,
+  onProgress?: (done: number, total: number, current: string) => void,
 ): Promise<{ candidates: LegacyCandidate[]; skippedPersonal: number }> {
-  const candidates: LegacyCandidate[] = []
+  const bases: LegacyCandidate[] = []
   let skippedPersonal = 0
   const all = deps.fileindex.all()
   for (const raw of all) {
@@ -306,39 +322,47 @@ export async function scanLegacy(
     if (String(e.project ?? '').startsWith('.')) continue
     if (isPersonalProject(deps, e.project, e)) { skippedPersonal++; continue }
     if (opts.project && e.project !== opts.project) continue
-    const sourcePath = deps.fileindex.resolvePhysical(e)
-    const base: LegacyCandidate = {
+    bases.push({
       id: e.id, project: e.project, virtualPath: e.virtualPath, name: e.name,
       ext: extKey(e.ext || extname(e.name).slice(1)),
-      sourcePath: sourcePath ?? '', legacyPath: e.legacyPath, legacyRoot: e.legacyRoot,
+      sourcePath: deps.fileindex.resolvePhysical(e) ?? '',
+      legacyPath: e.legacyPath, legacyRoot: e.legacyRoot,
       size: Number(e.size) || 0, sha256: '', encrypted: false,
-    }
+    })
+  }
+  const total = bases.length
+  const candidates: LegacyCandidate[] = []
+  const { open } = await import('node:fs/promises')
+  for (let i = 0; i < total; i++) {
+    const base = bases[i]!
+    const sourcePath = base.sourcePath
     if (!sourcePath || !existsSync(sourcePath)) {
       candidates.push({ ...base, reason: '老库源文件不存在', suggestedAction: '人工核对老卷路径；不自动搬/删' })
-      continue
-    }
-    try {
-      /* 先只读前 8 字节判 PHENC1：明文走流式哈希（大文件不进内存），密文才整读解密到内存。 */
-      const head = Buffer.alloc(8)
-      const { open } = await import('node:fs/promises')
-      const fh = await open(sourcePath, 'r')
-      let nread = 0
-      try { nread = (await fh.read(head, 0, 8, 0)).bytesRead } finally { await fh.close() }
-      if (nread >= 8 && isPhenc1(head)) {
-        const cipher = await readFile(sourcePath)
-        const { plain, encrypted } = await decryptToPlain(cipher, keys, deps)
-        candidates.push({ ...base, sha256: sha256Of(plain), size: plain.length, encrypted })
-      } else {
-        const { sha256, size } = await hashFileStreamed(sourcePath)
-        candidates.push({ ...base, sha256, size, encrypted: false })
+    } else {
+      try {
+        /* 先只读前 8 字节判 PHENC1：明文走流式哈希（大文件不进内存），密文才整读解密到内存。 */
+        const head = Buffer.alloc(8)
+        const fh = await open(sourcePath, 'r')
+        let nread = 0
+        try { nread = (await fh.read(head, 0, 8, 0)).bytesRead } finally { await fh.close() }
+        if (nread >= 8 && isPhenc1(head)) {
+          const cipher = await readFile(sourcePath)
+          const { plain, encrypted } = await decryptToPlain(cipher, keys, deps)
+          candidates.push({ ...base, sha256: sha256Of(plain), size: plain.length, encrypted })
+        } else {
+          const { sha256, size } = await hashFileStreamed(sourcePath)
+          candidates.push({ ...base, sha256, size, encrypted: false })
+        }
+      } catch (err) {
+        candidates.push({
+          ...base, encrypted: true,
+          reason: err instanceof Error ? err.message : String(err),
+          suggestedAction: '检查老密钥配置后重试；不自动搬/删',
+        })
       }
-    } catch (err) {
-      candidates.push({
-        ...base, encrypted: true,
-        reason: err instanceof Error ? err.message : String(err),
-        suggestedAction: '检查老密钥配置后重试；不自动搬/删',
-      })
     }
+    if (onProgress) onProgress(i + 1, total, sourcePath || base.virtualPath)
+    if ((i + 1) % 4 === 0) await yieldTick()
   }
   return { candidates, skippedPersonal }
 }
@@ -352,10 +376,16 @@ export async function scanLegacy(
  *   - 同一卷两个目录里同 physicalId+ext 的条目只取**探测顺序在前**的那个，避免同一物理文件
  *     被当成两份候选造成一对多歧义；桥接后 `resolvePhysical` 也按同一顺序解析到它。
  */
-export async function scanPool(deps: StoreOpsDeps, opts: PrealignOptions): Promise<{
-  scannedVolumes: Array<{ volumeId: string | null; poolDir: string; dirs: string[] }>
-  files: PoolFile[]
-}> {
+export interface PoolPlan {
+  targets: Array<{ volumeId: string | null; poolDir: string; dirs: string[] }>
+  plan: Array<{
+    t: { volumeId: string | null; poolDir: string; dirs: string[] }
+    abs: string; name: string; parsed: ReturnType<typeof parsePoolFileName>
+  }>
+}
+
+/** 只读枚举目标卷候选文件（不哈希），用于在执行前得到准确 scanTotal 以实时上报进度。 */
+export async function enumeratePoolPlan(deps: StoreOpsDeps, opts: PrealignOptions): Promise<PoolPlan> {
   const volumes = deps.volumes.list().filter((v) => v.enabled !== false)
   const targets: Array<{ volumeId: string | null; poolDir: string; dirs: string[] }> = []
   const seenDirs = new Set<string>()
@@ -379,28 +409,49 @@ export async function scanPool(deps: StoreOpsDeps, opts: PrealignOptions): Promi
     for (const v of volumes) pushTarget(v.id, [v.root, deps.volumes.poolDirOf(v.id)])
     pushTarget(null, [deps.volumes.poolDirOf(null), deps.volumes.defaultRoot])
   }
-  const files: PoolFile[] = []
-  /* 同一卷内按 physicalId+ext 去重，保留探测顺序在前的路径（与 resolveEntryPhysical 对齐）。 */
-  const seenPhysical = new Set<string>()
+  const plan: Array<{
+    t: (typeof targets)[number]; abs: string; name: string
+    parsed: ReturnType<typeof parsePoolFileName>
+  }> = []
   for (const t of targets) {
     for (const dir of t.dirs) {
       let ents
       try { ents = await readdir(dir, { withFileTypes: true }) } catch { continue }
       for (const d of ents) {
         if (!d.isFile() || d.isSymbolicLink()) continue
-        const abs = join(dir, d.name)
-        const parsed = parsePoolFileName(d.name)
-        if (!parsed) {
-          files.push({
-            physicalId: '', physicalName: d.name, ext: extname(d.name).slice(1).toLowerCase(),
-            volumeId: t.volumeId, physicalPath: abs, size: 0, sha256: '',
-            reason: /\.enc$/i.test(d.name) ? '密文池文件不在明文预对齐范围' : '文件名不是合法 M 编号',
-            suggestedAction: '人工核对；不自动搬/删/收编',
-          })
-          continue
-        }
-        const pidKey = [t.volumeId ?? '', parsed.physicalId, parsed.ext].join('|')
-        if (seenPhysical.has(pidKey)) continue
+        plan.push({ t, abs: join(dir, d.name), name: d.name, parsed: parsePoolFileName(d.name) })
+      }
+    }
+  }
+  return { targets, plan }
+}
+
+export async function scanPool(
+  deps: StoreOpsDeps,
+  opts: PrealignOptions,
+  onProgress?: (done: number, total: number, current: string) => void,
+  precomputed?: PoolPlan,
+): Promise<{
+  scannedVolumes: Array<{ volumeId: string | null; poolDir: string; dirs: string[] }>
+  files: PoolFile[]
+}> {
+  const { targets, plan } = precomputed ?? await enumeratePoolPlan(deps, opts)
+  const files: PoolFile[] = []
+  /* 同一卷内按 physicalId+ext 去重，保留探测顺序在前的路径（与 resolveEntryPhysical 对齐）。 */
+  const seenPhysical = new Set<string>()
+  const total = plan.length
+  for (let i = 0; i < total; i++) {
+    const { t, abs, name, parsed } = plan[i]!
+    if (!parsed) {
+      files.push({
+        physicalId: '', physicalName: name, ext: extname(name).slice(1).toLowerCase(),
+        volumeId: t.volumeId, physicalPath: abs, size: 0, sha256: '',
+        reason: /\.enc$/i.test(name) ? '密文池文件不在明文预对齐范围' : '文件名不是合法 M 编号',
+        suggestedAction: '人工核对；不自动搬/删/收编',
+      })
+    } else {
+      const pidKey = [t.volumeId ?? '', parsed.physicalId, parsed.ext].join('|')
+      if (!seenPhysical.has(pidKey)) {
         seenPhysical.add(pidKey)
         try {
           const { sha256, size } = await hashFileStreamed(abs)
@@ -417,6 +468,8 @@ export async function scanPool(deps: StoreOpsDeps, opts: PrealignOptions): Promi
         }
       }
     }
+    if (onProgress) onProgress(i + 1, total, abs)
+    if ((i + 1) % 4 === 0) await yieldTick()
   }
   return { scannedVolumes: targets, files }
 }
@@ -489,10 +542,18 @@ export function matchSides(legacy: LegacyCandidate[], pool: PoolFile[]): {
 
 function emptyStatus(): PrealignStatus {
   return {
-    running: false, phase: 'idle', jobId: null, done: 0, total: 0, ok: 0, failed: 0, skipped: 0,
+    running: false, phase: 'idle', jobId: null, done: 0, total: 0, bridged: 0, failed: 0, skipped: 0,
+    scanned: 0, scanTotal: 0, etaMs: null,
+    unmatchedPoolCount: 0, unmatchedLegacyCount: 0,
+    unmatchedPoolRecent: [], unmatchedLegacyRecent: [], preview: null,
     targetVolumeId: null, startedAt: null, finishedAt: null, lastError: null, lastResult: null,
   }
 }
+
+const recentUnmatchedPool = (list: PoolFile[]): PrealignStatus['unmatchedPoolRecent'] =>
+  list.slice(0, 50).map((u) => ({ physicalPath: u.physicalPath, size: u.size, reason: u.reason }))
+const recentUnmatchedLegacy = (list: LegacyCandidate[]): PrealignStatus['unmatchedLegacyRecent'] =>
+  list.slice(0, 50).map((u) => ({ id: u.id, virtualPath: u.virtualPath, size: u.size, reason: u.reason }))
 
 export class PrealignEngine {
   private status: PrealignStatus = emptyStatus()
@@ -500,32 +561,74 @@ export class PrealignEngine {
 
   getStatus(): PrealignStatus { return { ...this.status } }
 
-  /** 只读预览：双侧扫描 + 匹配 + 歧义/未匹配清单；绝不改索引或磁盘字节。 */
+  /** 双侧只读扫描与匹配核心（供 preview / startPreview 复用；绝不改索引或磁盘字节）。 */
+  private async scanAndMatch(
+    deps: StoreOpsDeps,
+    opts: PrealignOptions,
+    onProgress?: (done: number, total: number, current: string) => void,
+    precomputed?: PoolPlan,
+  ): Promise<PrealignPreview> {
+    const keys = legacyKeySpecs(opts)
+    /* 先只读枚举池文件清单（不哈希），让进度从一开始就有准确的 scanTotal，
+     * 而不是「0/0」占位；两侧总数 = 老库候选数 + 池候选数。 */
+    const poolPlan = precomputed ?? await enumeratePoolPlan(deps, opts)
+    let legacyDone = 0
+    let legacyTotal = 0
+    let poolDone = 0
+    const poolTotal = poolPlan.plan.length
+    const emit = (current: string): void => {
+      if (!onProgress) return
+      const scanned = legacyDone + poolDone
+      const total = Math.max(legacyTotal + poolTotal, scanned)
+      onProgress(scanned, total, current)
+    }
+    emit('')
+    /* 阶段一：老库侧哈希。 */
+    const lg = await scanLegacy(deps, opts, keys, (d, t, cur) => {
+      legacyDone = d
+      legacyTotal = t
+      emit(cur)
+    })
+    /* 阶段二：目标卷 .pool 侧哈希（已知候选总数，逐文件流式 sha256 + 让出事件循环）。 */
+    const pl = await scanPool(deps, opts, (d, _t, cur) => { poolDone = d; emit(cur) }, poolPlan)
+    emit('')
+    const m = matchSides(lg.candidates, pl.files)
+    /* 已桥接池文件不再计入「未匹配清单」：确认后重新预览时，老库主条目已改
+     * source='pool' 并指向这些 .pool 字节，它们不是未匹配文件（蓝图 6.9 未匹配清单口径）。
+     * 判据必须结合「存在对应 legacy 候选」——预对齐前的新库重复索引条目仍须正常参与匹配。 */
+    const claimed = new Set<string>()
+    for (const e of deps.fileindex.all()) {
+      if (e.isDir || e.trashed || e.source !== 'pool' || !e.physicalId) continue
+      claimed.add([e.volumeId ?? '', e.physicalId, extKey(e.ext || extname(e.name || '').slice(1))].join('|'))
+    }
+    const unmatchedPool = m.unmatchedPool.filter((u) => !u.physicalId
+      || !claimed.has([u.volumeId ?? '', u.physicalId, extKey(u.ext)].join('|')))
+    /* 6.7 试解预检：有 PHENC1 文件且全部试解失败时整批告警（不中断明文条目）。 */
+    const cipherCount = lg.candidates.filter((c) => c.encrypted).length
+    const decryptFailed = lg.candidates.filter((c) => /老密钥解密失败/.test(c.reason ?? '')).length
+    const keyWarning = cipherCount > 0 && decryptFailed === cipherCount
+      ? '老密钥预检：本批 ' + cipherCount + ' 个 PHENC1 密文全部试解失败；请检查 PRIVHUB_G20_LEGACY_KEY / oldKey 配置'
+      : null
+    if (keyWarning) console.warn('[prealign] ' + keyWarning)
+    return {
+      targetVolumeId: opts.targetVolumeId ?? null,
+      project: opts.project || null,
+      scannedVolumes: pl.scannedVolumes,
+      legacyCount: lg.candidates.length,
+      poolCount: pl.files.length,
+      ...m,
+      unmatchedPool,
+      skippedPersonal: lg.skippedPersonal,
+      keyWarning,
+    }
+  }
+
+  /** 进程内直调只读预览（单测入口）；HTTP 请求一律走 startPreview 异步轮询。 */
   async preview(deps: StoreOpsDeps, opts: PrealignOptions): Promise<PrealignPreview> {
     this.status = { ...emptyStatus(), phase: 'preview', targetVolumeId: opts.targetVolumeId ?? null, startedAt: Date.now() }
     try {
-      const keys = legacyKeySpecs(opts)
-      const lg = await scanLegacy(deps, opts, keys)
-      const pl = await scanPool(deps, opts)
-      const m = matchSides(lg.candidates, pl.files)
-      /* 6.7 试解预检：有 PHENC1 文件且全部试解失败时整批告警（不中断明文条目）。 */
-      const cipherCount = lg.candidates.filter((c) => c.encrypted).length
-      const decryptFailed = lg.candidates.filter((c) => /老密钥解密失败/.test(c.reason ?? '')).length
-      const keyWarning = cipherCount > 0 && decryptFailed === cipherCount
-        ? '老密钥预检：本批 ' + cipherCount + ' 个 PHENC1 密文全部试解失败；请检查 PRIVHUB_G20_LEGACY_KEY / oldKey 配置'
-        : null
-      if (keyWarning) console.warn('[prealign] ' + keyWarning)
-      const out: PrealignPreview = {
-        targetVolumeId: opts.targetVolumeId ?? null,
-        project: opts.project || null,
-        scannedVolumes: pl.scannedVolumes,
-        legacyCount: lg.candidates.length,
-        poolCount: pl.files.length,
-        ...m,
-        skippedPersonal: lg.skippedPersonal,
-        keyWarning,
-      }
-      this.status = { ...this.status, running: false, phase: 'idle', finishedAt: Date.now() }
+      const out = await this.scanAndMatch(deps, opts)
+      this.status = { ...this.status, running: false, phase: 'idle', finishedAt: Date.now(), preview: out }
       return out
     } catch (e) {
       this.status = { ...this.status, running: false, phase: 'idle', lastError: e instanceof Error ? e.message : String(e), finishedAt: Date.now() }
@@ -534,11 +637,59 @@ export class PrealignEngine {
   }
 
   /**
+   * HTTP 异步只读预览任务（蓝图 bp-3C §6.9 大卷异步）：
+   * 受理即返回，逐文件流式哈希时实时更新已扫数/总数/预计耗时与未匹配清单；
+   * 刷新页面可由 GET prealign-status 回读 preview 与进度。
+   */
+  async startPreview(
+    deps: StoreOpsDeps,
+    opts: PrealignOptions,
+    jobId: string,
+    precomputed?: PoolPlan,
+  ): Promise<PrealignPreview> {
+    const started = Date.now()
+    this.status = {
+      ...emptyStatus(), running: true, phase: 'preview', jobId,
+      scanTotal: precomputed?.plan.length ?? 0, total: precomputed?.plan.length ?? 0,
+      targetVolumeId: opts.targetVolumeId ?? null, startedAt: started,
+    }
+    try {
+      const onProgress = (scanned: number, total: number): void => {
+        const elapsed = Date.now() - started
+        const etaMs = scanned > 0 && total > scanned ? Math.round((elapsed / scanned) * (total - scanned)) : 0
+        this.status = { ...this.status, scanned, scanTotal: total, done: scanned, total, etaMs }
+      }
+      const out = await this.scanAndMatch(deps, opts, onProgress, precomputed)
+      this.status = {
+        ...this.status, running: false, phase: 'idle', finishedAt: Date.now(), etaMs: 0,
+        preview: out,
+        unmatchedPoolCount: out.unmatchedPool.length,
+        unmatchedLegacyCount: out.unmatchedLegacy.length,
+        unmatchedPoolRecent: recentUnmatchedPool(out.unmatchedPool),
+        unmatchedLegacyRecent: recentUnmatchedLegacy(out.unmatchedLegacy),
+      }
+      return out
+    } catch (e) {
+      this.status = {
+        ...this.status, running: false, phase: 'idle', finishedAt: Date.now(),
+        lastError: e instanceof Error ? e.message : String(e),
+      }
+      throw e
+    }
+  }
+
+  /**
    * 确认后执行桥接。jobId 由调用方（路由层）从 I4 jobOpen 取得并透传，
    * 保证与任务链、原子记录、完成广播同一标识。
+   * cachedPreview 来自已完成的异步预览，避免确认阶段重复同步扫完整卷。
    */
-  async apply(deps: StoreOpsDeps, opts: PrealignOptions, jobId: string): Promise<PrealignResult> {
-    const preview = await this.preview(deps, opts)
+  async apply(
+    deps: StoreOpsDeps,
+    opts: PrealignOptions,
+    jobId: string,
+    cachedPreview?: PrealignPreview | null,
+  ): Promise<PrealignResult> {
+    const preview = cachedPreview ?? await this.startPreview(deps, opts, 'prealign-preview-' + jobId)
     const actor = opts.actor || 'system'
     const job = async (action: string, target: string, status: 'ok' | 'fail', detail?: string, error?: string): Promise<void> => {
       if (!deps.ledger) return
@@ -560,14 +711,21 @@ export class PrealignEngine {
 
     this.status = {
       ...this.status, running: true, phase: 'apply', jobId, done: 0, total: preview.matches.length,
-      ok: 0, failed: 0, skipped: 0, targetVolumeId: opts.targetVolumeId ?? null, startedAt: Date.now(),
+      bridged: 0, failed: 0, skipped: 0, targetVolumeId: opts.targetVolumeId ?? null, startedAt: Date.now(),
+      scanned: this.status.scanned, scanTotal: this.status.scanTotal, etaMs: 0,
+      unmatchedPoolCount: preview.unmatchedPool.length,
+      unmatchedLegacyCount: preview.unmatchedLegacy.length,
+      unmatchedPoolRecent: recentUnmatchedPool(preview.unmatchedPool),
+      unmatchedLegacyRecent: recentUnmatchedLegacy(preview.unmatchedLegacy),
+      preview: null,
     }
     const applied: AppliedItem[] = []
     const failures: FailedItem[] = []
     let droppedIndex = 0
     let skipped = 0
 
-    for (const pair of preview.matches) {
+    for (let idx = 0; idx < preview.matches.length; idx++) {
+      const pair = preview.matches[idx]!
       const { legacy: l, pool: p, key } = pair
       const cur = deps.fileindex.get(l.id) as (FileIndexEntryLike & { snowflake_id?: string }) | null
       if (!cur) {
@@ -699,7 +857,9 @@ export class PrealignEngine {
         key, physicalId: p.physicalId, volumeId: p.volumeId, contentHash: p.sha256,
         logical: { id: cur.id, name: cur.name, project: cur.project, virtualPath: cur.virtualPath },
       }))
-      this.status = { ...this.status, done: this.status.done + 1, ok: applied.length }
+      this.status = { ...this.status, done: this.status.done + 1, bridged: applied.length }
+      /* 大卷桥接（上万条目）期间让出事件循环，prealign-status 轮询不超时。 */
+      if ((idx + 1) % 16 === 0) await yieldTick()
     }
 
     const result: PrealignResult = {

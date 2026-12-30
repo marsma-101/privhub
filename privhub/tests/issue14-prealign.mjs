@@ -401,15 +401,40 @@ async function httpTests() {
     await sleep(250)
   }
 
+  /* 蓝图 3-C §6.9（2026-12-29 补）：预览也一律异步轮询任务，禁止单请求同步扫完整卷。 */
   const preview = await POST('/privhub/api/storeops/prealign', { token: admin, body: { confirm: false } })
-  okc(preview.status === 200 && preview.json?.ok && Array.isArray(preview.json.matches),
-    'POST prealign（confirm=false）出只读预览清单（200）')
-  const hit = (preview.json?.matches || []).find((m) => m.legacy.name === 'http-prealign.txt' && m.pool.physicalName === 'M20261222http01.txt')
+  okc(preview.status === 202 && preview.json?.ok && preview.json?.phase === 'preview' && !!preview.json?.jobId,
+    'POST prealign（confirm=false）异步受理 202 + preview 任务（不单请求同步扫完整卷）')
+  const pj = preview.json?.jobId
+  let pvSt = null
+  for (let i = 0; i < 40; i++) {
+    pvSt = await GET('/privhub/api/storeops/prealign-status?jobId=' + encodeURIComponent(pj || ''), { token: admin })
+    if (pvSt.json && !pvSt.json.running) break
+    await sleep(250)
+  }
+  const pv = pvSt?.json?.preview
+  okc(pvSt?.json?.ok === true && !!pv && Array.isArray(pv.matches) && typeof pvSt?.json?.scanned === 'number',
+    'prealign-status 轮询到只读预览清单完成（ok:true 信封 + 实时已扫数 scanned=' + pvSt?.json?.scanned + '）')
+  const hit = (pv?.matches || []).find((m) => m.legacy.name === 'http-prealign.txt' && m.pool.physicalName === 'M20261222http01.txt')
   okc(!!hit, '预览命中 HTTP 夹具（老库 http-prealign.txt ↔ 目标池 M20261222http01.txt）')
+
+  /* 不重复建任务：预览任务在跑时再次 POST 挂接原任务（小夹具可能已跑完，故仅在 running 时断言）。 */
+  const dupPrev = await POST('/privhub/api/storeops/prealign', { token: admin, body: { confirm: false } })
+  okc(dupPrev.status === 202 && dupPrev.json?.ok
+    && (dupPrev.json?.duplicateSuppressed !== true || dupPrev.json?.jobId === pj),
+    '重复 POST 不另起任务（202 且若命中运行中则挂接原 jobId=' + pj + '）')
+
+  /* 等所有异步任务收口再发起确认执行，避免挂接正在跑的预览任务。 */
+  for (let i = 0; i < 40; i++) {
+    const idle = await GET('/privhub/api/storeops/prealign-status', { token: admin })
+    if (idle.json && !idle.json.running) break
+    await sleep(250)
+  }
 
   const started = await POST('/privhub/api/storeops/prealign', { token: admin, body: { confirm: true } })
   const jobId = started.json?.jobId
-  okc(started.status === 202 && started.json?.started && !!jobId, 'confirm=true 受理 202 并返回 jobId=' + jobId)
+  okc(started.status === 202 && started.json?.started && !!jobId,
+    'confirm=true 受理 202 并返回 jobId=' + jobId)
   let st = null
   for (let i = 0; i < 40; i++) {
     st = await GET('/privhub/api/storeops/prealign-status?jobId=' + encodeURIComponent(jobId || ''), { token: admin })

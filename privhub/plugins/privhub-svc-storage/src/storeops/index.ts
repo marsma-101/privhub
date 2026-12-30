@@ -42,7 +42,7 @@ import { Service } from '@deepseek-ai/cordis'
 import { resolve as resolvePath } from 'node:path'
 import { createDepsResolver, getSvc, type StoreOpsDeps, type UserLike } from './deps'
 import { StoreOpsOrchestrator } from './orchestrator'
-import { PrealignEngine, type PrealignOptions, type PrealignResult } from './prealign'
+import { PrealignEngine, enumeratePoolPlan, type PrealignOptions, type PrealignResult } from './prealign'
 import { bindWriteAt } from './pipeline'
 import type { TransformMode } from './deps'
 
@@ -272,15 +272,35 @@ export function registerRoutes(ctx: Context, _svc: StoreOpsService, _hooks?: unk
       actor: u.username,
     }
     try {
+      const cur = prealign.getStatus()
+      /* 大卷异步口径（蓝图 bp-3C §6.9）：预览与执行一律建异步轮询任务；
+       * 已有任务在跑时挂接原 jobId 返回，绝不重复建任务、不重复扫盘。 */
+      if (cur.running) {
+        json(res, 202, {
+          ok: true, started: true, jobId: cur.jobId, phase: cur.phase,
+          duplicateSuppressed: true,
+          note: '已有预对齐任务在执行中，已挂接原任务（不重复建任务）；进度见 GET /privhub/api/storeops/prealign-status?jobId=' + encodeURIComponent(cur.jobId ?? ''),
+        })
+        return
+      }
       if (!opts.confirm) {
-        const preview = await prealign.preview(deps, opts)
-        json(res, 200, { ok: true, ...preview, note: '只读预览；确认后以 confirm:true 发起桥接（只改索引、不删任何字节）' })
+        /* 只读枚举候选文件（纯 readdir、不哈希）→ 202 当场下发准确 scanTotal，
+         * 前端立即可显示「0/N + 预计耗时」，不出现「0/0」占位。 */
+        const poolPlan = await enumeratePoolPlan(deps, opts)
+        const previewJobId = 'prealign-preview-local-' + Date.now().toString(36)
+        void prealign.startPreview(deps, opts, previewJobId, poolPlan).catch((e) => {
+          console.warn('[prealign] 预览任务异常：' + previewJobId + ' — ' + (e instanceof Error ? e.message : String(e)))
+        })
+        json(res, 202, {
+          ok: true, started: true, jobId: previewJobId, phase: 'preview',
+          scanned: 0, scanTotal: poolPlan.plan.length, etaMs: 0,
+          note: '只读预览已异步启动，禁止单请求同步扫完整卷；进度见 GET /privhub/api/storeops/prealign-status?jobId=' + encodeURIComponent(previewJobId),
+        })
         return
       }
-      if (prealign.getStatus().running) {
-        json(res, 409, { ok: false, error: '已有预对齐任务在执行中，请稍后重试' })
-        return
-      }
+      /* 复用与当前参数一致的已完成预览（避免确认阶段再同步扫一次大卷）。 */
+      const cachedPreview = cur.preview && cur.preview.targetVolumeId === (opts.targetVolumeId ?? null)
+        && cur.preview.project === (opts.project || null) ? cur.preview : null
       let jobId = 'prealign-local-' + Date.now().toString(36)
       if (deps.ledger) {
         try {
@@ -296,7 +316,7 @@ export function registerRoutes(ctx: Context, _svc: StoreOpsService, _hooks?: unk
         }
       }
       /* 202 受理 + 后台执行：结果进 I4 任务链与原子记录，完成广播 job:closed（蓝图 8.2）。 */
-      void prealign.apply(deps, opts, jobId)
+      void prealign.apply(deps, opts, jobId, cachedPreview)
         .then(async (result: PrealignResult) => {
           if (deps.ledger) {
             try {
@@ -366,24 +386,33 @@ export function registerRoutes(ctx: Context, _svc: StoreOpsService, _hooks?: unk
         if (p) {
           const done = p.ok + p.failed
           json(res, 200, {
-            ok: true,
             running: p.status === 'running',
             phase: p.status === 'running' ? 'apply' : 'idle',
             jobId: p.jobId,
             action: p.action ?? 'g7:prealign',
-            done, total: p.total, ok: p.ok, failed: p.failed,
+            done, total: p.total, bridged: p.ok, failed: p.failed,
             skipped: local.jobId === jobId ? local.skipped : 0,
+            scanned: local.jobId === jobId ? local.scanned : done,
+            scanTotal: local.jobId === jobId ? local.scanTotal : p.total,
+            etaMs: local.jobId === jobId ? local.etaMs : null,
+            unmatchedPoolCount: local.jobId === jobId ? local.unmatchedPoolCount : 0,
+            unmatchedLegacyCount: local.jobId === jobId ? local.unmatchedLegacyCount : 0,
+            unmatchedPoolRecent: local.jobId === jobId ? local.unmatchedPoolRecent : [],
+            unmatchedLegacyRecent: local.jobId === jobId ? local.unmatchedLegacyRecent : [],
+            preview: null,
             targetVolumeId: local.jobId === jobId ? local.targetVolumeId : null,
             startedAt: local.jobId === jobId ? local.startedAt : null,
             finishedAt: local.jobId === jobId ? local.finishedAt : null,
             lastError: p.error || null,
             lastResult: local.jobId === jobId ? local.lastResult : null,
+            ok: true,
           })
           return
         }
       } catch { /* 账本抖动 → 回落本地状态 */ }
     }
-    json(res, 200, { ok: true, ...local })
+    /* ok:true 放最后，保证全局响应信封永不被状态字段（如 bridged）覆盖。 */
+    json(res, 200, { ...local, ok: true })
   }, 'storeops-prealign-status')
 
   /* ---------------- 启动搬移 ---------------- */

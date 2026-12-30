@@ -39,6 +39,8 @@ import type { FileIndexService, BatchResult } from '../../../privhub-svc-fileind
 import type { FileEntry } from '../../../privhub-svc-fileindex/src/core'
 /* bp-data §8.3：抽样口径与 P-RESOLVE / store.read 共用同一套老库跨卷根候选。 */
 import { legacyCrossRootPaths } from '../storeops/resolve'
+/* bp-3C §6.9：卷级统计须计入 .pool 物理文件（只读盘扫，不改动字节）。 */
+import { physicalCountersOf } from '../volumes/physical-stats'
 
 export const name = 'privhub-svc-storeinfo'
 /* privhub：路由注册（svc.route）与 requireUser / standby 闸门。
@@ -101,8 +103,14 @@ export interface ScanResult {
 
 export interface StatusResult {
   volumeId: string | null
-  /** 该卷条目数（文件，非目录）。 */
+  /** 该卷索引条目数（文件，非目录；不含未预对齐的 .pool 物理文件）。 */
   entries: number
+  /** 该卷 `.pool` 中的物理文件数与字节数（只读盘扫，蓝图 3C §6.9）。 */
+  poolFiles: number
+  poolBytes: number
+  /** 该卷物理文件总数与总字节数（索引条目 ∪ .pool 物理文件，按绝对路径去重）。 */
+  physicalFiles: number
+  physicalBytes: number
   /** physicalPath 快照与当前 resolvePhysical 不一致的条目数（快照漂移）。 */
   pathDrift: number
   /** 抽样密文数（≤200 条 isEncrypted，采样口径：设计稿 §三「不逐条入库」）。 */
@@ -294,9 +302,24 @@ export class StoreInfoService extends Service {
       if (!p) continue
       try { if (await this.ctx.storage.isEncrypted(p)) sampledEncrypted++ } catch { /* 读不了就算明文 */ }
     }
+    /* 蓝图 bp-3C §6.9：盘上有 .pool 物理文件时不得显示 0。只读盘扫，不改字节。 */
+    const vols = volumesOf(this.ctx)?.list?.() ?? []
+    const vol = volId ? vols.find((v) => v.id === volId) : null
+    const poolDir = join(vol ? vol.root : this.defaultRootOf(), '.pool')
+    const poolCounter = await physicalCountersOf([{ key: volId, poolDir }], [])
+    const poolStat = poolCounter(volId)
+    const physCounter = await physicalCountersOf(
+      [{ key: volId, poolDir }],
+      fi.all().filter((e) => !e.isDir && (e.volumeId ?? null) === volId),
+    )
+    const physStat = physCounter(volId)
     return {
       volumeId: volId,
       entries: files.length,
+      poolFiles: poolStat.files,
+      poolBytes: poolStat.bytes,
+      physicalFiles: physStat.files,
+      physicalBytes: physStat.bytes,
       pathDrift,
       driftRecent,
       sampledEncrypted,

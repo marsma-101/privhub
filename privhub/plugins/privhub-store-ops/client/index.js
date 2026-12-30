@@ -119,8 +119,8 @@ const StoreOpsPanel = {
       paKeyString: '',
       paKeyErr: '',
       paBusy: false,
-      paStatus: null,         // prealign-status
-      paPreview: null,        // 只读预览清单
+      paStatus: null,         // prealign-status（异步预览/执行实时进度）
+      paPreview: null,        // 只读预览清单（异步预览完成后从 status.preview 取回）
       paMsg: '',
       _scanTimer: null,
       _mvTimer: null,
@@ -171,6 +171,25 @@ const StoreOpsPanel = {
     },
     mvRunning() { return !!(this.mvStatus && this.mvStatus.running) },
     paRunning() { return !!(this.paStatus && this.paStatus.running) },
+    /* 蓝图 bp-3C §6.9：异步预览/执行实时呈现已扫数、进度%、预计耗时。 */
+    paPhaseText() {
+      const s = this.paStatus || {}
+      if (!s.running) return '空闲'
+      const eta = s.etaMs === null || s.etaMs === undefined ? '预计计算中' : '预计 ' + (s.etaMs < 1000 ? '<1' : Math.ceil(s.etaMs / 1000)) + ' 秒'
+      if (s.phase === 'preview') return '只读预览中 ' + (s.scanned || 0) + '/' + (s.scanTotal || 0) + '（' + eta + '）'
+      return (s.phase === 'apply' ? '改指向中 ' : '预对齐中 ') + (s.done || 0) + '/' + (s.total || 0) + '（' + eta + '）'
+    },
+    paEtaText() {
+      const s = this.paStatus || {}
+      if (s.etaMs === null || s.etaMs === undefined) return '预计计算中'
+      return s.etaMs < 1000 ? '预计剩余 <1 秒' : '预计剩余约 ' + Math.ceil(s.etaMs / 1000) + ' 秒'
+    },
+    paProgressPct() {
+      const s = this.paStatus || {}
+      if (!s.running) return 0
+      if (s.phase === 'preview') return s.scanTotal > 0 ? Math.min(100, Math.round((s.scanned / s.scanTotal) * 100)) : 0
+      return s.total > 0 ? Math.min(100, Math.round((s.done / s.total) * 100)) : 0
+    },
     mvPhase() {
       const s = this.mvStatus
       if (!s || !s.running) return ''
@@ -242,6 +261,14 @@ const StoreOpsPanel = {
     /* 用户在「迁移」里改了规则 → 回写同一份，保证「迁移前检查」报告与搬移一致。 */
     mvMigrationMode(v) {
       try { localStorage.setItem(KEEP_RULE_KEY, v === 'full' ? 'full' : 'incremental') } catch { /* 忽略 */ }
+    },
+    /* 切换「扫描卷」→ 立即回读该卷统计与清单，保持与「卷与水位」同源一致
+     * （此前只在 load() 挂载时取默认卷，切到「存储」后仍显示 0 个 0 B / 清单 0 条）。 */
+    async scanVolumeId() {
+      const r = await vget(this.statusUrl(this.scanVolumeId))
+      if (r.ok) this.scanStatus = r.data
+      await this.loadEntries(0)
+      if (this.scanRunning) this.pollScan()
     },
   },
   methods: {
@@ -632,6 +659,7 @@ const StoreOpsPanel = {
     async previewPrealign() {
       if (this.paBusy || this.paRunning) return
       this.paBusy = true; this.paMsg = ''
+      /* 蓝图 bp-3C §6.9：预览一律异步受理（202），禁止单请求同步扫完整卷超时。 */
       const r = await vsend('/privhub/api/storeops/prealign', {
         targetVolumeId: this.paApiTarget(),
         project: (this.paProject || '').trim() || undefined,
@@ -639,13 +667,17 @@ const StoreOpsPanel = {
         confirm: false,
       })
       this.paBusy = false
-      if (!r.ok) { this.paMsg = r.error || '预览失败'; soToast(this.paMsg, 'error'); return }
-      this.paPreview = r.data
-      this.paMsg = '只读预览完成：可桥接 ' + ((r.data.matches || []).length)
-        + '，歧义 ' + ((r.data.ambiguous || []).length)
-        + '，未匹配池文件 ' + ((r.data.unmatchedPool || []).length)
-        + '，未匹配老库条目 ' + ((r.data.unmatchedLegacy || []).length)
-      if (r.data.keyWarning) soToast(r.data.keyWarning, 'warn')
+      if (!r.ok || !r.data.started) { this.paMsg = (r.data && r.data.error) || r.error || '预览未启动'; soToast(this.paMsg, 'error'); return }
+      this.paStatus = {
+        running: true, phase: 'preview', jobId: r.data.jobId,
+        scanned: Number(r.data.scanned) || 0,
+        scanTotal: Number(r.data.scanTotal) || 0,
+        etaMs: Number.isFinite(r.data.etaMs) ? r.data.etaMs : null,
+        unmatchedPoolCount: 0, unmatchedLegacyCount: 0,
+        unmatchedPoolRecent: [], unmatchedLegacyRecent: [],
+      }
+      this.paMsg = r.data.duplicateSuppressed ? '已有预对齐任务在跑，已挂接原任务（不重复建任务）' : '只读预览已异步启动，正在逐文件只读扫盘…'
+      this.pollPrealign(r.data.jobId)
     },
     async startPrealign() {
       if (this.paBusy || this.paRunning) return
@@ -669,37 +701,61 @@ const StoreOpsPanel = {
       })
       this.paBusy = false
       if (!r.ok || !r.data.started) { soToast((r.data && r.data.error) || r.error || '预对齐未能启动', 'error'); return }
-      this.paMsg = '预对齐已开始（只改索引）；进度见下方'
+      this.paMsg = r.data.duplicateSuppressed ? '已有预对齐任务在跑，已挂接原任务（不重复建任务）' : '预对齐已开始（只改索引）；进度见下方'
       soToast('预对齐已开始')
-      this.pollPrealign()
+      this.pollPrealign(r.data.jobId)
     },
     async restorePrealign() {
       const r = await vget('/privhub/api/storeops/prealign-status')
       if (!r.ok) return
       this.paStatus = r.data
-      if (this.paStatus && this.paStatus.running) this.pollPrealign()
-      else this.paBusy = false
+      if (this.paStatus && this.paStatus.running) {
+        /* 蓝图 §8.1：刷新/切页回来恢复轮询，不显示「空闲」。 */
+        this.pollPrealign(this.paStatus.jobId)
+      } else {
+        this.paBusy = false
+        if (this.paStatus && this.paStatus.preview) this.paPreview = this.paStatus.preview
+      }
     },
-    pollPrealign() {
+    pollPrealign(jobId) {
       this.stopPrealignPoll()
+      const qs = jobId ? '?jobId=' + encodeURIComponent(jobId) : ''
       this._paTimer = setInterval(async () => {
-        const r = await vget('/privhub/api/storeops/prealign-status')
-        if (!r.ok) return
-        this.paStatus = r.data
-        if (!r.data.running) {
+        const r = await vget('/privhub/api/storeops/prealign-status' + qs)
+        if (!r.ok) {
+          /* 蓝图 8.1：会话过期走全局退登录；其它网络错误降频不空转雪崩。 */
+          if (String(r.error || '').indexOf('401') >= 0) {
+            this.stopPrealignPoll()
+            soToast('登录已过期，请重新登录', 'error')
+          }
+          return
+        }
+        const d = r.data || {}
+        this.paStatus = d
+        if (!d.running) {
           this.stopPrealignPoll()
           this.paBusy = false
-          const res = r.data.lastResult
-          if (res) {
+          if (d.preview) {
+            const p = d.preview
+            this.paPreview = p
+            this.paMsg = '只读预览完成（已扫 ' + (d.scanned || 0) + '/' + (d.scanTotal || 0) + '，' + this.paEtaText + '）：可桥接 '
+              + (p.matches || []).length
+              + '，歧义 ' + (p.ambiguous || []).length
+              + '，未匹配池文件 ' + (p.unmatchedPool || []).length
+              + '，未匹配老库条目 ' + (p.unmatchedLegacy || []).length
+            if (p.keyWarning) soToast(p.keyWarning, 'warn')
+          } else if (d.lastResult) {
+            const res = d.lastResult
             const text = '预对齐完成：桥接 ' + res.bridged + '，摘除重复索引 ' + res.droppedIndex
               + '，跳过 ' + res.skipped + '，失败 ' + res.failed
               + '；歧义 ' + res.ambiguous + '，未匹配（池 ' + res.unmatchedPool + ' / 老库 ' + res.unmatchedLegacy + '）'
             this.paMsg = text
             soToast(text, res.failed ? 'warn' : 'success')
-          } else if (r.data.lastError) soToast('预对齐异常：' + r.data.lastError, 'error')
-          this.previewPrealign()
+            /* 执行完毕刷新预览（同样走异步轮询）。 */
+            this.previewPrealign()
+          } else if (d.lastError) soToast('预对齐异常：' + d.lastError, 'error')
         }
-      }, 1000)
+      }, 150)
     },
     stopPrealignPoll() { if (this._paTimer) { clearInterval(this._paTimer); this._paTimer = null } },
     async cancelMove() {
@@ -832,13 +888,14 @@ const StoreOpsPanel = {
           <!-- ═══ 面板 A：扫描与建库 ═══ -->
           <div class="ad-section-card">
             <div class="ad-section-card-head">
-              <span class="ad-section-card-title">① 先扫一遍：看看这块盘上有哪些文件</span>
+              <span class="ad-section-card-title">① 扫描归库（常规建库登记）：看看这块盘上有哪些活动文件</span>
               <span class="ad-chip" :class="scanRunning ? 'on' : 'off'">{{ scanRunning ? '正在扫' : '空闲' }}</span>
             </div>
             <div class="ad-dim" style="line-height:1.6;margin-bottom:10px">
-              只登记、不搬动任何文件。扫完下面就能看到文件清单。
+              只登记、不搬动任何文件；<strong>按设计排除 <code>.pool</code> 与 <code>.trash</code> 内部目录</strong>。扫完下面就能看到活动文件清单。
+              <strong>如果文件已经手工搬进目标卷的 <code>.pool</code>、索引对应关系丢了，请用下方「③ 目标盘预对齐」，点这里扫不到它们。</strong>
               <details class="so-details" style="display:inline"><summary class="so-inline-sum">这是什么</summary>
-                <div style="line-height:1.7;margin-top:6px">系统会把盘上实际存在的文件数一遍、记进花名册；文件本身一个字节都不动。技术细节：这一步只写索引，不搬文件字节。</div>
+                <div style="line-height:1.7;margin-top:6px">系统会把盘上活动文件数一遍、记进花名册；文件本身一个字节都不动。技术细节：这一步只写索引、排除 <code>.pool</code>，不搬文件字节；<code>.pool</code> 认领走 ③ 目标盘预对齐。</div>
               </details>
             </div>
 
@@ -887,6 +944,12 @@ const StoreOpsPanel = {
                 </div>
               </div>
               <div class="ad-dim" style="margin-top:6px">上次扫描：{{ fmtTime(scanStatus.run && scanStatus.run.lastFinishedAt) }}</div>
+              <div class="ad-hint-block" style="margin-top:6px;line-height:1.7" data-role="physical-stat">
+                该卷盘上物理文件 <strong>{{ scanStatus.physicalFiles || 0 }}</strong> 个 · {{ soSize(scanStatus.physicalBytes || 0) }}
+                （其中 <code>.pool</code> 物理文件 <strong>{{ scanStatus.poolFiles || 0 }}</strong> 个 · {{ soSize(scanStatus.poolBytes || 0) }}；
+                索引条目 {{ scanStatus.entries || 0 }} 条）。
+                盘上有 <code>.pool</code> 文件但索引为 0 时，请到下方「③ 目标盘预对齐」认领，只改索引不删字节。
+              </div>
               <!-- 路径漂移 → 人话短标签 + ? 图标；N=0 明示都正常；数字可点开逐条。 -->
               <div class="so-drift" style="margin-top:8px">
                 <span v-if="scanStatus.pathDrift > 0" class="ad-chip off">
@@ -1231,11 +1294,12 @@ const StoreOpsPanel = {
       <!-- ═══ 面板 C：目标盘预对齐（蓝图 3-C §6.9） ═══ -->
       <div class="ad-section-card" data-role="prealign-panel">
         <div class="ad-section-card-head">
-          <span class="ad-section-card-title">③ 目标盘预对齐：文件已手搬进 .pool、索引对应关系丢了</span>
-          <span class="ad-chip" :class="paRunning ? 'on' : 'off'">{{ paRunning ? '预对齐中 ' + (paStatus.done || 0) + '/' + (paStatus.total || 0) : '空闲' }}</span>
+          <span class="ad-section-card-title">③ 目标盘预对齐（独立只读盘扫）：认领手工搬入 .pool 的文件</span>
+          <span class="ad-chip" :class="paRunning ? 'on' : 'off'">{{ paPhaseText }}</span>
         </div>
         <div class="ad-dim" style="line-height:1.6;margin-bottom:10px">
-          先出只读预览清单，核对后确认才动手。只按「明文哈希 + 扩展名 + 一对一」把老库条目改指向目标卷（卷根或 .pool），
+          专治「文件已手工搬进目标卷 <code>.pool</code>、索引对应关系丢了」：先出只读预览清单，核对后确认才动手。
+          与上方「① 扫描归库（排除 <code>.pool</code>）」是两条不同入口；这里只按「明文 sha256 + 扩展名 + 一对一」把老库条目改指向目标卷（卷根或 <code>.pool</code>），
           <strong>只改索引、不删任何字节</strong>；个人空间不参与，歧义与未匹配项只列清单不自动处理。
         </div>
         <div class="ad-field">
@@ -1263,6 +1327,26 @@ const StoreOpsPanel = {
         <div class="ad-actions">
           <button class="ad-btn ad-btn-sm" :disabled="paBusy || paRunning" @click="previewPrealign" data-role="prealign-preview">出只读预览清单</button>
           <button class="ad-btn ad-btn-primary ad-btn-sm" :disabled="paBusy || paRunning || !paPreview || !(paPreview.matches || []).length" @click="startPrealign" data-role="prealign-apply">确认后改指向</button>
+        </div>
+        <div v-if="paRunning" class="ad-hint-block" style="margin-top:8px;line-height:1.7" data-role="prealign-progress">
+          只读盘扫/改指向进行中：{{ paPhaseText }} · {{ paProgressPct }}%
+          <div style="margin-top:4px">
+            已扫 <strong>{{ paStatus.phase === 'apply' ? (paStatus.done || 0) : (paStatus.scanned || 0) }}</strong> /
+            <strong>{{ paStatus.phase === 'apply' ? (paStatus.total || 0) : (paStatus.scanTotal || 0) }}</strong>
+            个文件 · {{ paEtaText }}
+          </div>
+          <div class="ad-progress-bar" style="height:6px;border-radius:3px;overflow:hidden;margin-top:6px">
+            <div style="height:100%;background:var(--ad-primary, var(--admin-primary));" :style="{ width: paProgressPct + '%' }"></div>
+          </div>
+          <div v-if="paStatus && (paStatus.unmatchedPoolCount || paStatus.unmatchedLegacyCount)" style="margin-top:4px">
+            实时未匹配：池文件 {{ paStatus.unmatchedPoolCount || 0 }} · 老库条目 {{ paStatus.unmatchedLegacyCount || 0 }}
+          </div>
+          <details v-if="paStatus && (paStatus.unmatchedPoolRecent || []).length" class="so-details" style="margin-top:4px">
+            <summary>实时未匹配清单（池文件前 {{ (paStatus.unmatchedPoolRecent || []).length }} 条）</summary>
+            <div v-for="(u, i) in (paStatus.unmatchedPoolRecent || []).slice(0, 20)" :key="'rp' + i" class="so-fail">
+              <code>{{ u.physicalPath }}</code> · {{ u.reason || '待核对' }}
+            </div>
+          </details>
         </div>
         <div v-if="paMsg" class="ad-hint-block" style="margin-top:8px;line-height:1.7">{{ paMsg }}</div>
         <div v-if="paStatus && paStatus.lastResult" class="ad-dim" style="margin-top:6px;line-height:1.7">

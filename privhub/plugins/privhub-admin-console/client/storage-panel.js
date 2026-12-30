@@ -120,7 +120,15 @@ export const StoragePanel = {
     }
   },
   computed: {
-    volumes() { return (this.data && this.data.volumes) || [] },
+    /* 蓝图 bp-fe.md §二「默认卷视觉与入口边界」：默认卷**置顶**，配合 ★ / 高亮边框 /
+     * 「默认写入」chip 持久标记；设置默认后根据 data.defaultVolumeId 立即移动，不靠 toast。 */
+    volumes() {
+      const list = (this.data && this.data.volumes) || []
+      const defId = this.data && this.data.defaultVolumeId
+      if (!defId) return list
+      return list.slice().sort((a, b) =>
+        (a.id === defId ? 0 : 1) - (b.id === defId ? 0 : 1))
+    },
     /** 全部卷的文件数与字节数合计（顶部摘要用）。 */
     totalFiles() {
       return this.volumes.reduce((a, v) => a + (Number(v.files) || 0), 0)
@@ -505,12 +513,15 @@ export const StoragePanel = {
               </div>
             </div>
 
-            <div v-for="v in volumes" :key="v.id" class="st-vol">
+            <div v-for="v in volumes" :key="v.id" class="st-vol"
+              :class="{ 'st-vol-default': data && data.defaultVolumeId === v.id }">
               <div class="st-vol-head">
+                <span v-if="data && data.defaultVolumeId === v.id" class="st-vol-star"
+                  title="当前默认写入卷（持久标记，刷新后仍显示）">★</span>
                 <span class="st-vol-ic">{{ roleIcon(v.role) }}</span>
                 <strong class="st-vol-name">{{ v.label }}</strong>
                 <span class="ad-chip" v-if="v.isSystemRoot" title="系统自动识别的文件库根">主库</span>
-                <span class="ad-chip" v-if="data && data.defaultVolumeId === v.id">默认写入</span>
+                <span class="ad-chip on st-chip-default" v-if="data && data.defaultVolumeId === v.id">默认写入</span>
                 <span class="ad-chip" v-if="!v.enabled">已停用</span>
                 <span class="ad-chip" v-if="!v.stat || !v.stat.online">离线</span>
                 <span class="ad-chip" v-else-if="!v.writable">不可写</span>
@@ -756,6 +767,16 @@ export const STORAGE_PANEL_CSS = `
   padding: 14px 0; border-bottom: 1px solid var(--admin-border);
 }
 .st-vol:last-child { border-bottom: none; }
+/* 蓝图 bp-fe.md §二：当前默认写入卷 ★ + 高亮边框 + 置顶，持久醒目、刷新不丢。 */
+.st-vol-default {
+  border: 2px solid var(--admin-primary);
+  border-radius: var(--admin-radius);
+  padding: 12px 12px;
+  margin: 6px 0;
+  background: var(--admin-primary-soft);
+}
+.st-vol-star { color: var(--admin-warn); font-size: 17px; line-height: 1; }
+.st-chip-default { font-weight: 700; letter-spacing: .02em; }
 .st-vol-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .st-vol-ic { font-size: 14px; }
 .st-vol-name { font-size: 13.5px; }

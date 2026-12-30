@@ -255,7 +255,9 @@ async function main() {
       // issue#14（2026-12-22）：目标盘预对齐（蓝图 3-C §6.9）红绿行为 + 3206 隔离实例 HTTP 端到端。
       'issue14-prealign.mjs',
       // issue#13/#14 打回修复（2026-12-23）：3 处 jobClose 告警后的前端回显/老密钥形态与 8.3 短路径扫描（3207）。
-      'issue13-14-revise.mjs']) {
+      'issue13-14-revise.mjs',
+      // issue#16（2026-12-29）：.pool 物理统计 + 预对齐全异步轮询 + 默认卷与入口边界（隔离实例 3210）。
+      'issue16-pool-stats.mjs']) {
     /* 2026-11-27：migrator-verify.mjs 随物理迁移器卸载已删除；缺文件时跳过并标注，
      * 不再让 MODULE_NOT_FOUND 打断整批回归（既有测试文件仍在则照常跑）。 */
     if (!existsSync(join(HERE, script))) {
@@ -302,7 +304,7 @@ async function main() {
      *   · doctor-path-stable-layer.mjs  —— import svc-fileindex/src/nginx-types.ts
      *   · storeinfo-verify.mjs           —— import svc-storage/index.ts 与 svc-fileindex/index.ts
      *   · storeops-verify.mjs            —— import storeops/index.ts 与 fileindex/core.ts */
-    const needsTsx = /(rag-resilience|file-exts|office-doc|model-parsing|link-parsing|dup-upload|storage-migration|json-corruption|media-preview|overview-aggregate|roles|volumes-layer|migration-tools|doctor-repair-disabled|legacy-crossroot-fallback|doctor-path-stable-layer|storeinfo-verify|storeops-verify|issue13-close-drain|issue14-prealign)\.mjs$/.test(script)
+    const needsTsx = /(rag-resilience|file-exts|office-doc|model-parsing|link-parsing|dup-upload|storage-migration|json-corruption|media-preview|overview-aggregate|roles|volumes-layer|migration-tools|doctor-repair-disabled|legacy-crossroot-fallback|doctor-path-stable-layer|storeinfo-verify|storeops-verify|issue13-close-drain|issue14-prealign|issue16-pool-stats)\.mjs$/.test(script)
     const args = needsTsx ? ['--import', 'tsx/esm', script] : [script]
     const p = spawn(process.execPath, args, { cwd: ROOT, stdio: 'inherit' })
     p.on('exit', (code) => resolve(code === 0))
