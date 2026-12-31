@@ -174,15 +174,26 @@ async function git(cwd: string, args: string[]): Promise<string> {
  * 管理员会误以为「备份在正常工作」。这里探测结果供启动告警与前端状态展示。
  */
 let gitAvailable: boolean | null = null
+/** issue#18：git 探测原因与探测时刻（进程级缓存，供 /gitbackup/status 排障「为什么从未成功备份」）。 */
+let gitProbeError = ''
+let gitProbeAt = 0
 async function probeGit(): Promise<boolean> {
   if (gitAvailable !== null) return gitAvailable
+  gitProbeAt = Date.now()
   try {
     await execFileP('git', ['--version'], { timeout: 5000, windowsHide: true })
     gitAvailable = true
-  } catch {
+    gitProbeError = ''
+  } catch (e) {
     gitAvailable = false
+    gitProbeError = e instanceof Error ? e.message : String(e)
   }
   return gitAvailable
+}
+/** issue#18：只读探测快照（不额外触发探测，沿用进程级缓存口径）。 */
+async function probeGitInfo(): Promise<{ available: boolean; reason: string; probedAt: number }> {
+  const available = await probeGit()
+  return { available, reason: gitProbeError, probedAt: gitProbeAt }
 }
 
 /** 初始化仓库 + 首次全量镜像 */
@@ -391,6 +402,11 @@ function publishRestored(ctx: Context, project: string, point: string): void {
 export class BackupService {
   constructor(private readonly ctx: Context) {}
 
+  /** issue#17：编排层开总记录前的引擎就绪探测（git 可用才允许建 backup:run 任务）。 */
+  async ready(): Promise<boolean> {
+    return probeGit()
+  }
+
   /** backup.snapshot(project)：Git commit + 版本快照元数据入库。project 可省略（全库快照）。 */
   async snapshot(project: string, message = 'auto: 文件变更备份', source: 'auto' | 'manual' = 'auto'): Promise<SnapshotMeta | null> {
     if (!(await probeGit())) return null
@@ -499,8 +515,9 @@ export function apply(ctx: Context): void {
     void (async () => {
       const has = await probeGit()
       if (!has) {
-        const msg = '[gitbackup] 未检测到 git，自动备份已【停用】。'
-          + '请安装 git 并确保其在 PATH 中，或改用其它备份方式。'
+        const msg = '[gitbackup] 未检测到 git，自动备份已【停用】；探测原因：'
+          + (gitProbeError || 'git --version 失败')
+          + '。请安装 git 并确保其在 PATH 中，或改用其它备份方式。'
         try { ctx.logger?.error?.(msg) } catch { /* logger 不可用 */ }
         console.error(msg)
         return
@@ -703,16 +720,24 @@ export function apply(ctx: Context): void {
   svc.route('/privhub/api/gitbackup/status', async (req, res) => {
     const u = svc.requireUser(req, res)
     if (!u) return
-    const has = await probeGit()
+    const probe = await probeGitInfo()
     const info = await scheduler.info()
     json(res, 200, {
       ok: true,
-      gitAvailable: has,
-      autoBackup: has && info.running,
+      gitAvailable: probe.available,
+      /** issue#18：进程级 git 缓存的探测原因与时刻（生产排障用），以及调度失败/暂停状态。 */
+      gitProbeReason: probe.reason,
+      gitProbeAt: probe.probedAt,
+      consecutiveFailures: info.consecutiveFailures,
+      paused: info.paused,
+      pausedUntil: info.pausedUntil,
+      lastFailureAt: info.lastFailureAt,
+      lastError: info.lastError,
+      autoBackup: probe.available && info.running,
       scope: { files: DATA_FILES, system: SYSTEM_BACKUP_FILES },
       libraryMissing: !existsSync(DATA_FILES),
       maintenance: { ...maintenance },
-      note: has ? undefined : '未检测到 git，自动备份未运行',
+      note: probe.available ? undefined : '未检测到 git，自动备份未运行' + (probe.reason ? '：' + probe.reason : ''),
     })
   }, 'gitbackup-status')
 

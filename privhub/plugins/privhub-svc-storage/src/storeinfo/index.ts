@@ -94,11 +94,22 @@ export interface ScanOpts {
   signal?: { aborted: boolean }
 }
 
+/** issue#19：扫描逐文件明细（常规扫描只看非隐藏目录；.pool 走预对齐）。 */
+export interface ScanFileDetail {
+  project: string
+  virtualPath: string
+  physicalPath: string
+  kind: 'created' | 'updated'
+  sha256: string
+}
+
 export interface ScanResult {
   scanned: number
   created: number
   updated: number
   failed: BatchResult['failed']
+  /** issue#19：逐文件「扫到」明细（最多 500 条，避免大卷内存膨胀）；附加字段，原口径不变。 */
+  files?: ScanFileDetail[]
 }
 
 export interface StatusResult {
@@ -211,10 +222,15 @@ export class StoreInfoService extends Service {
     /* S4/I2：密文真值探测（isEncrypted/plainSize）。plainSizeOf 每文件先于 onEntry 调用，
      * 把真值记入 map，onEntry 落库时消费——禁止写死 isEncrypted=false。 */
     const shapeByPath = new Map<string, { encrypted: boolean; plainSize: number }>()
+    /* issue#19：逐文件明细（上限 500，仅展示用；不改变 scanned/created/updated 口径）。 */
+    const files: ScanFileDetail[] = []
     const res = await fi.scanRoot({
       root,
       source: 'scan',
       skipDirs: SKIP_DIRS,
+      /* issue#19：常规扫描新录入/更新条目顺带算 sha256（fileindex 已有选项，此前全仓 0 处传 true）。
+       * 不做全库事后补算、不碰 fileindex 默认行为；加密文件此处算的是磁盘密文哈希（见交付报告）。 */
+      computeSha: true,
       signal: opts.signal,
       onProgress: opts.onProgress,
       /* 密文自动换算明文长度（plainSizeOf 口径，与 scanLegacyRoot 同一套）。 */
@@ -238,7 +254,22 @@ export class StoreInfoService extends Service {
         }
       },
       /* 每条登记/更新后补 v2 新列。 */
-      onEntry: (absPath: string, entry: FileEntry): void => {
+      onEntry: (absPath: string, entry: FileEntry, kind?: 'created' | 'updated'): void => {
+        /* issue#19：fileindex.scanRoot 只写老列 sha256；同步镜像到新列 contentHash，
+         * 否则 /index/hash/build 见 sha256 即跳过，分片里永远没有 contentHash。 */
+        const sha = String(entry.sha256 || entry.contentHash || '').trim().toLowerCase()
+        if (/^[0-9a-f]{64}$/.test(sha)) {
+          entry.sha256 = sha
+          entry.contentHash = sha
+        }
+        /* issue#19：逐文件明细（sha256 有无一眼可见，供扫描面板展开核对）。 */
+        if (files.length < 500) files.push({
+          project: entry.project,
+          virtualPath: entry.virtualPath,
+          physicalPath: absPath,
+          kind: kind === 'updated' ? 'updated' : 'created',
+          sha256: sha,
+        })
         /* physicalPath 快照：绝对路径，本功能/后续搬移展示「实际位置」用。 */
         entry.physicalPath = absPath
         /* S4：真值探测结果落库（encrypted 是附加字段，不删旧字段）。 */
@@ -261,7 +292,7 @@ export class StoreInfoService extends Service {
         else entry.volumeId = undefined
       },
     })
-    return res
+    return { ...res, files }
   }
 
   /** 该卷的状态统计：条目数 / 快照漂移数 / 抽样密文数。 */
@@ -368,6 +399,9 @@ export function registerRoutes(ctx: Context, svc: StoreInfoService, hooks: Store
   let lastError = ''
   let lastResult: ScanResult | null = null
   let lastVolumeId: string | null = null
+  /** issue#19：按卷累加扫描结果（key = volumeId ?? ''），切卷不再覆盖旧卷结果。
+   *  lastResult/lastVolumeId/result 原字段一字不变，仅追加 resultsByVolume 附加字段。 */
+  const resultsByVolume = new Map<string, ScanResult & { volumeId: string | null; finishedAt: number }>()
   /** 上次扫描结束时刻（前端「上次扫描：今天 HH:MM」用；此前界面恒传 0 显示「—」）。 */
   let lastFinishedAt = 0
   /* ①常规扫描归库实时进度（bp-fe §3.13.1 四：不只回 running 布尔值）。 */
@@ -402,6 +436,7 @@ export function registerRoutes(ctx: Context, svc: StoreInfoService, hooks: Store
     lastResult,
     lastVolumeId,
     lastFinishedAt,
+    resultsByVolume: Object.fromEntries(resultsByVolume),
     phase: scanPhase,
     scanned: scanScanned,
     scanTotal,
@@ -456,7 +491,7 @@ export function registerRoutes(ctx: Context, svc: StoreInfoService, hooks: Store
     running = true
     busy = (async () => {
       try {
-        lastResult = await svc.scanVolume(volumeId, {
+        const res = await svc.scanVolume(volumeId, {
           signal: { get aborted() { return cancelRequested } },
           onProgress: (done, total, current) => {
             scanScanned = done
@@ -466,6 +501,9 @@ export function registerRoutes(ctx: Context, svc: StoreInfoService, hooks: Store
             scanEtaMs = done > 0 && scanTotal > done ? Math.round((elapsed / done) * (scanTotal - done)) : 0
           },
         })
+        lastResult = res
+        /* issue#19：按卷累加（同卷重扫覆盖该卷，不覆盖其它卷）。 */
+        resultsByVolume.set(volumeId ?? '', { ...res, volumeId, finishedAt: Date.now() })
         scanScanned = lastResult.scanned
         scanCurrentPath = ''
         scanEtaMs = 0
@@ -548,6 +586,8 @@ export function registerRoutes(ctx: Context, svc: StoreInfoService, hooks: Store
         personal: e.personal === true,
         access: e.access ?? { visibility: 'project' },
         encrypted,
+        /* issue#19：回传内容指纹（与 storeinfo/duplicates 同源：contentHash ?? sha256；无则空串）。 */
+        sha256: String(e.contentHash ?? e.sha256 ?? ''),
       })
     }
     json(res, 200, { ok: true, total: all.length, offset, limit, entries })

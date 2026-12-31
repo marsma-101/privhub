@@ -58,6 +58,45 @@ const CONTROL_FAST_MS = 15_000
 /** 6.3（issue#13）· 蓝图 §6.3：running 任务 openedAt 超此值视为僵尸，不计入排空阻塞。
  *  与 G13 /status/drain 同源同值；正常任务 drain 行为零变化。 */
 const STALE_JOB_MS = 24 * 3600 * 1000
+/* issue#17（蓝图 bp-3D §6.3）：与 G13 /status/drain 同源的 0 原子空壳口径。
+ * backup:run 超 5 分钟仍 0 原子 ⇒ 视为进程中断留下的空壳，不计排空阻塞。 */
+const EMPTY_SHELL_GRACE_MS = 5 * 60 * 1000
+const isEmptyBackupShell = (p: { status: string; total: number; atoms?: unknown[]; openedAt?: number } | null, now: number): boolean =>
+  !!p && p.status === 'running' && p.total === 0 && (!p.atoms || p.atoms.length === 0)
+  && now - Number(p.openedAt ?? 0) > EMPTY_SHELL_GRACE_MS
+type EmptyShell = { jobId: string; action: string; target: string; openedAt: number }
+/** issue#17：把新鲜任务拆成「真阻塞」与「0 原子空壳」；progress 读不到时保守计入阻塞。 */
+async function splitEmptyBackupShells(
+  ledger: LedgerLike,
+  fresh: Array<{ jobId: string; openedAt: number; actor: string; action: string; target?: string }>,
+  now: number,
+): Promise<{ blocking: typeof fresh; emptyShells: EmptyShell[] }> {
+  const progressList = await Promise.all(fresh.map(async (x) => {
+    try { return ledger.progress ? await ledger.progress(x.jobId) : null } catch { return null }
+  }))
+  const empty = fresh.filter((x, i) => x.action === 'backup:run' && isEmptyBackupShell(progressList[i], now))
+  const emptyIds = new Set(empty.map((x) => x.jobId))
+  return {
+    blocking: fresh.filter((x) => !emptyIds.has(x.jobId)),
+    emptyShells: empty.slice(0, 10).map((x) => ({
+      jobId: String(x.jobId || ''), action: String(x.action || ''),
+      target: typeof x.target === 'string' ? x.target : '', openedAt: Number(x.openedAt) || 0,
+    })),
+  }
+}
+/** issue#17 / issue#18 小白 REVISE：与 status-board /status/drain 同源的大白话提示，
+ *  不甩裸接口路径、不出现「无未完成任务」与「1 未完成任务」卡片自相矛盾。 */
+function drainHintText(pending: number, staleCount: number, emptyCount: number): string {
+  if (pending === 0 && staleCount === 0) {
+    return emptyCount
+      ? `当前没有挡住切换的任务，可以继续蓝绿切换；账本里还有 ${emptyCount} 个 0 原子空跑任务（超过 5 分钟，没有任何可续跑步骤），管理员在状态看板点「人工收口空跑」即可收口。`
+      : '无未完成任务，可继续蓝绿切换'
+  }
+  if (pending > 0) {
+    return `仍有 ${pending} 个未完成任务挡住切换${staleCount ? `，另有 ${staleCount} 个超时僵尸任务` : ''}，请等待完成或逐任务重试后再切换`
+  }
+  return `没有挡住切换的任务，但有 ${staleCount} 个超时僵尸任务（超过 24 小时）占用账本；管理员在状态看板点「人工收口僵尸」即可收口`
+}
 /** 观察窗口默认 10 分钟（运维篇三 §三⑤）；watchdog 由稳定层 control.mjs 持有，
  *  这里只把时长下传给前端显示倒计时。 */
 const OBSERVE_WINDOW_MS = 10 * 60 * 1000
@@ -106,6 +145,7 @@ interface LedgerLike {
   jobAtom(jobId: string, atom: { action: string; target?: string; detail?: string; status?: 'ok' | 'fail'; error?: string }): Promise<unknown>
   jobClose(jobId: string, st: { status: 'done' | 'failed' | 'cancelled'; error?: string }): Promise<unknown>
   listIncomplete(): Promise<Array<{ jobId: string; openedAt: number; actor: string; action: string; target?: string }>>
+  progress?(jobId: string): Promise<{ status: string; total: number; atoms?: unknown[]; openedAt?: number } | null>
 }
 
 /** 与 G13 status-board 同款口径：ctx.reflect.get('ledger', false) 探测，拿不到返回 null。 */
@@ -422,17 +462,19 @@ export function apply(ctx: Context): void {
     drained: boolean; pending: number; source: string; hint: string;
     tasks: Array<{ jobId: string; action: string; target: string; openedAt: number }>;
     stale: number; staleTasks: Array<{ jobId: string; action: string; target: string; openedAt: number }>;
+    emptyShells: EmptyShell[];
   }> => {
     if (!ledger) {
       // 账本未装载：保守不放行（宁可拒绝切换，也不在未知未完成数下切槽）
-      return { drained: false, pending: -1, source: 'ledger-unavailable', hint: 'I4 账本未装载，无法确认排空状态，已阻止切换', tasks: [], stale: 0, staleTasks: [] }
+      return { drained: false, pending: -1, source: 'ledger-unavailable', hint: 'I4 账本未装载，无法确认排空状态，已阻止切换', tasks: [], stale: 0, staleTasks: [], emptyShells: [] }
     }
     await reconcileProvenFailedJobs()
     const list = await ledger.listIncomplete()
     const now = Date.now()
     const fresh = list.filter((x) => now - Number(x.openedAt) <= STALE_JOB_MS)
     const staleList = list.filter((x) => now - Number(x.openedAt) > STALE_JOB_MS)
-    const pending = fresh.length
+    const { blocking, emptyShells } = await splitEmptyBackupShells(ledger, fresh, now) // issue#17
+    const pending = blocking.length
     /* 明细截断到 10 条 + 前端展示 pending 总数：既说清卡在哪，又不让接口无限膨胀。 */
     const tasks = list.slice(0, 10).map((x) => ({
       jobId: String(x.jobId || ''),
@@ -452,12 +494,9 @@ export function apply(ctx: Context): void {
       tasks, // 保留在原窗口内（update-source.mjs §⑭ 源码断言读 1600 字符窗）
       stale: staleList.length,
       staleTasks,
+      emptyShells,
       source: 'i4:listIncomplete',
-      hint: pending === 0 && staleList.length === 0
-        ? '无未完成任务，可继续蓝绿切换'
-        : pending > 0
-          ? `仍有 ${pending} 个未完成任务${staleList.length ? `，另有 ${staleList.length} 个超时僵尸任务` : ''}，请等待完成或逐任务重试后再切换`
-          : `无活跃未完成任务，但有 ${staleList.length} 个超时僵尸任务（>24h），建议管理员在状态看板手动收口后再切换`,
+      hint: drainHintText(pending, staleList.length, emptyShells.length),
     }
   }
 

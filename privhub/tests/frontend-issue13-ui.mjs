@@ -171,6 +171,16 @@ const FIXTURES = {
     ] },
     health: { ok: true, healthy: true, jobs: { incomplete: 1 } },
   },
+  /* issue#17：纯 0 原子空壳（drained=true、emptyShells=1） */
+  emptyShell: {
+    drain: { ok: true, drained: true, pending: 0, stale: 0, emptyShellCount: 1, emptyShellGraceMs: 5 * 60 * 1000,
+      staleJobs: [], emptyShells: [{ jobId: 'J-ISSUE17-SHELL', action: 'backup:run', target: '*', ageMinutes: 20 }],
+      thresholdsMs: DAY, hint: '无未完成任务，可继续蓝绿切换；另有 1 个 0 原子空跑任务（>5 分钟）不阻塞切换，管理员可手动收口（POST /privhub/api/status/close）' },
+    jobs: { ok: true, total: 1, note: '', jobs: [
+      { jobId: 'J-ISSUE17-SHELL', status: 'running', action: 'backup:run', target: '*', openedAt: now - 20 * 60 * 1000, ok: 0, total: 0 },
+    ] },
+    health: { ok: true, healthy: true, jobs: { incomplete: 1 } },
+  },
 }
 let CUR = FIXTURES.healthy
 const apiCalls = []
@@ -319,6 +329,31 @@ await refresh()
   ok(!closeBtn, '纯僵尸场景：project_admin 看不到收口按钮（与后端 adminOnly 同门槛）')
 }
 PrivHubStub.AUTH.user.role = 'sys_admin'
+
+console.log('\n══ 场景 E：issue#17 纯 0 原子空壳（drained=true、emptyShells=1）══')
+CUR = FIXTURES.emptyShell
+await refresh()
+{
+  const drainCard = collectByClass(host, 'ad-status-card').find((c) => textOf(c).includes('蓝绿切换排空'))
+  ok(!!drainCard && textOf(drainCard).includes('可切换'), '空壳场景：排空卡片显示「可切换」（空壳不阻塞切换）')
+  const hint = findByClass(host, 'ad-status-hint')
+  ok(!!hint && /0 原子空跑任务/.test(textOf(hint)), '空壳场景：drained=true 仍显示空壳提示与收口出口（实测 ' + (hint ? textOf(hint) : '无') + '）')
+  const badge = collectByClass(host, 'ad-status-badge')[0]
+  ok(!!badge && textOf(badge).includes('空跑/待收口'), '空壳场景：任务徽标为「空跑/待收口」（实测 ' + (badge ? textOf(badge).trim() : '无') + '）')
+  const closeBtn = collectByTag(host, 'BUTTON').find((b) => textOf(b).includes('人工收口空跑'))
+  ok(!!closeBtn, '空壳场景：sys_admin 看到「人工收口空跑」出口按钮')
+  const beforeClose = closeCalls.length
+  if (closeBtn) closeBtn.dispatch('click')
+  for (let i = 0; i < 12; i++) await flush()
+  const lastClose = closeCalls[closeCalls.length - 1]
+  ok(closeCalls.length === beforeClose + 1 && !!lastClose && /"job_id":"J-ISSUE17-SHELL"/.test(String(lastClose.opts?.body || '')),
+    '空壳场景：点收口按钮真实发出 /status/close 且带正确 job_id')
+  PrivHubStub.AUTH.user.role = 'project_admin'
+  await refresh()
+  const nonAdminBtn = collectByTag(host, 'BUTTON').find((b) => textOf(b).includes('人工收口空跑'))
+  ok(!nonAdminBtn, '空壳场景：非超管看不到空壳收口按钮（鉴权门禁不回退）')
+  PrivHubStub.AUTH.user.role = 'sys_admin'
+}
 
 console.log(`\n${'='.repeat(64)}`)
 console.log(`  issue#13 前端界面回归：${pass} 通过 / ${fail} 失败`)

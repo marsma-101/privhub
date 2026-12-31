@@ -121,7 +121,11 @@ const OverviewPanel = {
     reloadToken: { type: Number, default: 0 },
   },
   data() {
-    return { loading: true, error: '', cards: [], recent: [], showStart: false }
+    return {
+      loading: true, error: '', cards: [], recent: [], showStart: false,
+      /** issue#18 小白 REVISE：概览页也能看到自动备份暂停与失败任务，不冒充「正常」。 */
+      backupWarning: '',
+    }
   },
   methods: {
     open(key) { openAdminRoute(key) },
@@ -132,10 +136,30 @@ const OverviewPanel = {
       this.showStart = false
       try { localStorage.setItem('privhub_admin_start_dismissed', '1') } catch { /* 忽略 */ }
     },
-    /** 从缓存恢复渲染（切页 30 秒内回来不重拉）。 */
+    /** issue#18 小白二轮 REVISE：把提醒条与卡片一起放进 30s 内存缓存并随缓存恢复，
+     *  这样从「自动备份」点回「管理概览」（命中缓存、0 次新请求）也不会丢提醒条；
+     *  ↻/F5 强制刷新时重新取后端真实状态并更新缓存。 */
+    backupWarningOf(backup, statusJobs) {
+      const bs = backup.ok ? backup.data : null
+      const failedCount = statusJobs.ok && Array.isArray(statusJobs.data.failedJobs) ? statusJobs.data.failedJobs.length : 0
+      const failReason = bs && String(bs.lastError || bs.gitProbeReason || '').trim()
+      if (bs && bs.paused) {
+        return '自动备份已暂停（连续失败 ' + (Number(bs.consecutiveFailures) || 0) + ' 次，先停 6 小时，到点自动重试，成功后自动清零）'
+          + (failReason ? '；失败原因：' + failReason : '')
+          + (failedCount ? '；另有 ' + failedCount + ' 条失败任务，可在「状态看板」查看原因。' : '，可在「状态看板」查看详情。')
+      }
+      if (failedCount > 0 || failReason) {
+        return '自动备份有 ' + failedCount + ' 条失败记录'
+          + (failReason ? '（最近原因：' + failReason + '）' : '')
+          + '，可在「状态看板」查看失败原因与告警；成功后计数会自动清零。'
+      }
+      return ''
+    },
+    /** 从缓存恢复渲染（切页 30 秒内回来不重拉；提醒条同步恢复，不靠刷新才回来）。 */
     renderCached() {
       this.cards = ovCache.cards
       this.recent = ovCache.recent
+      this.backupWarning = ovCache.backupWarning || ''
       this.loading = false
       this.error = ''
     },
@@ -149,7 +173,7 @@ const OverviewPanel = {
        *   audit?limit=5 → 最近活动（每条约 120B）
        *   volumes/list  → 运维卡的卷数 / 文件数
        * projects / acl / trash 本身就小（<300B），原样取。 */
-      const [users, projects, rules, auditStats, trash, volumes, recent] = await Promise.all([
+      const [users, projects, rules, auditStats, trash, volumes, recent, backup, statusJobs] = await Promise.all([
         get('/privhub/api/admin/users?limit=1'),
         get('/privhub/api/projects'),
         get('/privhub/api/acl/rules'),
@@ -157,7 +181,10 @@ const OverviewPanel = {
         get('/privhub/api/trash-list'),
         get('/privhub/api/volumes/list'),
         get('/privhub/api/audit?limit=5'),
+        get('/privhub/api/gitbackup/status'),
+        get('/privhub/api/status/jobs?limit=20'),
       ])
+      this.backupWarning = this.backupWarningOf(backup, statusJobs)
       const num = (r, pick) => {
         if (!r.ok) return null
         const v = pick(r.data)
@@ -210,7 +237,7 @@ const OverviewPanel = {
       const allFail = [users, projects, rules, auditStats, trash, volumes].every((r) => !r.ok)
       this.error = allFail ? '管理数据读取失败：可能未登录、权限不足或接口不可用' : ''
       this.loading = false
-      if (!allFail) ovCache = { at: Date.now(), cards: this.cards, recent: this.recent }
+      if (!allFail) ovCache = { at: Date.now(), cards: this.cards, recent: this.recent, backupWarning: this.backupWarning }
     },
   },
   mounted() {
@@ -227,6 +254,13 @@ const OverviewPanel = {
       <AdminSkeleton v-if="loading" variant="grid" :rows="5"></AdminSkeleton>
       <AdminErrorState v-else-if="error" :message="error" @retry="load(true)"></AdminErrorState>
       <template v-else>
+        <!-- issue#18 小白 REVISE：管理概览也能看到自动备份暂停/失败原因与恢复办法 -->
+        <div v-if="backupWarning" class="ad-warn-block" style="margin-bottom:12px" data-role="overview-backup-warning">
+          <b>⚠️ 自动备份需要留意</b>：{{ backupWarning }}
+          <button class="ad-btn ad-btn-sm" style="margin-left:8px" @click="open('ops/backup')">查看自动备份</button>
+          <button class="ad-btn ad-btn-sm" style="margin-left:6px" @click="open('ops/status')">查看状态看板</button>
+        </div>
+
         <!-- 入口卡片：一张卡 = 一个职责域（去哪儿 + 能干什么 + 真实计数）。
              键盘可达：整卡 role=link + tabindex，Enter/Space 进入；卡内小按钮原生可聚焦。 -->
         <div class="ad-ov-grid">
@@ -630,12 +664,47 @@ const BackupPanel = {
     rows() {
       const s = this.status
       if (!s) return []
+      const n = Number(s.consecutiveFailures) || 0
+      const autoLabel = s.paused
+        ? '已暂停（连续失败 ' + n + ' 次，到点自动重试，详见下方说明）'
+        : n > 0
+          ? '退避中（连续失败 ' + n + ' 次，到点自动重试）'
+          : s.autoBackup
+            ? '运行中（按「备份频率」定时检测，默认 60 分钟）'
+            : '未运行'
+      /* issue#18 小白二轮 REVISE：不再单独显示「git 可用：是」与下方失败原因打架。
+       * 有失败/探测原因时直接显示探测原因；无失败时说清「装了 git ≠ 备份成功」。 */
+      const reason = String(s.lastError || s.gitProbeReason || '').trim()
+      const gitRow = reason
+        ? { k: 'git 探测结果', v: reason + '（本机 git 命令' + (s.gitAvailable ? '能找到，但不代表备份能成功' : '未找到') + '；详见下方说明）' }
+        : { k: '本机 git 命令', v: s.gitAvailable ? '可用（仅代表装了 git，不代表备份成功）' : '未检测到（备份已停用）' }
       return [
-        { k: 'git 可用', v: s.gitAvailable ? '是' : '否' },
-        { k: '自动备份', v: s.autoBackup ? '运行中（每 60 秒检测变更）' : '未运行' },
+        gitRow,
+        { k: '自动备份', v: autoLabel },
         { k: '备份范围（文件）', v: s.scope && s.scope.files ? s.scope.files : 'data-files/' },
         { k: '备份范围（系统数据）', v: s.scope && Array.isArray(s.scope.system) ? s.scope.system.join('、') : '—' },
       ]
+    },
+    /** issue#18 小白 REVISE：自动备份为什么没跑 / 暂停到几点 / 怎么恢复的大白话。 */
+    backupPauseText() {
+      const s = this.status
+      if (!s) return ''
+      const n = Number(s.consecutiveFailures) || 0
+      const reason = String(s.lastError || s.gitProbeReason || '').trim()
+      if (s.paused) {
+        const until = this.fmtClock(s.pausedUntil)
+        const hours = s.pausedUntil ? Math.max(1, Math.round((Number(s.pausedUntil) - Date.now()) / 3600000)) : 6
+        return '自动备份已暂停：连续失败 ' + n + ' 次 → 先停约 ' + hours + ' 小时，到 ' + until + ' 才会再试；'
+          + '这段时间不会每 60 分钟再冒出一个新空壳任务。'
+          + (reason ? '最近一次失败原因：' + reason + '。' : '')
+          + '到点会自动重试；一旦成功，失败次数和暂停状态会自动清零，不用手工改配置。'
+      }
+      if (n > 0 || reason) {
+        return '自动备份最近失败过 ' + n + ' 次，正在退避等待下次尝试，不会每 60 秒反复重试。'
+          + (reason ? '最近一次失败原因：' + reason + '。' : '')
+          + '成功后会自动清零，不用手工改配置。'
+      }
+      return ''
     },
     /**
      * 快照区的四态（三态示范模板，2026-12-05 UI 第一批）。
@@ -698,6 +767,15 @@ const BackupPanel = {
       const n = Number(ms)
       if (!n) return '—'
       return relTime(n)
+    },
+    /** 暂停截止时刻格式化为「HH:MM」（毫秒时间戳）。 */
+    fmtClock(ms) {
+      const n = Number(ms)
+      if (!n) return '稍后'
+      const d = new Date(n)
+      if (isNaN(d.getTime())) return '稍后'
+      const p = (x) => String(x).padStart(2, '0')
+      return p(d.getHours()) + ':' + p(d.getMinutes())
     },
     /** 快照项目显示（'*' = 全库快照）。 */
     projectLabel(p) { return !p || p === '*' ? '全库' : p },
@@ -780,7 +858,7 @@ const BackupPanel = {
         <div class="ad-section-card">
           <div class="ad-section-card-head">
             <span class="ad-section-card-title">💾 备份状态</span>
-            <span class="ad-info" tabindex="0" role="button" aria-label="自动备份说明">i<span class="ad-tip"><b>自动备份</b>服务器每 60 秒检测一次文件变更，有变化就镜像一份到 <code>data/git-backup</code>（加密镜像，不落明文）。这里只是告诉你它在不在跑，平时不用管。</span></span>
+            <span class="ad-info" tabindex="0" role="button" aria-label="自动备份说明">i<span class="ad-tip"><b>自动备份</b>服务器按「备份频率」定时检测（默认 60 分钟），有变化就镜像一份到 <code>data/git-backup</code>（加密镜像，不落明文）。本机装了 git 只说明命令可用，不代表这次备份能成功；连续失败 3 次会自动暂停 6 小时，到点自动重试，成功后自动清零。<span v-if="status && (status.lastError || status.gitProbeReason)"><br><b>本次失败原因</b>：{{ status.lastError || status.gitProbeReason }}</span></span></span>
             <button class="ad-btn ad-btn-primary ad-btn-sm" :disabled="busy || !status || !status.gitAvailable" @click="commitNow">
               {{ busy ? '备份中…' : '立即备份' }}
             </button>
@@ -789,8 +867,12 @@ const BackupPanel = {
             <span class="ad-kv-k">{{ r.k }}</span><span class="ad-kv-v">{{ r.v }}</span>
           </div>
           <div v-if="lastResult" class="ad-dim" style="margin-top:8px">{{ lastResult }}</div>
+          <div v-if="backupPauseText" class="ad-warn-block" data-role="backup-pause-banner">
+            <b>自动备份为什么没跑</b>：{{ backupPauseText }}
+          </div>
           <div v-if="status && !status.gitAvailable" class="ad-warn-block">
             未检测到 git，自动备份已停用。请在服务器安装 git 并确保它在 PATH 中，然后重启服务。
+            <span v-if="status.gitProbeReason">探测原因：{{ status.gitProbeReason }}</span>
           </div>
           <div v-if="status && status.maintenance && status.maintenance.active" class="ad-warn-block" data-maintenance-banner>
             <b>维护态生效中</b>：恢复期间已隔离用户写操作（仅登录与状态查询可用）。
@@ -802,7 +884,8 @@ const BackupPanel = {
         </div>
         <div class="ad-hint-block">
           备份仓库位于服务器 <code>data/git-backup</code>（镜像为加密文件，不落明文）。
-          自动备份每 60 秒检测一次文件变更；此处可随时手动触发一次提交。
+          自动备份按「备份频率」定时检测（默认 60 分钟，服务器每分钟检查一次是否到点）；
+          连续失败 3 次会自动暂停 6 小时，到点自动重试，成功后自动清零，不用手工改配置。此处可随时手动触发一次提交。
         </div>
 
         <!-- 备份恢复（P1-6）：列出可恢复快照，恢复前经两道确认（说明影响范围 + 逐字输入）。

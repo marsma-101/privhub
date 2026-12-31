@@ -763,6 +763,30 @@ export class LedgerService extends Service {
     return out.sort((a, b) => a.openedAt - b.openedAt)
   }
 
+  /** issue#18：已收口失败任务清单（只读内存索引，供状态看板呈现失败原因；不改 I4 口径）。 */
+  async failedJobList(limit = 20): Promise<Array<{
+    jobId: string; action?: string; target?: string; actor?: string
+    openedAt?: number; closedAt?: number; error?: string
+    total: number; ok: number; failed: number
+  }>> {
+    const idx = await this.getIndex()
+    const out: Array<{
+      jobId: string; action?: string; target?: string; actor?: string
+      openedAt?: number; closedAt?: number; error?: string
+      total: number; ok: number; failed: number
+    }> = []
+    for (const e of idx.jobs.values()) {
+      if (e.status !== 'failed') continue
+      out.push({
+        jobId: e.jobId, action: e.open.action, target: e.open.target, actor: e.open.actor,
+        openedAt: e.open.at, closedAt: e.close?.at, error: e.close?.error,
+        total: e.total, ok: e.ok, failed: e.failed,
+      })
+    }
+    out.sort((a, b) => Number(b.closedAt ?? b.openedAt ?? 0) - Number(a.closedAt ?? a.openedAt ?? 0))
+    return out.slice(0, Math.max(1, Math.min(200, Math.trunc(limit))))
+  }
+
   /** 失败任务的重放计划：按 atoms 推导从哪个原子续跑。 */
   async replayPlan(jobId: string): Promise<{
     jobId: string

@@ -269,6 +269,29 @@ const StoreOpsPanel = {
       const s = this.scanStatus
       return (s && Array.isArray(s.driftRecent)) ? s.driftRecent : []
     },
+    /** issue#19：按卷独立扫描结果块（后端 run.resultsByVolume 附加字段）；
+     *  切到别的卷再切回来，前面那个卷的扫到/没扫到明细都还在。 */
+    scanVolumeBlocks() {
+      const by = this.scanStatus && this.scanStatus.run && this.scanStatus.run.resultsByVolume
+      if (!by || typeof by !== 'object') return []
+      const cur = this.scanVolumeId === SO_DEFAULT ? '' : this.scanVolumeId
+      return Object.keys(by).map((k) => {
+        const r = by[k] || {}
+        const failed = Array.isArray(r.failed) ? r.failed : []
+        return {
+          key: k,
+          label: this.soVolumeLabel(r.volumeId || null),
+          current: cur === k,
+          scanned: Number(r.scanned) || 0,
+          created: Number(r.created) || 0,
+          updated: Number(r.updated) || 0,
+          failedCount: failed.length || Number(r.failed) || 0,
+          files: Array.isArray(r.files) ? r.files : [],
+          failed,
+          finishedAt: Number(r.finishedAt) || 0,
+        }
+      }).sort((a, b) => (b.current ? 1 : 0) - (a.current ? 1 : 0) || b.finishedAt - a.finishedAt)
+    },
     /**
      * 搬完结果徽标：图标＋文字＋颜色三重，去掉颜色也读得懂。
      * 部分成功绝不画成单一绿色，必须指向「没成」那组与只重试。
@@ -1045,6 +1068,51 @@ const StoreOpsPanel = {
                 </div>
               </div>
               <div class="ad-dim" style="margin-top:6px">上次扫描：{{ fmtTime(scanStatus.run && scanStatus.run.lastFinishedAt) }}</div>
+              <!-- issue#19：按卷独立块 + 逐文件「扫到 / 没扫到（含 sha256 有无）」明细；只读核对，不提供任何数据写按钮。 -->
+              <div v-if="scanVolumeBlocks.length" style="margin-top:8px" data-role="scan-results-by-volume">
+                <div class="ad-dim" style="margin-bottom:6px">各卷扫描结果（切到别的卷再切回来，之前扫过的卷不会丢）</div>
+                <div v-for="b in scanVolumeBlocks" :key="b.key" class="ad-hint-block" style="margin-top:6px;line-height:1.7">
+                  <div><strong>{{ b.label }}</strong><span v-if="b.current" class="ad-chip on" style="margin-left:6px">当前选择</span>
+                    · 扫到 {{ b.scanned }} · 新发现 {{ b.created }} · 有变化 {{ b.updated }} · 没找到 {{ b.failedCount }}
+                    · 扫描时间 {{ fmtTime(b.finishedAt) }}</div>
+                  <details class="so-details" style="margin-top:6px" data-role="scan-file-details">
+                    <summary>点开看逐文件明细（扫到 {{ b.files.length }} 条 / 没找到 {{ b.failedCount }} 条）</summary>
+                    <div class="ad-dim" style="margin-top:6px">这里只显示核对结果，不会删改任何文件；盘上 <code>.pool</code> 里的文件不走常规扫描，请到下方「③ 目标盘预对齐」认领。</div>
+                    <div v-if="b.files.length" style="margin-top:6px" data-role="scan-found-list">
+                      <div><strong>✅ 扫到并登记（新发现 / 有变化）</strong></div>
+                      <div class="so-table-wrap" style="margin-top:4px">
+                        <table class="so-table">
+                          <thead><tr><th>文件</th><th>项目</th><th>结果</th><th>内容指纹</th></tr></thead>
+                          <tbody>
+                            <tr v-for="(f, i) in b.files" :key="i">
+                              <td class="so-td-path" :title="f.physicalPath">{{ f.virtualPath }}</td>
+                              <td>{{ f.project || '—' }}</td>
+                              <td>{{ f.kind === 'created' ? '新发现' : '有变化' }}</td>
+                              <td :title="f.sha256 || ''">{{ f.sha256 ? (f.sha256.slice(0, 12) + '…（有指纹）') : '无指纹（未算 sha256）' }}</td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                      <div v-if="b.scanned > b.files.length" class="ad-dim">本次共扫到 {{ b.scanned }} 个文件，明细最多展示前 {{ b.files.length }} 条。</div>
+                    </div>
+                    <div v-if="b.failedCount" style="margin-top:8px" data-role="scan-missing-list">
+                      <div><strong>❌ 没扫到 / 没登记上</strong></div>
+                      <div class="so-table-wrap" style="margin-top:4px">
+                        <table class="so-table">
+                          <thead><tr><th>位置 / 文件</th><th>原因</th></tr></thead>
+                          <tbody>
+                            <tr v-for="(x, i) in b.failed" :key="i">
+                              <td class="so-td-path" :title="x.path">{{ x.path }}</td>
+                              <td>{{ x.error || '登记失败' }}</td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                    <div v-if="!b.files.length && !b.failedCount" class="ad-dim">这次没有扫到文件。</div>
+                  </details>
+                </div>
+              </div>
               <div class="ad-hint-block" style="margin-top:6px;line-height:1.7" data-role="physical-stat">
                 该卷盘上物理文件 <strong>{{ scanStatus.physicalFiles || 0 }}</strong> 个 · {{ soSize(scanStatus.physicalBytes || 0) }}
                 （其中 <code>.pool</code> 物理文件 <strong>{{ scanStatus.poolFiles || 0 }}</strong> 个 · {{ soSize(scanStatus.poolBytes || 0) }}；

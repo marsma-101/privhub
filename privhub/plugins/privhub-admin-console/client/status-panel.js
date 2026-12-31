@@ -7,6 +7,7 @@
  *   GET  /privhub/api/status/replay?job_id=   失败重放计划（后端读 I4.replayPlan）
  *   GET  /privhub/api/status/health           账本健康摘要
  *   GET  /privhub/api/status/drain            蓝绿切换前排空状态（含 stale/staleJobs 僵尸维度）
+ *   GET  /privhub/api/gitbackup/status        自动备份暂停/退避/失败原因（issue#18 小白 REVISE）
  *   POST /privhub/api/status/retry {job_id}   逐任务「重试」（P2-32：原「重启」按钮改重试）
  *   POST /privhub/api/status/close {job_id}   管理员人工收口超时僵尸（issue#13 §6.3，仅 sys_admin）
  *
@@ -35,6 +36,10 @@ const StatusPanel = {
   data() {
     return {
       jobs: [],
+      /** issue#18：已收口失败任务 + g8:* 告警（后端 /status/jobs 附加字段，不混入未完成 jobs）。 */
+      failedJobs: [],
+      alerts: [],
+      backupStatus: null,
       health: null,
       drain: null,
       jobsLimit: 20,       // 与后端 /status/jobs 默认分页一致（阿后已加 limit/offset/total）
@@ -55,6 +60,29 @@ const StatusPanel = {
   computed: {
     running() { return this.jobs.filter((j) => j.status === 'running') },
     failed() { return this.jobs.filter((j) => j.status === 'failed' || Number(j.failed) > 0) },
+    /** issue#18：失败任务总数 = 列表内失败 + 已收口失败（绝不再显示「失败任务 0」冒充成功）。 */
+    failedCount() { return this.failed.length + (this.failedJobs ? this.failedJobs.length : 0) },
+    /** issue#18 小白 REVISE：自动备份暂停/退避/失败原因与怎么恢复的大白话。 */
+    backupPauseText() {
+      const s = this.backupStatus
+      if (!s) return ''
+      const n = Number(s.consecutiveFailures) || 0
+      const reason = String(s.lastError || s.gitProbeReason || '').trim()
+      if (s.paused) {
+        const until = s.pausedUntil ? this.fmtTime(s.pausedUntil).slice(11, 16) : '稍后'
+        const hours = s.pausedUntil ? Math.max(1, Math.round((Number(s.pausedUntil) - Date.now()) / 3600000)) : 6
+        return '自动备份已暂停：连续失败 ' + n + ' 次，先停约 ' + hours + ' 小时，到 ' + until + ' 才会再试；'
+          + '这段时间不会每 60 分钟再冒出一个新空壳任务。'
+          + (reason ? '最近一次失败原因：' + reason + '。' : '')
+          + '到点会自动重试；一旦成功，失败次数和暂停状态会自动清零，不用手工改配置。'
+      }
+      if (n > 0 || reason) {
+        return '自动备份最近失败过 ' + n + ' 次，正在退避等待下次尝试，不会每 60 秒反复重试。'
+          + (reason ? '最近一次失败原因：' + reason + '。' : '')
+          + '成功后会自动清零，不用手工改配置。'
+      }
+      return ''
+    },
     /**
      * 任务列表区的四态（2026-12-05 UI 第二批，套用备份面板外壳）。
      * 顺序：出错 > 读取中 > 空 > 有数据。刷新时已有列表保持 data，
@@ -82,6 +110,19 @@ const StatusPanel = {
       if (!this.drain) return 0
       return Number(this.drain.stale) || this.staleIds.size
     },
+    /**
+     * issue#17：0 原子空壳 jobId 集合（后端 /status/drain 的 emptyShells 是权威来源）。
+     * 与僵尸一样可收口，但徽标与确认文案分开，避免把「刚中断的空备份」说成「24h 僵尸」。
+     */
+    emptyShellIds() {
+      const set = new Set()
+      const list = this.drain && Array.isArray(this.drain.emptyShells) ? this.drain.emptyShells : []
+      for (const x of list) if (x && x.jobId) set.add(x.jobId)
+      return set
+    },
+    closableIds() {
+      return new Set([...this.staleIds, ...this.emptyShellIds])
+    },
   },
   mounted() {
     this.load()
@@ -106,6 +147,17 @@ const StatusPanel = {
         + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds())
     },
     statusLabel(s) { return STATUS_LABEL[s] || s || '未知' },
+    /** issue#18 小白 REVISE：把 g8:* 告警码翻译成用户看得懂的话。 */
+    alertLabel(a) {
+      const map = {
+        'g8:job-open-failed': '自动备份没能登记任务（账本开记录失败）',
+        'g8:job-atom-failed': '自动备份没能记下步骤（账本写原子失败）',
+        'g8:job-close-failed': '自动备份没能正常收尾（任务可能停在「运行中」）',
+        'backup:engine-not-ready': '备份引擎未就绪，这一轮没有启动备份',
+        'backup:orphan-closed': '已自动收口一个历史空跑任务',
+      }
+      return map[a] || a || '未知告警'
+    },
     /** issue#13 §6.3：收口入口仅系统管理员可见（与后端 adminOnly 同门槛）。做成方法而非 computed，
      *  避免把非响应式的 window.PrivHub.AUTH 缓存成定值（登录后角色变化也要即时反映）。 */
     isAdmin() {
@@ -118,25 +170,29 @@ const StatusPanel = {
      * 否则管理员从看板看不出它卡住。健康任务（不在 staleJobs）走原 statusLabel，零变化。
      */
     jobLabel(j) {
+      if (this.emptyShellIds.has(j.jobId)) return '空跑/待收口'
       return this.staleIds.has(j.jobId) ? '僵尸/超时' : this.statusLabel(j.status)
     },
     /**
-     * issue#13 §6.3：管理员人工收口僵尸出口。后端 /status/close 已做二次门禁
-     * （仅 sys_admin + 仅 running 且 >24h，见 status-board/index.ts:321），前端这里
-     * 只按「后端单列的僵尸」显按钮，并对非管理员隐藏，危险动作先确认。
+     * issue#13 §6.3 / issue#17：管理员人工收口僵尸或 0 原子空壳出口。后端 /status/close
+     * 已做二次门禁（仅 sys_admin + 仅 running，且僵尸 >24h 或空壳 >5 分钟），前端这里
+     * 只按「后端单列的僵尸 / emptyShells」显按钮，并对非管理员隐藏，危险动作先确认。
      */
     async closeStale(job) {
-      if (!this.isAdmin() || !this.staleIds.has(job.jobId) || this.closeBusyId) return
-      if (!window.confirm('人工收口僵尸任务「' + (job.action || job.jobId) + '」？\n\n'
-        + '该任务超过 24h 仍 running，将标记为 failed 并退出排空阻塞；此操作记入审计日志。\n\njob_id：' + job.jobId)) return
+      if (!this.isAdmin() || !this.closableIds.has(job.jobId) || this.closeBusyId) return
+      const shell = this.emptyShellIds.has(job.jobId)
+      const label = shell ? '0 原子空跑任务' : '僵尸任务'
+      if (!window.confirm('人工收口' + label + '「' + (job.action || job.jobId) + '」？\n\n'
+        + (shell ? '该任务超过 5 分钟仍 0 原子、没有任何可续跑步骤' : '该任务超过 24h 仍 running')
+        + '，将标记为 failed 并退出排空阻塞；此操作记入审计日志。\n\njob_id：' + job.jobId)) return
       this.closeBusyId = job.jobId
       this.error = ''
       try {
         const r = await req('/privhub/api/status/close', {
-          method: 'POST', body: JSON.stringify({ job_id: job.jobId, reason: '管理员从状态看板人工收口僵尸' }),
+          method: 'POST', body: JSON.stringify({ job_id: job.jobId, reason: '管理员从状态看板人工收口' + label }),
         })
         if (!r.ok) this.error = r.error
-        else this.error = '僵尸任务已收口为 failed，不再计入排空阻塞；稍后自动刷新进度。'
+        else this.error = label + '已收口为 failed，不再计入排空阻塞；稍后自动刷新进度。'
         await this.load(true)
       } finally {
         this.closeBusyId = ''
@@ -150,24 +206,30 @@ const StatusPanel = {
     },
     async load(silent = false) {
       if (!silent) { this.loading = true; this.error = '' }
-      const [jobs, health, drain] = await Promise.all([
+      const [jobs, health, drain, backup] = await Promise.all([
         req('/privhub/api/status/jobs?limit=' + this.jobsLimit + '&offset=' + this.jobsOffset),
         req('/privhub/api/status/health'),
         req('/privhub/api/status/drain'),
+        req('/privhub/api/gitbackup/status'),
       ])
       this.loading = false
       /* jobs 慢/失败不再挡住已返回的 health/drain —— 三块各自独立赋值。 */
       if (jobs.ok) {
         this.jobs = jobs.jobs || []
+        this.failedJobs = jobs.failedJobs || []
+        this.alerts = jobs.alerts || []
         this.note = jobs.note || ''
         this.jobsTotal = Number(jobs.total) || 0
         this.jobsError = ''
       } else {
         this.jobs = []
+        this.failedJobs = []
+        this.alerts = []
         this.jobsError = jobs.error || '任务列表读取失败'
       }
       this.health = health.ok ? health : null
       this.drain = drain.ok ? drain : null
+      this.backupStatus = backup.ok ? backup : null
       this.lastRefresh = Date.now()
       // 已展开的任务刷新后重取计划（原子列表可能变了）
       if (this.expandedId) await this.loadPlan(this.expandedId, true)
@@ -240,8 +302,8 @@ const StatusPanel = {
           <div class="ad-status-card-v">{{ running.length }}</div>
           <div class="ad-status-card-l">当前列表中进行中</div>
         </div>
-        <div class="ad-status-card">
-          <div class="ad-status-card-v">{{ failed.length }}</div>
+        <div class="ad-status-card" :class="failedCount > 0 ? 'ad-status-fail-card' : ''">
+          <div class="ad-status-card-v">{{ failedCount }}</div>
           <div class="ad-status-card-l">失败任务</div>
         </div>
         <div class="ad-status-card">
@@ -255,7 +317,10 @@ const StatusPanel = {
       </div>
       <!-- issue#13 §6.3：原来只有 !drained 才显示 hint，纯僵尸场景（drained=true、stale>0）
            把「手动收口」指引藏了。改为「未排空 或 有僵尸」都显示；健康态仍不显示，零变化。 -->
-      <div v-if="drain && (!drain.drained || staleCount > 0)" class="ad-status-hint">{{ drain.hint }}</div>
+      <!-- issue#18 小白 REVISE：自动备份暂停/退避原因与恢复办法大白话，绝不让「正常」冒充失败 -->
+      <div v-if="backupPauseText" class="ad-status-alert" data-role="backup-pause-banner">⏸ {{ backupPauseText }}</div>
+
+      <div v-if="drain && (!drain.drained || staleCount > 0 || emptyShellIds.size > 0)" class="ad-status-hint">{{ drain.hint }}</div>
 
       <!-- 任务列表：统一「加载 / 空 / 错误 / 有数据」四态外壳（2026-12-05 第二批）。
            账本健康 / 排空卡片在上面独立渲染，jobs 失败只影响这一块（既有行为不变）。 -->
@@ -292,9 +357,9 @@ const StatusPanel = {
         <!-- 有数据态 -->
         <div class="ad-pnl-body ad-pnl-state ad-st-data">
           <div class="ad-status-body">
-            <div v-for="j in jobs" :key="j.jobId" class="ad-status-job" :class="staleIds.has(j.jobId) ? 'st-stale' : 'st-' + j.status">
+            <div v-for="j in jobs" :key="j.jobId" class="ad-status-job" :class="closableIds.has(j.jobId) ? 'st-stale' : 'st-' + j.status">
               <div class="ad-status-job-head">
-                <span class="ad-status-badge" :class="staleIds.has(j.jobId) ? 'st-stale' : 'st-' + j.status">{{ jobLabel(j) }}</span>
+                <span class="ad-status-badge" :class="closableIds.has(j.jobId) ? 'st-stale' : 'st-' + j.status">{{ jobLabel(j) }}</span>
                 <span class="ad-status-job-action">{{ j.action || '（未命名任务）' }}</span>
                 <code class="ad-status-job-id" :title="'I4 任务关联键：' + j.jobId">{{ j.jobId }}</code>
                 <span v-if="j.target" class="ad-status-job-target">{{ j.target }}</span>
@@ -310,11 +375,13 @@ const StatusPanel = {
                 <button class="ad-btn ad-btn-sm ad-btn-primary" :disabled="busyId === j.jobId || j.status !== 'failed'"
                         :title="j.status === 'failed' ? '逐任务重试（非重启服务）' : '仅失败任务可重试'"
                         @click="retry(j)">{{ busyId === j.jobId ? '提交中…' : '重试' }}</button>
-                <!-- issue#13 §6.3：僵尸任务的管理员人工收口出口；非管理员隐藏（后端还有 adminOnly 二次门禁） -->
-                <button v-if="isAdmin() && staleIds.has(j.jobId)" class="ad-btn ad-btn-sm ad-btn-stale"
+                <!-- issue#13 §6.3 / issue#17：僵尸与 0 原子空壳的管理员人工收口出口；非管理员隐藏（后端还有 adminOnly 二次门禁） -->
+                <button v-if="isAdmin() && closableIds.has(j.jobId)" class="ad-btn ad-btn-sm ad-btn-stale"
                         :disabled="closeBusyId === j.jobId"
-                        :title="'仅系统管理员：把超过 24h 仍 running 的僵尸任务收口为 failed（记入审计）'"
-                        @click="closeStale(j)">{{ closeBusyId === j.jobId ? '收口中…' : '人工收口僵尸' }}</button>
+                        :title="emptyShellIds.has(j.jobId)
+                          ? '仅系统管理员：把超过 5 分钟仍 0 原子的空跑任务收口为 failed（记入审计）'
+                          : '仅系统管理员：把超过 24h 仍 running 的僵尸任务收口为 failed（记入审计）'"
+                        @click="closeStale(j)">{{ closeBusyId === j.jobId ? '收口中…' : (emptyShellIds.has(j.jobId) ? '人工收口空跑' : '人工收口僵尸') }}</button>
               </div>
               <div v-if="expandedId === j.jobId" class="ad-status-steps">
                 <div v-if="!plans[j.jobId]" class="ad-status-empty">加载重放计划…</div>
@@ -332,6 +399,34 @@ const StatusPanel = {
               </div>
             </div>
           </div>
+        </div>
+      </div>
+
+      <!-- issue#18 小白 REVISE：已收口失败任务清单（写清哪次备份、什么时间、错在哪） -->
+      <div v-if="failedJobs.length" class="ad-status-failed" data-role="failed-jobs">
+        <div class="ad-status-title-sub">❌ 失败任务（已收口，不会挡住切换，但请查明原因）</div>
+        <div v-for="f in failedJobs" :key="f.jobId" class="ad-status-alert-row">
+          <div class="ad-status-job-head">
+            <span class="ad-status-badge st-failed">失败</span>
+            <span class="ad-status-job-action">{{ f.action || '（未命名任务）' }}</span>
+            <code class="ad-status-job-id">{{ f.jobId }}</code>
+            <span class="ad-status-job-time">{{ fmtTime(f.closedAt || f.openedAt) }}</span>
+          </div>
+          <div v-if="f.error" class="ad-status-job-err">失败原因：{{ f.error }}</div>
+          <div class="ad-status-count">{{ f.ok }} / {{ f.total }} 原子 · {{ f.failed }} 步失败</div>
+        </div>
+      </div>
+
+      <!-- issue#18 小白 REVISE：g8:* 告警（人话翻译 + 原始原因，不甩裸错误码了事） -->
+      <div v-if="alerts.length" class="ad-status-failed" data-role="g8-alerts">
+        <div class="ad-status-title-sub">⚠️ 备份告警记录（最近 {{ alerts.length }} 条）</div>
+        <div v-for="(a, i) in alerts" :key="(a.at || '') + '-' + (a.action || '') + '-' + i" class="ad-status-alert-row">
+          <div class="ad-status-job-head">
+            <span class="ad-status-badge st-stale">告警</span>
+            <span class="ad-status-job-action">{{ alertLabel(a.action) }}</span>
+            <span class="ad-status-job-time">{{ fmtTime(a.at) }}</span>
+          </div>
+          <div v-if="a.detail" class="ad-status-job-err">{{ a.detail }}</div>
         </div>
       </div>
 
@@ -365,6 +460,13 @@ const STYLE = `
 .ad-status-card-l{font-size:11px;color:var(--ad-dim,var(--muted));margin-top:2px}
 .ad-status-stale-card{border-color:var(--warn,#b45309)}
 .ad-status-stale-card .ad-status-card-v{color:var(--warn,#b45309)}
+.ad-status-fail-card{border-color:var(--danger,#b83c3c)}
+.ad-status-fail-card .ad-status-card-v{color:var(--danger,#b83c3c)}
+/* issue#18 小白 REVISE：暂停/失败/告警区一律语义色令牌，不写死颜色 */
+.ad-status-alert{padding:10px 14px;border-radius:6px;background:var(--warn-soft,var(--ad-soft-warn,#fdf3e6));color:var(--ad-warn,var(--warn,#b45309));margin:8px 0;font-size:12px;line-height:1.7;border:1px solid var(--warn,#b45309)}
+.ad-status-failed{margin-top:14px;border:1px solid var(--danger,#b83c3c);border-radius:8px;padding:12px 14px;background:var(--ad-card,var(--bg))}
+.ad-status-title-sub{font-size:14px;font-weight:600;color:var(--danger,#b83c3c);margin-bottom:8px}
+.ad-status-alert-row{padding:8px 0;border-top:1px dashed var(--ad-border,var(--line));font-size:12px}
 .ad-status-empty{padding:28px;text-align:center;color:var(--ad-dim,var(--muted))}
 .ad-status-body{display:flex;flex-direction:column;gap:10px}
 .ad-status-job{border:1px solid var(--ad-border,var(--line));border-radius:8px;padding:12px 14px;background:var(--ad-card,var(--bg))}

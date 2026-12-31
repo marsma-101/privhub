@@ -27,6 +27,8 @@ const SettingsPanel = {
       trashRetentionDays: 30,
       backupKeepCount: 30,
       backupIntervalMin: 1440,
+      /** issue#18 小白 REVISE：设置页「备份频率」旁显示自动备份暂停/退避原因与恢复办法。 */
+      backupPauseNote: '',
       systemSaved: false,
       storageSaved: false,
       saved: false,
@@ -100,6 +102,21 @@ const SettingsPanel = {
         const a = await api('/privhub/api/update/about')
         if (a && a.ok) this.about = Object.assign(this.about, a)
       } catch { /* 非蓝绿部署 / 控制层不可达：保持默认空值，界面不显示槽块 */ }
+      /* issue#18：设置页也能看到自动备份为什么没按频率跑、什么时候自动恢复。 */
+      try {
+        const b = await api('/privhub/api/gitbackup/status')
+        if (b && b.ok) {
+          const n = Number(b.consecutiveFailures) || 0
+          const reason = String(b.lastError || b.gitProbeReason || '').trim()
+          if (b.paused) {
+            this.backupPauseNote = '自动备份已暂停：连续失败 ' + n + ' 次，先停 6 小时，到点自动重试，成功后自动清零，不用手工改配置。'
+              + (reason ? '最近失败原因：' + reason + '。' : '')
+          } else if (n > 0 || reason) {
+            this.backupPauseNote = '自动备份最近失败过 ' + n + ' 次，正在退避等待下次尝试，成功后自动清零。'
+              + (reason ? '最近失败原因：' + reason + '。' : '')
+          }
+        }
+      } catch { /* 备份状态不可用时留空，不挡设置页 */ }
     }
   },
   methods: {
@@ -390,7 +407,8 @@ const SettingsPanel = {
             <div class="field">
               <label>备份频率（分钟）</label>
               <input v-model.number="backupIntervalMin" type="number" min="1" max="10080" style="width:100%" />
-              <div class="field-hint">每隔多少分钟检测一次变更并增量备份（1~10080 分钟，默认 60）。</div>
+              <div class="field-hint">每隔多少分钟检测一次变更并增量备份（1~10080 分钟，默认 60）。连续失败 3 次会自动暂停 6 小时，到点自动重试，成功后自动清零。</div>
+              <div v-if="backupPauseNote" class="field-hint" style="color:var(--warn);margin-top:6px" data-role="backup-pause-note">⏸ {{ backupPauseNote }}</div>
             </div>
             <div style="display:flex;gap:8px;margin-top:12px;align-items:center">
               <button class="btn btn-primary" style="width:auto" @click="saveSystemSettings">保存系统设置</button>

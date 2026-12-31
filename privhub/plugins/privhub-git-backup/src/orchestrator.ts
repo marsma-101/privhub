@@ -22,6 +22,12 @@ interface LedgerLike {
   jobOpen(j: { actor?: string; user?: string; action: string; target?: string; detail?: string }): Promise<string>
   jobAtom(jobId: string, a: { action: string; target?: string; detail?: string; status?: 'ok' | 'fail'; error?: string }): Promise<unknown>
   jobClose?(jobId: string, st: { status: 'done' | 'failed' | 'cancelled'; error?: string }): Promise<unknown>
+  /** issue#17：收口历史空壳所需的只读查询面（可选，缺则不收口）。 */
+  listIncomplete?(): Promise<Array<{ jobId: string; openedAt: number; actor?: string; action: string }>>
+  progress?(jobId: string): Promise<{
+    status: string; total: number; ok: number; failed: number
+    atoms?: unknown[]
+  } | null>
 }
 
 /** I5 事件总线最小面（ctx.eventBus，I5 已就绪） */
@@ -45,9 +51,14 @@ interface PrivHubLike {
 interface BackupLike {
   snapshot(project: string, message?: string, source?: 'auto' | 'manual'): Promise<{ id: string; project: string } | null>
   list(project?: string): Promise<Array<{ id: string; project: string; at: number; source: string }>>
+  /** 引擎就绪探测（git 可用）；缺失的旧桩按「就绪」兼容，不阻断既有回归。 */
+  ready?(): Promise<boolean>
 }
 
 const PLUGIN = 'privhub-git-backup'
+/** issue#17：0 原子空壳短宽限期（5 分钟）。超过此值仍 running 且 0 原子的
+ *  backup:run 视为进程中断留下的空壳，激活时自动收口，不再永久挡 drain。 */
+export const EMPTY_SHELL_GRACE_MS = 5 * 60 * 1000
 
 /** 设置读取失败时的兜底（运维篇：默认 30 份 / 60 分钟；G16 settings.ts 默认 7/60，
  *  派工单 G8 明确「保留策略默认 30 份」——以派工单为准，仅在 settings.json 读不到时用本兜底）。 */
@@ -60,14 +71,35 @@ const SETTINGS_FILE = join(DATA_DIR, 'settings.json')
 const DATA_FILES = process.env.PRIVHUB_DATA_FILES?.trim() || join(dataRootDir, 'data-files')
 const REPO = join(dataRootDir, 'data', 'git-backup')
 
-/** 调度状态（跟开机走，错过补跑）：记录上次成功调度的时间戳，落 REPO/schedule-state.json。 */
+/** 调度状态（跟开机走，错过补跑）：成功或失败均推进 lastRunAt，落 REPO/schedule-state.json。
+ *  issue#18：失败不推进 lastRunAt 会让早退失败退化为每 60s 重试风暴；成功分支在 jobAtom/jobClose
+ *  失败时仍推进 lastRunAt 会掩盖 0 原子空壳。因此改由调度器按 runBackup 的真实 ok 统一记账。 */
 const STATE_FILE = join(REPO, 'schedule-state.json')
+/** issue#18：连续失败达此次数后暂停调度，避免「关掉一个，60 分钟后又冒一个新的」。 */
+export const MAX_CONSECUTIVE_FAILURES = 3
+/** issue#18：失败后最小退避（防 intervalMin 被调短时退化为 60s 重试风暴）。 */
+export const FAILURE_BACKOFF_MS = 10 * 60 * 1000
+/** issue#18：连续失败达阈值后的暂停时长（6h，低于 24h 僵尸线）。 */
+export const FAILURE_PAUSE_MS = 6 * 3600 * 1000
 interface ScheduleState {
-  /** 上次成功调度（毫秒） */
+  /** 上次已尝试调度时间（毫秒；成功或失败均推进） */
   lastRunAt: number
+  /** 连续失败次数（成功清零） */
+  consecutiveFailures: number
+  /** 失败后的退避截止时间戳（毫秒） */
+  backoffUntil: number
+  /** 连续失败达阈值后的暂停截止时间戳（毫秒；0 = 未暂停） */
+  pausedUntil: number
+  /** 最近一次失败时间（毫秒） */
+  lastFailureAt: number
+  /** 最近一次失败原因（供 /backup/schedule 展示） */
+  lastError: string
 }
+const initialState = (): ScheduleState => ({
+  lastRunAt: 0, consecutiveFailures: 0, backoffUntil: 0, pausedUntil: 0, lastFailureAt: 0, lastError: '',
+})
 /** 内存态：启动后首次 tick 前从磁盘恢复，避免重启后反复补跑。 */
-let state: ScheduleState = { lastRunAt: 0 }
+let state: ScheduleState = initialState()
 let stateLoaded = false
 
 function reflectGet<T>(ctx: Context, name: string): T | undefined {
@@ -99,7 +131,15 @@ async function loadState(): Promise<void> {
   stateLoaded = true
   try {
     const parsed = JSON.parse(await readFile(STATE_FILE, 'utf8')) as Partial<ScheduleState>
-    if (typeof parsed.lastRunAt === 'number' && Number.isFinite(parsed.lastRunAt)) state.lastRunAt = parsed.lastRunAt
+    const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0)
+    state = {
+      lastRunAt: num(parsed.lastRunAt),
+      consecutiveFailures: num(parsed.consecutiveFailures),
+      backoffUntil: num(parsed.backoffUntil),
+      pausedUntil: num(parsed.pausedUntil),
+      lastFailureAt: num(parsed.lastFailureAt),
+      lastError: typeof parsed.lastError === 'string' ? parsed.lastError : '',
+    }
   } catch { /* 首次运行/文件损坏：视为从未调度，首次 tick 即补跑 */ }
 }
 
@@ -110,6 +150,34 @@ async function saveState(ctx: Context): Promise<void> {
   } catch (e) {
     ctx.logger?.warn?.('[gitbackup] 调度状态落盘失败（不影响本轮备份）：' + (e instanceof Error ? e.message : String(e)))
   }
+}
+
+/** issue#18：调度器按 runBackup 的真实结果统一推进 lastRunAt 与失败状态。
+ *  成功清零失败计数；失败推进 lastRunAt（杜绝 60s 重试风暴）+ 退避 + 连续失败自动暂停。 */
+export async function recordScheduleOutcome(ctx: Context, ok: boolean, error: string): Promise<void> {
+  await loadState()
+  const now = Date.now()
+  state.lastRunAt = now
+  if (ok) {
+    state.consecutiveFailures = 0
+    state.backoffUntil = 0
+    state.pausedUntil = 0
+    state.lastFailureAt = 0
+    state.lastError = ''
+  } else {
+    state.consecutiveFailures += 1
+    state.lastFailureAt = now
+    state.lastError = (error || '未知失败').slice(0, 500)
+    state.backoffUntil = now + FAILURE_BACKOFF_MS
+    if (state.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+      state.pausedUntil = now + FAILURE_PAUSE_MS
+      const msg = '[gitbackup] 连续 ' + state.consecutiveFailures + ' 次自动备份失败，调度器暂停 '
+        + Math.round(FAILURE_PAUSE_MS / 3600000) + ' 小时；最近失败：' + state.lastError
+      ctx.logger?.error?.(msg)
+      console.warn(msg)
+    }
+  }
+  await saveState(ctx)
 }
 
 /** 枚举待备份项目：文件库根下的顶层目录（与 J4 syncMirror 的「项目=顶层目录」一致）。
@@ -175,20 +243,58 @@ export async function runBackup(ctx: Context, opts: { actor?: string; source?: '
   const projects: string[] = []
   const snapshots: string[] = []
   let trimmed = 0
+  /** issue#18：I4 记账失败面。账本坏时不再让 runBackup 假装 ok:true。 */
+  const ledgerErrors: string[] = []
+  const ledgerAlert = async (action: string, target: string, detail: string): Promise<void> => {
+    try { await ledger?.entry?.({ actor: 'system', action, target, detail, source: 'plugin' }) }
+    catch { /* 坏账本通道本身不可用时不可二次抛错 */ }
+  }
+  const ledgerErrorText = (): string => 'I4 账本写入失败：' + ledgerErrors.join('；')
 
-  try {
-    if (ledger && typeof ledger.jobOpen === 'function') {
-      jobId = await ledger.jobOpen({ actor, action: 'backup:run', target: '*', detail: `G8 编排备份 source=${source} keep=${keep}` })
-    }
-  } catch { jobId = null }
-
-  const atom = async (action: string, target: string, detail: string, status: 'ok' | 'fail' = 'ok', error?: string): Promise<void> => {
-    if (!jobId || !ledger || typeof ledger.jobAtom !== 'function') return
-    try { await ledger.jobAtom(jobId, { action, target, detail, status, ...(error ? { error } : {}) }) } catch { /* 记账失败不阻断备份 */ }
+  /* issue#17：引擎未就绪时不开总记录（不留 0 原子空壳），显式告警并让调用方拿到原因。 */
+  const engineError = !backup || typeof backup.snapshot !== 'function'
+    ? 'J4 备份引擎 ctx.backup 未就绪'
+    : (backup.ready && !(await backup.ready())) ? 'J4 备份引擎未就绪：git 不可用' : ''
+  if (engineError) {
+    const detail = 'g8:engine-not-ready ' + engineError
+    console.warn('[gitbackup] ' + detail)
+    try { await ledger?.entry?.({ actor, action: 'backup:engine-not-ready', target: '*', detail, source: 'plugin' }) }
+    catch { /* 告警不可阻断调用方 */ }
+    return { ok: false, jobId: null, projects, snapshots, trimmed, keep, error: engineError }
   }
 
+  /* issue#18：jobOpen 失败不再空吞——留告警并让 ok=false。 */
+  if (!ledger || typeof ledger.jobOpen !== 'function') {
+    const detail = 'g8:jobOpen 失败：I4 账本 ctx.ledger 未就绪'
+    ledgerErrors.push(detail)
+    console.warn('[gitbackup] ' + detail)
+  } else {
+    try {
+      jobId = await ledger.jobOpen({ actor, action: 'backup:run', target: '*', detail: `G8 编排备份 source=${source} keep=${keep}` })
+    } catch (e) {
+      const detail = 'g8:jobOpen 失败（本轮备份无账本跟踪）: ' + (e instanceof Error ? e.message : String(e))
+      ledgerErrors.push(detail)
+      console.warn('[gitbackup] ' + detail)
+      await ledgerAlert('g8:job-open-failed', '*', detail)
+    }
+  }
+
+  /* issue#18：jobAtom 失败不再空吞——写 g8:job-atom-failed 告警并计入 ledgerErrors。 */
+  const atom = async (action: string, target: string, detail: string, status: 'ok' | 'fail' = 'ok', error?: string): Promise<void> => {
+    if (!jobId || !ledger || typeof ledger.jobAtom !== 'function') return
+    try { await ledger.jobAtom(jobId, { action, target, detail, status, ...(error ? { error } : {}) }) }
+    catch (e) {
+      const msg = 'g8:jobAtom 失败: ' + jobId + ' ' + action + ' → ' + (e instanceof Error ? e.message : String(e))
+      ledgerErrors.push(msg)
+      console.warn('[gitbackup] ' + msg)
+      await ledgerAlert('g8:job-atom-failed', jobId, msg)
+    }
+  }
+
+  let settled = false
   try {
-    if (!backup || typeof backup.snapshot !== 'function') throw new Error('J4 备份引擎 ctx.backup 未就绪')
+    /* issue#17：开总记录后第一条同步落盘原子，确保正常执行不会留下 0 原子空壳。 */
+    await atom('backup:engine-ready', '*', 'ctx.backup 与 git 就绪')
     const list = await listProjects()
     projects.push(...list)
     await atom('backup:list-projects', '*', `待备份项目数=${list.length}`)
@@ -214,29 +320,90 @@ export async function runBackup(ctx: Context, opts: { actor?: string; source?: '
     trimmed = await applyRetention(ctx, keep)
     await atom('backup:retention', '*', `保留 ${keep} 份，本轮标记超期 ${trimmed} 份`)
 
-    state.lastRunAt = Date.now()
-    await saveState(ctx)
+    /* issue#18：lastRunAt 改由调度器按真实结果统一推进，runBackup 不再在这里提前推进并掩盖记账失败。 */
     await closeJob('done')
+    settled = true
+    if (ledgerErrors.length > 0) {
+      const error = ledgerErrorText()
+      ctx.logger?.error?.('[gitbackup] G8 编排备份记账异常（不假装成功）: ' + error)
+      return { ok: false, jobId, projects, snapshots, trimmed, keep, error }
+    }
     return { ok: true, jobId, projects, snapshots, trimmed, keep }
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e)
     await atom('backup:run', '*', '', 'fail', error)
     await closeJob('failed', error)
-    ctx.logger?.error?.('[gitbackup] G8 编排备份失败: ' + error)
-    return { ok: false, jobId, projects, snapshots, trimmed, keep, error }
+    settled = true
+    const fullError = ledgerErrors.length > 0 ? error + '；' + ledgerErrorText() : error
+    ctx.logger?.error?.('[gitbackup] G8 编排备份失败: ' + fullError)
+    return { ok: false, jobId, projects, snapshots, trimmed, keep, error: fullError }
+  } finally {
+    /* issue#17：必定执行的收尾闸——任何未走到上述两条收口路径的异常都在此收口。 */
+    if (!settled) await closeJob('failed', 'G8 编排备份异常退出（未走到正常收尾）')
   }
 
-  /** 6.2（issue#13）：jobClose 失败不得空吞——结构化日志 + I4 entry() 告警。 */
-  async function closeJob(status: 'done' | 'failed', error?: string): Promise<void> {
-    if (!jobId || !ledger?.jobClose) return
-    try { await ledger.jobClose(jobId, { status, ...(error ? { error } : {}) }) }
+  /** 6.2（issue#13）/ issue#18：jobClose 失败不得空吞——结构化日志 + I4 entry() 告警 + 计入 ledgerErrors。 */
+  async function closeJob(status: 'done' | 'failed', error?: string): Promise<boolean> {
+    if (!jobId) return false // jobOpen 已失败并记入 ledgerErrors，不重复记账
+    if (!ledger?.jobClose) {
+      const detail = 'g8:jobClose 失败（账本 jobClose 不可用）: ' + jobId + ' ' + status
+      ledgerErrors.push(detail)
+      console.warn('[gitbackup] ' + detail)
+      return false
+    }
+    try { await ledger.jobClose(jobId, { status, ...(error ? { error } : {}) }); return true }
     catch (e) {
       const detail = 'g8:jobClose 失败（任务可能残留 running）: ' + jobId + ' ' + status + ' → ' + (e instanceof Error ? e.message : String(e))
+      ledgerErrors.push(detail)
       console.warn('[gitbackup] ' + detail)
-      try { await ledger.entry?.({ actor: 'system', action: 'g8:job-close-failed', target: jobId, detail, source: 'plugin' }) }
-      catch { /* 告警不可阻断备份 */ }
+      await ledgerAlert('g8:job-close-failed', jobId, detail)
+      return false
     }
   }
+}
+
+/**
+ * issue#17（蓝图 bp-3D §6.3 / bp-ops §七）：激活时收口历史 0 原子空壳。
+ * 进程在 jobOpen 后异常退出（蓝绿切槽/崩溃）会留下 running 且 0 原子的 backup:run，
+ * 永久挡 drain；这里只收口「超过宽限期 + action=backup:run + total=0 + atoms=[]」
+ * 的空壳，健康在途任务（已有原子或宽限期内）一律不动。
+ * 返回本轮收口数；收口失败写结构化日志 + I4 告警，不静默吞。
+ */
+export async function reconcileOrphanBackupJobs(ctx: Context): Promise<number> {
+  const ledger = reflectGet<LedgerLike>(ctx, 'ledger')
+  if (!ledger?.listIncomplete || !ledger?.progress || !ledger?.jobClose) return 0
+  let closed = 0
+  const now = Date.now()
+  try {
+    const list = await ledger.listIncomplete()
+    const candidates = list.filter((x) =>
+      x.action === 'backup:run' && now - Number(x.openedAt) > EMPTY_SHELL_GRACE_MS)
+    for (const x of candidates) {
+      try {
+        const p = await ledger.progress(x.jobId)
+        if (!p || p.status !== 'running' || p.total !== 0 || (p.atoms && p.atoms.length > 0)) continue
+        const error = 'G8 编排备份 0 原子空跑（进程中断/未启动），激活时自动收口'
+        const ok = await ledger.jobClose(x.jobId, { status: 'failed', error })
+        if (ok === false) continue
+        closed++
+        try {
+          await ledger.entry?.({
+            actor: 'system', action: 'backup:orphan-closed', target: x.jobId,
+            detail: error + '；openedAt=' + x.openedAt, source: 'plugin',
+          })
+        } catch { /* 告警不可阻断收口 */ }
+      } catch (e) {
+        const detail = 'g8:orphan-close-failed 收口 0 原子空壳失败: ' + x.jobId + ' → '
+          + (e instanceof Error ? e.message : String(e))
+        console.warn('[gitbackup] ' + detail)
+        try { await ledger.entry?.({ actor: 'system', action: 'g8:orphan-close-failed', target: x.jobId, detail, source: 'plugin' }) }
+        catch { /* 告警不可阻断 */ }
+      }
+    }
+  } catch (e) {
+    ctx.logger?.error?.('[gitbackup] 收口历史空壳失败: ' + (e instanceof Error ? e.message : String(e)))
+  }
+  return closed
 }
 
 /** 定时器状态（供 D11 status / 新增的 backup/schedule 路由展示） */
@@ -246,6 +413,12 @@ export interface ScheduleInfo {
   keep: number
   running: boolean
   nextRunAt: number
+  /** issue#18：失败与暂停可观测（/backup/schedule 与 /gitbackup/status 同源）。 */
+  consecutiveFailures: number
+  paused: boolean
+  pausedUntil: number
+  lastFailureAt: number
+  lastError: string
 }
 
 /** 启动调度：定时器跟开机走，错过补跑（间隔由 G16 backupIntervalMin 决定）。
@@ -255,27 +428,50 @@ export function startScheduler(ctx: Context, opts: { tick?: () => void | Promise
   stop: () => void
   info: () => Promise<ScheduleInfo>
   activate: () => void
+  /** issue#18：暴露单次 tick 供故障注入回归确定性驱动（与定时器同一入口）。 */
+  tick: () => Promise<void>
 } {
   let timer: ReturnType<typeof setInterval> | null = null
   let active = false
   let busy = false
 
   const tick = async (catchUp: boolean): Promise<void> => {
+    void catchUp
     if (!active || busy) return
     busy = true
     try {
       await loadState()
+      /* issue#18：连续失败暂停期间直接跳过，不再每 60 分钟产一个新空壳。 */
+      if (state.pausedUntil > Date.now()) return
       const { intervalMin } = await readSettings(ctx)
       const periodMs = intervalMin * 60 * 1000
       /* 2026-12-10 P0：旧条件 `!catchUp || due` 让定时器每 60s 的 tick(false) 恒跑
        * 全量备份（!catchUp=true），绕过 backupIntervalMin（默认 60 分钟）。
-       * 修法：due 只看"距上次成功是否满一个 interval"，不再与 catchUp 绑死；
+       * 修法：due 只看"距上次调度是否满一个 interval"，不再与 catchUp 绑死；
        * 只有 due 为真才备份。开机 tick(true) 与每 60s tick(false) 走同一口径，
        * 未到期一律跳过 —— backupIntervalMin 真正生效。 */
       const due = Date.now() - state.lastRunAt >= periodMs
       if (due) {
-        if (opts.tick) await opts.tick()
-        else await runBackup(ctx, { source: 'auto', actor: 'system' })
+        if (Date.now() < state.backoffUntil) return
+        let ok = true
+        let error = ''
+        try {
+          if (opts.tick) {
+            const r = await opts.tick()
+            if (r && typeof r === 'object' && 'ok' in r) {
+              ok = Boolean((r as { ok?: unknown }).ok)
+              error = String((r as { error?: unknown }).error || '')
+            }
+          } else {
+            const r = await runBackup(ctx, { source: 'auto', actor: 'system' })
+            ok = r.ok
+            error = r.error || ''
+          }
+        } catch (e) {
+          ok = false
+          error = e instanceof Error ? e.message : String(e)
+        }
+        await recordScheduleOutcome(ctx, ok, error)
       }
     } catch (e) {
       ctx.logger?.error?.('[gitbackup] 定时备份 tick 失败: ' + (e instanceof Error ? e.message : String(e)))
@@ -294,17 +490,30 @@ export function startScheduler(ctx: Context, opts: { tick?: () => void | Promise
 
   const activate = (): void => {
     active = true
+    void reconcileOrphanBackupJobs(ctx).catch((e) => {
+      ctx.logger?.error?.('[gitbackup] 激活收口历史空壳失败: ' + (e instanceof Error ? e.message : String(e)))
+    })
     start()
   }
 
   return {
     stop: () => { if (timer) { clearInterval(timer); timer = null } },
     activate,
+    tick: () => tick(false),
     info: async () => {
       await loadState()
       const { keep, intervalMin } = await readSettings(ctx)
-      const nextRunAt = state.lastRunAt > 0 ? state.lastRunAt + intervalMin * 60 * 1000 : Date.now()
-      return { lastRunAt: state.lastRunAt, intervalMin, keep, running: timer !== null && active, nextRunAt }
+      const baseNext = state.lastRunAt > 0 ? state.lastRunAt + intervalMin * 60 * 1000 : Date.now()
+      const nextRunAt = state.pausedUntil > 0 ? state.pausedUntil : Math.max(baseNext, state.backoffUntil)
+      return {
+        lastRunAt: state.lastRunAt, intervalMin, keep,
+        running: timer !== null && active, nextRunAt,
+        consecutiveFailures: state.consecutiveFailures,
+        paused: state.pausedUntil > Date.now(),
+        pausedUntil: state.pausedUntil,
+        lastFailureAt: state.lastFailureAt,
+        lastError: state.lastError,
+      }
     },
   }
 }

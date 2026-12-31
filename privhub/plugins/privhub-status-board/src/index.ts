@@ -16,7 +16,7 @@
  *   GET /privhub/api/status/health           账本健康摘要（来源 ledger.stats）
  *   GET /privhub/api/status/drain            蓝绿切换前的「排空请求」状态（新鲜未完成数=0 才允许；超时僵尸单列告警）
  *   POST /privhub/api/status/retry           {job_id} 逐任务「重试」：登记重试请求 + emit job:retry-requested
- *   POST /privhub/api/status/close           {job_id,reason?} 人工收口超时僵尸（仅 sys_admin + 仅 running 且 >24h）
+ *   POST /privhub/api/status/close           {job_id,reason?} 人工收口超时僵尸或 0 原子空壳（仅 sys_admin + 仅 running）
  *
  * 「重试」语义（P2-32：逐任务重试，不是重启整个服务）：
  *   · 本插件**不执行**任务本身（那是 G7/G1 编排的事）。它只做两件事：
@@ -39,6 +39,20 @@ export const inject = ['privhubAuth', 'webServer', 'eventBus']
 /* 6.3（issue#13）· 蓝图 §6.3：僵尸任务超时阈值。running 且 openedAt 超此值视为僵尸，
  * 不再计入排空阻塞（只告警），避免十几天的旧任务永久卡住蓝绿切换。正常任务零变化。 */
 const STALE_JOB_MS = 24 * 3600 * 1000
+
+/* issue#17（蓝图 bp-3D §6.3）：backup:run 0 原子空壳的短宽限期。
+ * 空壳 = running + total=0 + atoms=[] + 超过宽限期；它没有任何可续跑原子，
+ * 不计入 drain 阻塞并允许管理员在 24h 前手动收口。宽限期内的在途任务零变化。 */
+const EMPTY_SHELL_GRACE_MS = 5 * 60 * 1000
+const EMPTY_SHELL_ACTION = 'backup:run'
+const isEmptyShell = (p: {
+  status: string; action?: string; total: number; atoms?: unknown[]; openedAt?: number
+} | null, now: number): boolean => !!p
+  && p.status === 'running'
+  && p.action === EMPTY_SHELL_ACTION
+  && p.total === 0
+  && (!p.atoms || p.atoms.length === 0)
+  && now - Number(p.openedAt ?? 0) > EMPTY_SHELL_GRACE_MS
 
 /* ============ 底座最小契约（结构化探测，不 import 其它插件实现） ============ */
 
@@ -77,7 +91,15 @@ interface LedgerLike {
   } | null>
   stats(): Promise<{ healthy: boolean; jobs?: { open: number; closed: number; incomplete: number } }>
   entry(e: { actor?: string; action: string; target?: string; detail?: string }): Promise<unknown>
-  query?(filter: { action?: string; target?: string; limit?: number }): Promise<Array<{ action?: string; target?: string }>>
+  query?(filter: { action?: string; target?: string; limit?: number }): Promise<Array<{
+    action?: string; target?: string; detail?: string; at?: number; user?: string; actor?: string
+  }>>
+  /** issue#18：已收口失败任务清单（只读 I4 内存索引，供看板呈现失败原因）。 */
+  failedJobList?(limit?: number): Promise<Array<{
+    jobId: string; action?: string; target?: string; actor?: string
+    openedAt?: number; closedAt?: number; error?: string
+    total: number; ok: number; failed: number
+  }>>
   /** 6.3（issue#13）：人工收口僵尸任务（管理员手动 close 出口）。 */
   jobClose?(jobId: string, st: { status: 'done' | 'failed' | 'cancelled'; error?: string }): Promise<unknown>
 }
@@ -207,9 +229,18 @@ export function apply(ctx: Context): void {
           error: p?.error ?? '',
         }
       }))
+      /* issue#18：已收口失败任务与 g8:* 告警作为**附加字段**透出，
+       * 让状态看板把失败原因与告警显示出来；jobs/incomplete/total/note 原口径一字不变。 */
+      const failedJobs = ledger.failedJobList ? await ledger.failedJobList(20) : []
+      const auditEntries = ledger.query ? await ledger.query({ limit: 200 }) : []
+      const alerts = auditEntries
+        .filter((e) => /^(g8:|backup:engine-not-ready|backup:orphan-closed)/.test(String(e.action ?? '')))
+        .slice(0, 20)
       json(res, 200, {
         ok: true,
         jobs,
+        failedJobs,
+        alerts,
         incomplete: incomplete.length,
         total: incomplete.length,
         limit,
@@ -280,18 +311,36 @@ export function apply(ctx: Context): void {
         jobId: x.jobId, action: x.action, target: x.target ?? '',
         openedAt: x.openedAt, ageHours: Math.round((now - Number(x.openedAt)) / 3600000),
       }))
+      /* issue#17：0 原子空壳不阻塞排空；progress 读不到时保守计入阻塞，不放宽健康门禁。 */
+      const progressList = await Promise.all(fresh.map(async (x) => {
+        try { return await ledger.progress(x.jobId) } catch { return null }
+      }))
+      const emptyShells = fresh.filter((x, i) => isEmptyShell(progressList[i], now)).map((x) => ({
+        jobId: x.jobId, action: x.action, target: x.target ?? '',
+        openedAt: x.openedAt, ageMinutes: Math.round((now - Number(x.openedAt)) / 60000),
+      }))
+      const emptyIds = new Set(emptyShells.map((x) => x.jobId))
+      const blocking = fresh.filter((x) => !emptyIds.has(x.jobId))
+      /* issue#18 小白 REVISE：提示条与顶部「未完成任务」卡片口径一致、全大白话，
+       * 不甩裸接口路径，直接告诉管理员点界面上哪个按钮。 */
+      const baseHint = blocking.length === 0 && stale.length === 0
+        ? (emptyShells.length
+            ? '当前没有挡住切换的任务，可以继续蓝绿切换；账本里还有 ' + emptyShells.length + ' 个 0 原子空跑任务（超过 ' + Math.round(EMPTY_SHELL_GRACE_MS / 60000) + ' 分钟，没有任何可续跑步骤），管理员在下方点「人工收口空跑」即可收口。'
+            : '无未完成任务，可继续蓝绿切换')
+        : blocking.length > 0
+          ? '仍有 ' + blocking.length + ' 个未完成任务挡住切换' + (stale.length ? '，另有 ' + stale.length + ' 个超时僵尸任务' : '') + '，请等待完成或逐任务重试后再切换'
+          : '没有挡住切换的任务，但有 ' + stale.length + ' 个超时僵尸任务（超过 24 小时）占用账本；管理员在下方点「人工收口僵尸」即可收口'
       json(res, 200, {
         ok: true,
-        drained: fresh.length === 0,
-        pending: fresh.length,
+        drained: blocking.length === 0,
+        pending: blocking.length,
+        emptyShells,
+        emptyShellCount: emptyShells.length,
+        emptyShellGraceMs: EMPTY_SHELL_GRACE_MS,
         stale: stale.length,
         staleJobs,
         thresholdsMs: STALE_JOB_MS,
-        hint: fresh.length === 0 && stale.length === 0
-          ? '无未完成任务，可继续蓝绿切换'
-          : fresh.length > 0
-            ? '仍有 ' + fresh.length + ' 个未完成任务' + (stale.length ? '，另有 ' + stale.length + ' 个超时僵尸任务' : '') + '，请先等待完成或逐任务重试后再切换'
-            : '无活跃未完成任务，但有 ' + stale.length + ' 个超时僵尸任务（>24h）占用账本；建议管理员逐个手动收口（POST /privhub/api/status/close）后再切换',
+        hint: baseHint,
       })
     } catch (e) {
       json(res, 500, { ok: false, error: e instanceof Error ? e.message : '读取排空状态失败' })
@@ -386,22 +435,30 @@ export function apply(ctx: Context): void {
       if (p.status !== 'running') {
         return json(res, 409, { ok: false, error: '仅 running 任务可人工收口（当前 ' + p.status + '）' })
       }
-      const ageMs = Date.now() - Number(p.openedAt ?? 0)
-      if (ageMs <= STALE_JOB_MS) {
+      const now = Date.now()
+      const ageMs = now - Number(p.openedAt ?? 0)
+      /* issue#17：24h 门禁只放宽给「0 原子空壳」；健康在途任务（含宽限期内刚开的 backup:run）
+       * 与其它任务仍须 >24h，鉴权门禁（仅 sys_admin）零变化。 */
+      const shell = isEmptyShell(p, now)
+      if (ageMs <= STALE_JOB_MS && !shell) {
         return json(res, 409, { ok: false, error: '任务未超时（' + Math.round(ageMs / 60000) + ' 分钟），拒绝收口健康在途任务' })
       }
-      await ledger.jobClose(jobId, { status: 'failed', error: '管理员人工收口：' + reason })
+      await ledger.jobClose(jobId, {
+        status: 'failed',
+        error: (shell ? '管理员人工收口 0 原子空跑任务：' : '管理员人工收口：') + reason,
+      })
       await ledger.entry({
         actor: u.username,
         action: 'status:close',
         target: jobId,
-        detail: JSON.stringify({ reason, ageHours: Math.round(ageMs / 3600000), ok: p.ok, total: p.total }),
+        detail: JSON.stringify({ reason, ageHours: Math.round(ageMs / 3600000), ageMinutes: Math.round(ageMs / 60000), emptyShell: shell, ok: p.ok, total: p.total }),
       })
       json(res, 200, {
         ok: true,
         jobId,
         status: 'failed',
-        note: '僵尸任务已收口为 failed，不再计入排空阻塞；既已终态，本任务不可重试，请由编排方按新 job 续跑。',
+        emptyShell: shell,
+        note: (shell ? '0 原子空跑任务' : '僵尸任务') + '已收口为 failed，不再计入排空阻塞；既已终态，本任务不可重试，请由编排方按新 job 续跑。',
       })
     } catch (e) {
       json(res, 500, { ok: false, error: e instanceof Error ? e.message : '人工收口失败' })

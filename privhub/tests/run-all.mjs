@@ -261,7 +261,15 @@ async function main() {
       // 2026-12-30：②迁移前置自动扫目标库与改指向（隔离实例 3223，本地真实文件 + 空新卷）。
       'issue16-migration-preflight.mjs',
       // 2026-12-30：联合测试 6 项 FAIL 修复定向回归（隔离实例 3240，PHENC1 老库真实闭环）。
-      'issue16-joint-fix-verify.mjs']) {
+      'issue16-joint-fix-verify.mjs',
+      // 2026-12-31 issue#17：backup:run 0 原子空壳 / drain / close 回归（隔离实例 3208 + 桩控制层 3299）。
+      'issue17-empty-shell.mjs',
+      // 2026-12-31 issue#18：调度器失败策略 / 记账不空吞 / 失败可观测回归（隔离实例 3209）。
+      'issue18-scheduler-failure.mjs',
+      // 2026-12-31 issue#18 小白 REVISE：失败任务/告警可见、备份暂停大白话、提示条一致（纯组件级）。
+      'frontend-issue18-ui.mjs',
+      // 2026-12-31 issue#19：按卷累加扫描结果 + 常规扫描 sha256 + 逐文件明细（隔离实例 3212）。
+      'issue19-scan-per-volume.mjs']) {
     /* 2026-11-27：migrator-verify.mjs 随物理迁移器卸载已删除；缺文件时跳过并标注，
      * 不再让 MODULE_NOT_FOUND 打断整批回归（既有测试文件仍在则照常跑）。 */
     if (!existsSync(join(HERE, script))) {
@@ -308,7 +316,7 @@ async function main() {
      *   · doctor-path-stable-layer.mjs  —— import svc-fileindex/src/nginx-types.ts
      *   · storeinfo-verify.mjs           —— import svc-storage/index.ts 与 svc-fileindex/index.ts
      *   · storeops-verify.mjs            —— import storeops/index.ts 与 fileindex/core.ts */
-    const needsTsx = /(rag-resilience|file-exts|office-doc|model-parsing|link-parsing|dup-upload|storage-migration|json-corruption|media-preview|overview-aggregate|roles|volumes-layer|migration-tools|doctor-repair-disabled|legacy-crossroot-fallback|doctor-path-stable-layer|storeinfo-verify|storeops-verify|issue13-close-drain|issue14-prealign|issue16-pool-stats)\.mjs$/.test(script)
+    const needsTsx = /(rag-resilience|file-exts|office-doc|model-parsing|link-parsing|dup-upload|storage-migration|json-corruption|media-preview|overview-aggregate|roles|volumes-layer|migration-tools|doctor-repair-disabled|legacy-crossroot-fallback|doctor-path-stable-layer|storeinfo-verify|storeops-verify|issue13-close-drain|issue14-prealign|issue16-pool-stats|issue17-empty-shell|issue18-scheduler-failure)\.mjs$/.test(script)
     const args = needsTsx ? ['--import', 'tsx/esm', script] : [script]
     const p = spawn(process.execPath, args, { cwd: ROOT, stdio: 'inherit' })
     p.on('exit', (code) => resolve(code === 0))
